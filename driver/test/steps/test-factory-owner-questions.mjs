@@ -3,7 +3,11 @@
 import { testCase } from "../../../test/cases.mjs";
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { genericProject, DEFAULT_OWNER, markerOf, plainWords, WORDING_TRIES, parseQuestions, pickIssue, berlinDeadline, checkWords, renderMessage, handleMatch, handleMeaning, keyOf, run, parseProjects, systemFor, stateFileOf, handleSplit, notUnderstood, idOf, RETIRED_QUEUE, decisionMarker, STATE_VERSION } from "../../steps/questions/factory-owner-questions.mjs";
+import { genericProject, DEFAULT_OWNER, markerOf, plainWords, WORDING_TRIES, parseQuestions, pickIssue, berlinDeadline, checkWords, renderMessage, handleMatch, handleMeaning, keyOf, run as runReal, parseProjects, systemFor, stateFileOf, handleSplit, notUnderstood, idOf, RETIRED_QUEUE, decisionMarker, STATE_VERSION } from "../../steps/questions/factory-owner-questions.mjs";
+// The tests of the paging machinery (nothing reaches it since 2026-11-28, see severity.mjs) start a page with the old rule.
+import { pickOption } from "../../steps/questions/choices.mjs"; import { categoryOf, actionText } from "../../steps/questions/severity.mjs";
+const pageSeverity = q => { const pick = pickOption(q); const hit = categoryOf(pick ? actionText(q, pick) : `${q.heading} - ${q.body || ""}`); return hit ? { page: true, ...hit, pick } : { page: false, pick }; };
+const run = (e, n, l, d = {}) => runReal(e, n, l, { severityOf: pageSeverity, ...d });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // the two projects of the first owner's factory, as a project file's "questions" key brings them (test data)

@@ -1,19 +1,19 @@
-// Which factory questions page the owner (2026-11-24, his standing instruction): only the highest severity,
-// as on-call paging does it (PagerDuty, Opsgenie: only a critical incident pages a person; everything below it is
-// handled and logged). A question pages only when the action Mission Control would take for it would itself
+// Which factory questions page the owner: none, since 2026-11-28. The owner: "I just want a harness that takes care of
+// all questions. Full stop." Before that (2026-11-24) only the highest severity paged, as on-call paging does it: a
+// question whose action would itself
 //   money    spend money or raise a spending limit, subscription or paid plan,
 //   publish  publish, go live, post publicly or send anything to people other than the owner,
 //   delete   irreversibly delete people's data or accounts.
-// Nothing else ever pages: scope, the mission (the option that keeps it is taken), look and feel, product behaviour,
-// wording, privacy-facing behaviour, tests, checks and laps are decided by Mission Control at once with the
-// manager's recommendation, or with none, the most reversible option.
+// Those three words still decide what Mission Control never does for him: such an option is not taken, the first option
+// that is none of them is (a "safe choice"), and when there is none the item is held (parked). Everything else is
+// decided at once with the manager's recommendation, or with none, the most reversible option.
 //
 // Plain code: a fixed word list per category (page-words.json), no model, so the rule is the same on every run
 // and can be read and tested.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { pickOption, parseOptions } from "./choices.mjs";
+import { pickOption, parseOptions, changesMission } from "./choices.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const WORDS = JSON.parse(fs.readFileSync(path.join(HERE, "page-words.json"), "utf8"));
@@ -45,11 +45,22 @@ export function actionText(q, pick = pickOption(q)) {
   return [pick.text, pick.how === "recommended" ? pick.recommendation : ""].filter(Boolean).join(" \n ");
 }
 
-// -> {page: true, category, why, matched, pick} | {page: false, pick}
-// pick is null when the question offers nothing to pick from: Mission Control's decide helper takes it, unless the
-// question itself (its heading or its text) asks for one of the three actions above.
+// -> {page: false, pick}, always. pick is null only when the question offers nothing to pick from and asks for none
+// of the three actions: Mission Control's decide helper takes it.
+// 2026-11-28, the owner: "I just want a harness that takes care of all questions. Full stop." So nothing is ever paged.
+// A pick whose own text hits a category is never taken; the first option that hits none is (a "safe choice"), and when
+// every option hits one, or the question itself does, the item is held: Mission Control spends, publishes and deletes
+// nothing, and the item stays parked.
 export function severityOf(q) {
   const pick = pickOption(q);
-  const hit = categoryOf(pick ? actionText(q, pick) : `${q.heading} \n ${q.body || ""}`);
-  return hit ? { page: true, ...hit, pick } : { page: false, pick };
+  const options = pick ? pick.options : parseOptions(q.body);
+  // inline options share their action with the sentence before "(a)" and with the heading, so those count too
+  const stem = options.length && options[0].stem !== undefined ? `${q.heading} ${options[0].stem} ` : "";
+  if (pick && !pick.labelUnresolved && !categoryOf(stem + actionText(q, pick))) return { page: false, pick };
+  const safe = (pick || !options.length) && options.find(o => o !== (pick && pick.option) && !categoryOf(stem + o.text) && !changesMission(o.text)); // never the rejected pick, never a mission change
+  if (safe) return { page: false, pick: { how: "safe choice", label: safe.label, option: safe, text: safe.text, recommendation: pick ? pick.recommendation : "", options } };
+  if (categoryOf(pick ? stem + actionText(q, pick) : `${q.heading} ${q.body || ""}`)) {
+    return { page: false, pick: { how: "held", label: null, option: null, text: "Held: Mission Control spends, publishes and deletes nothing here, so the item stays parked.", recommendation: (pick && pick.recommendation) || "", options } };
+  }
+  return { page: false, pick };
 }
