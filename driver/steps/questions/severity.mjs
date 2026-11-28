@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { pickOption, parseOptions } from "./choices.mjs";
+import { pickOption, parseOptions, changesMission } from "./choices.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const WORDS = JSON.parse(fs.readFileSync(path.join(HERE, "page-words.json"), "utf8"));
@@ -55,7 +55,7 @@ export function severityOf(q) {
   const pick = pickOption(q);
   if (pick && !pick.labelUnresolved && !categoryOf(actionText(q, pick))) return { page: false, pick };
   const options = pick ? pick.options : parseOptions(q.body);
-  const safe = options.find(o => !categoryOf(o.text));
+  const safe = (pick || !options.length) && options.find(o => o !== (pick && pick.option) && !categoryOf(o.text) && !changesMission(o.text)); // never the rejected pick, never a mission change
   if (safe) return { page: false, pick: { how: "safe choice", label: safe.label, option: safe, text: safe.text, recommendation: pick ? pick.recommendation : "", options } };
   if (categoryOf(pick ? actionText(q, pick) : `${q.heading} 
  ${q.body || ""}`)) {
