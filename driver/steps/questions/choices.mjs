@@ -55,7 +55,7 @@ export function parseOptions(body) {
   for (const line of lines) {
     const text = line.replace(/\s+(?:My\s+)?(?:I\s+)?[Rr]ecommend(?:ation|ed|s)?\b.*$/, "").replace(/\?.*$/, "");
     const marks = [...text.matchAll(/\(([a-eA-E])\)\s*/g)];
-    if (marks.length >= 2 && marks[0][1].toLowerCase() === "a" && marks[1][1].toLowerCase() === "b" && (/\?/.test(line) || /\b[Rr]ecommend|\bor\s+\(b\)/.test(line))) { const found = marks.map((mk, i) => ({ label: mk[1].toLowerCase(), text: clean(text.slice(mk.index + mk[0].length, i + 1 < marks.length ? marks[i + 1].index : text.length)) })).filter(o => o.text); if (found.length >= 2) return found; }
+    if (marks.length >= 2 && marks[0][1].toLowerCase() === "a" && marks[1][1].toLowerCase() === "b" && (/\?/.test(line) || /\b[Rr]ecommend|\bor\s+\(b\)/.test(line))) { const found = marks.map((mk, i) => ({ label: mk[1].toLowerCase(), text: clean(text.slice(mk.index + mk[0].length, i + 1 < marks.length ? marks[i + 1].index : text.length)), stem: text.slice(0, marks[0].index).replace(/^.*[.!?]\s+/, "") })).filter(o => o.text); if (found.length >= 2) return found; }
   }
   return [];
 }

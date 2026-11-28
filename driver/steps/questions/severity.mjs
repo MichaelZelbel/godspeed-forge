@@ -53,12 +53,13 @@ export function actionText(q, pick = pickOption(q)) {
 // nothing, and the item stays parked.
 export function severityOf(q) {
   const pick = pickOption(q);
-  if (pick && !pick.labelUnresolved && !categoryOf(actionText(q, pick))) return { page: false, pick };
+  // an inline option shares its action with the sentence before "(a)" and with the heading, so those count too
+  const withStem = (o, t) => o && o.stem !== undefined ? `${q.heading} ${o.stem} ${t}` : t;
+  if (pick && !pick.labelUnresolved && !categoryOf(withStem(pick.option, actionText(q, pick)))) return { page: false, pick };
   const options = pick ? pick.options : parseOptions(q.body);
-  const safe = (pick || !options.length) && options.find(o => o !== (pick && pick.option) && !categoryOf(o.text) && !changesMission(o.text)); // never the rejected pick, never a mission change
+  const safe = (pick || !options.length) && options.find(o => o !== (pick && pick.option) && !categoryOf(withStem(o, o.text)) && !changesMission(o.text)); // never the rejected pick, never a mission change
   if (safe) return { page: false, pick: { how: "safe choice", label: safe.label, option: safe, text: safe.text, recommendation: pick ? pick.recommendation : "", options } };
-  if (categoryOf(pick ? actionText(q, pick) : `${q.heading} 
- ${q.body || ""}`)) {
+  if (categoryOf(pick ? withStem(pick.option, actionText(q, pick)) : `${q.heading} ${q.body || ""}`)) {
     return { page: false, pick: { how: "held", label: null, option: null, text: "Held: Mission Control spends, publishes and deletes nothing here, so the item stays parked.", recommendation: (pick && pick.recommendation) || "", options } };
   }
   return { page: false, pick };

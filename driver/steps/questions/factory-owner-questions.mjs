@@ -1015,12 +1015,12 @@ async function runLocked(env, now, log, deps) {
     const held = new Set();
     for (const q of c.questions) {
       const t = c.state.told[q.key];
-      const done = (c.state.decided || {})[q.key] || (t && t.answered && !t.answered.not_understood);
+      const done = ((c.state.decided || {})[q.key] && c.state.decided[q.key].how !== "held") || (t && t.answered && !t.answered.not_understood);
       if (!done) for (const n of q.driver ? [q.issue] : itemsOf(q.heading)) held.add(n);
     }
     const freed = new Set(); // an item two decisions free is unlabelled once
     for (const [k, d] of Object.entries(c.state.decided || {})) {
-      if (d.lifted) continue;
+      if (d.lifted || d.how === "held") continue; // a held item stays parked: needs-owner stays on it
       const items = (d.items || []).filter(n => !(c.issue && n === c.issue.number));
       if (items.some(n => held.has(n))) continue;
       let ok = true;
