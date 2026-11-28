@@ -484,6 +484,7 @@ test("privileged routes restore replaced sign-ins behind same-directory credenti
         fs.writeFileSync(target, "before", { mode: 0o600 });
         fs.chownSync(target, uid, gid);
         fs.writeFileSync(unrelated, "untouched", { mode: 0o644 });
+        fs.chownSync(unrelated, uid - 1, gid);
         const before = fs.statSync(unrelated);
         const linkValue = provider === "codex" ? "shared.json" : target;
         if (route === "acting" && provider === "codex") {
@@ -568,3 +569,135 @@ test("privileged routes restore replaced sign-ins behind same-directory credenti
     }
   }
 });
+
+test("privileged routes restore replaced sign-ins behind an in-home provider directory link", async () => {
+  await checkRecoveryLayout("directory link");
+});
+
+test("privileged routes restore replaced sign-ins through a root-owned credential target", async () => {
+  await checkRecoveryLayout("root-owned target");
+});
+
+async function checkRecoveryLayout(layout) {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { prepareLogin, validateLogin } = await import("../login-files.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  const standIn = `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const target = fs.realpathSync(path.join(process.env.CODEX_HOME, "auth.json"));
+    if (process.getuid() !== 0 || target !== process.argv[1] || fs.readFileSync(target, "utf8") !== "before") process.exit(2);
+    fs.writeFileSync(target + ".new", "refreshed", { mode: 0o600 });
+    fs.renameSync(target + ".new", target);
+    console.log("OK");
+    process.exitCode = Number(process.argv[2]);
+  `;
+  const metadata = file => {
+    const { uid, gid, ino, mode } = fs.lstatSync(file);
+    return [uid, gid, ino, mode];
+  };
+  for (const route of ["acting", "repair", "housekeeping"]) {
+    for (const status of [0, 1]) {
+      await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+        if (!privileged) return;
+        const dotCodex = path.join(home, ".codex");
+        const directoryLink = layout === "directory link";
+        const directory = directoryLink ? path.join(home, "credentials", "codex") : dotCodex;
+        fs.mkdirSync(directory, { recursive: true, mode: 0o755 });
+        const target = path.join(directory, directoryLink ? "auth.json" : "shared.json");
+        const lock = path.join(directory, "auth.json.lock");
+        const unrelated = path.join(directory, "other.json");
+        const alternate = path.join(root, "outside");
+        fs.mkdirSync(alternate);
+        const outsideCredential = path.join(alternate, "auth.json");
+        fs.writeFileSync(outsideCredential, "untouched", { mode: 0o644 });
+        fs.writeFileSync(unrelated, "untouched", { mode: 0o644 });
+        fs.writeFileSync(lock, "", { mode: 0o600 });
+        fs.writeFileSync(target, "before", { mode: 0o600 });
+        if (directoryLink) {
+          fs.chownSync(target, uid, gid);
+          fs.symlinkSync(alternate, dotCodex);
+          assert.throws(() => validateLogin(prepareLogin({ factoryHome: alias, factoryUser: user }), "codex"),
+            /provider directory is outside the factory home/);
+          fs.unlinkSync(dotCodex);
+          fs.symlinkSync("credentials/codex", dotCodex);
+        } else {
+          assert.equal(fs.statSync(target).uid, 0);
+          fs.symlinkSync(target, path.join(dotCodex, "auth.json"));
+        }
+        const before = [metadata(unrelated), metadata(outsideCredential)];
+        const lockInode = fs.statSync(lock).ino;
+        const originalInode = fs.statSync(target).ino;
+        let hook, invoked = false;
+        const launch = (_cmd, args) => {
+          hook = args.find(arg => arg.startsWith("ExecStopPost="))
+            .match(/"(?:\\.|[^"\\])*"/g).map(arg => JSON.parse(arg).replaceAll("$$", "$"));
+          return { status: 0 };
+        };
+        const refresh = (_cmd, _args, { env }) => {
+          invoked = true;
+          if (directoryLink) {
+            fs.unlinkSync(dotCodex);
+            fs.symlinkSync(alternate, dotCodex);
+          }
+          const result = spawnSync(process.execPath, ["-e", standIn, target, String(status)],
+            { env, cwd: "/", encoding: "utf8", timeout: 5000 });
+          assert.equal(result.status, status, result.stderr);
+          assert.equal(result.stdout.trim(), "OK");
+          assert.equal(fs.statSync(target).uid, 0);
+          return result;
+        };
+        const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_HOME: alias, FACTORY_USER: user };
+        const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(root, "repair"), FACTORY_HOME: alias, FACTORY_USER: user };
+        if (route === "repair") {
+          const unit = "factory-repair-layout-1";
+          assert.ok(repair.launchRepair(cfg, unit, "codex", "why", "", launch));
+          repair.runJob(path.join(cfg.ACTS, unit), { spawn: refresh, mint: () => "" });
+        } else if (route === "acting") {
+          const { dir } = launchAct({}, a, { unit: "factory-act-layout-1", entry, provider: "codex" }, launch);
+          runJob(dir, refresh, {}, () => "");
+        } else {
+          const world = { actLogins: { codex: {} } };
+          await housekeep({ ACT: a }, world, {
+            root: false,
+            signinCheck: (act, provider, _, login, targets) => signinCheck(act, provider, refresh, login, targets),
+          });
+          assert.equal(world.actLoginsRepaired?.includes("codex") ?? false, status === 0);
+        }
+        assert.ok(invoked);
+        assert.notEqual(fs.statSync(target).ino, originalInode);
+        assert.deepEqual(metadata(target).slice(0, 2), [uid, gid]);
+        assert.equal(fs.statSync(target).mode & 0o7777, 0o600);
+        assert.deepEqual(metadata(lock).slice(0, 3), [uid, gid, lockInode]);
+        assert.equal(fs.statSync(lock).mode & 0o7777, 0o600);
+        if (hook && directoryLink) {
+          fs.chownSync(target, 0, 0);
+          const [node, ...args] = hook;
+          const stopped = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+          assert.equal(stopped.status, 0, stopped.stderr);
+          assert.equal(fs.statSync(target).uid, uid);
+          fs.renameSync(directory, directory + ".old");
+          fs.mkdirSync(directory);
+          fs.writeFileSync(target, "replacement", { mode: 0o644 });
+          const replacement = metadata(target);
+          const refused = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+          assert.equal(refused.status, 1);
+          assert.match(refused.stderr, /provider directory was replaced/);
+          assert.deepEqual(metadata(target), replacement);
+          fs.rmSync(directory, { recursive: true });
+          fs.renameSync(directory + ".old", directory);
+        }
+        if (directoryLink) {
+          fs.unlinkSync(dotCodex);
+          fs.symlinkSync(directory, dotCodex);
+        }
+        const read = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))",
+          path.join(dotCodex, "auth.json")], { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+        assert.equal(read.status, 0, read.stderr);
+        assert.equal(read.stdout, "refreshed");
+        assert.deepEqual([metadata(unrelated), metadata(outsideCredential)], before);
+      });
+    }
+  }
+}

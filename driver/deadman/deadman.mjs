@@ -194,34 +194,54 @@ function openDirectory(dir) {
   finally { fs.closeSync(parent); }
 }
 
-function withLoginFile(home, file, visit, followCredential) {
-  const folder = path.dirname(file);
-  const dir = folder === "." ? home : fs.openSync(`${fdPath(home)}/${folder}`, O_PATH | O_DIRECTORY | O_NOFOLLOW);
-  const open = name => fs.openSync(`${fdPath(dir)}/${name}`, O_PATH | O_NOFOLLOW);
+const directoryIdentity = dir => {
+  const { dev, ino } = fs.fstatSync(dir, { bigint: true });
+  return { dev: String(dev), ino: String(ino) };
+};
+
+function openProviderDirectory(home, folder) {
+  if (!folder || folder === "." || path.isAbsolute(folder) || path.normalize(folder) !== folder || folder.startsWith("../") || folder === "..") {
+    throw new Error("provider directory is outside the factory home");
+  }
+  const parts = folder.split(path.sep);
+  let dir = home;
   try {
-    let name = path.basename(file);
-    let entry = open(name);
-    try {
-      let st = fs.fstatSync(entry);
-      if (st.isSymbolicLink() && followCredential) {
-        const target = fs.readlinkSync(`${fdPath(dir)}/${name}`);
-        name = path.basename(target);
-        const absolute = path.join(followCredential.factoryHome, folder, name);
-        if (![name, `./${name}`, absolute].includes(target) || !name || name === "." || name === ".." || name === "auth.json.lock") {
-          throw new Error("expected a credential symlink to a file in the same directory");
-        }
-        let next;
-        try { next = open(name); }
-        catch (error) { throw new Error(`could not open the credential symlink target: ${error.code}`); }
-        fs.closeSync(entry);
-        entry = next;
-        st = fs.fstatSync(entry);
-        if (st.uid !== followCredential.uid) throw new Error("credential symlink target belongs to a different user");
+    for (const part of parts) {
+      const next = fs.openSync(`${fdPath(dir)}/${part}`, O_PATH | O_DIRECTORY | O_NOFOLLOW);
+      if (dir !== home) fs.closeSync(dir);
+      dir = next;
+    }
+    return dir;
+  } catch (error) {
+    if (dir !== home) fs.closeSync(dir);
+    throw error;
+  }
+}
+
+function withLoginFile(dir, name, visit, followCredential) {
+  const open = name => fs.openSync(`${fdPath(dir)}/${name}`, O_PATH | O_NOFOLLOW);
+  let entry = open(name);
+  try {
+    let st = fs.fstatSync(entry);
+    if (st.isSymbolicLink() && followCredential) {
+      const target = fs.readlinkSync(`${fdPath(dir)}/${name}`);
+      name = path.basename(target);
+      const { uid, directories } = followCredential;
+      if (!name || name === "." || name === ".." || name === "auth.json.lock" ||
+          ![name, `./${name}`, ...directories.map(directory => path.join(directory, name))].includes(target)) {
+        throw new Error("expected a credential symlink to a file in the same directory");
       }
-      if (!st.isFile() || st.nlink !== 1) throw new Error("expected a regular file with one link");
-      visit(entry, st, path.join(folder, name));
-    } finally { fs.closeSync(entry); }
-  } finally { if (dir !== home) fs.closeSync(dir); }
+      let next;
+      try { next = open(name); }
+      catch (error) { throw new Error(`could not open the credential symlink target: ${error.code}`); }
+      fs.closeSync(entry);
+      entry = next;
+      st = fs.fstatSync(entry);
+      if (st.uid !== 0 && st.uid !== uid) throw new Error("credential symlink target belongs to a different user");
+    }
+    if (!st.isFile() || st.nlink !== 1) throw new Error("expected a regular file with one link");
+    visit(entry, st, name);
+  } finally { fs.closeSync(entry); }
 }
 
 function restoreFile(entry, st, uid, gid) {
@@ -264,17 +284,40 @@ function withLoginHome({ factoryHome, loginIdentity }, visit) {
 }
 
 function validateLogin(login, provider) {
+  // Use canonical paths for the provider links and remember the directory inode for cleanup.
   const targets = {};
   withLoginHome(login, home => {
     for (const [file, lock] of loginTargets(provider)) {
-      const followCredential = lock ? undefined : { factoryHome: login.factoryHome, uid: login.loginIdentity.uid };
+      const folder = path.dirname(file);
+      let dir = home;
       try {
-        withLoginFile(home, file, (_entry, _st, target) => {
-          if (target !== file) targets[file] = target;
-        }, followCredential);
+        const configured = path.join(login.factoryHome, folder);
+        let resolved = configured;
+        if (folder !== ".") {
+          const binding = targets.directory;
+          if (binding) resolved = path.join(login.factoryHome, binding.path);
+          else {
+            const configuredEntry = fs.lstatSync(`${fdPath(home)}/${folder}`, { throwIfNoEntry: false });
+            if (!configuredEntry) continue;
+            if (configuredEntry.isSymbolicLink()) resolved = fs.realpathSync(configured);
+          }
+          const relative = path.relative(login.factoryHome, resolved);
+          dir = openProviderDirectory(home, relative);
+          const identity = directoryIdentity(dir);
+          if (binding && (identity.dev !== binding.dev || identity.ino !== binding.ino)) {
+            throw new Error("provider directory was replaced");
+          }
+          targets.directory = { path: relative, ...identity };
+        }
+        const followCredential = lock ? undefined : { uid: login.loginIdentity.uid, directories: [configured, resolved] };
+        let name = path.basename(file);
+        try { withLoginFile(dir, name, (_entry, _st, target) => { name = target; }, followCredential); }
+        catch (error) { if (error.code !== "ENOENT") throw error; }
+        const target = path.relative(login.factoryHome, path.join(resolved, name));
+        if (target !== file) targets[file] = target;
       } catch (error) {
-        if (error.code !== "ENOENT") throw new Error(`Unsafe ${provider} sign-in ${file}: ${error.code || error.message}`);
-      }
+        throw new Error(`Unsafe ${provider} sign-in ${file}: ${error.code || error.message}`);
+      } finally { if (dir !== home) fs.closeSync(dir); }
     }
   });
   return targets;
@@ -306,15 +349,27 @@ function restoreLogins(login, provider, targets = {}) {
     withLoginHome(login, home => {
       const { uid, gid } = login.loginIdentity;
       for (const [file] of loginTargets(provider)) {
+        const folder = path.dirname(file);
+        const binding = folder === "." ? undefined : targets.directory;
+        let dir = home;
         try {
           const target = targets[file] || file;
-          if (path.dirname(target) !== path.dirname(file)) throw new Error("credential target is outside its directory");
-          withLoginFile(home, target, (entry, st) => {
-            if (target !== file && st.uid !== 0 && st.uid !== uid) throw new Error("credential target belongs to a different user");
+          const expectedFolder = binding?.path || folder;
+          if (path.dirname(target) !== expectedFolder) throw new Error("credential target is outside its directory");
+          if (folder !== ".") dir = openProviderDirectory(home, expectedFolder);
+          if (binding) {
+            const { dev, ino } = directoryIdentity(dir);
+            if (dev !== binding.dev || ino !== binding.ino) throw new Error("provider directory was replaced");
+          }
+          withLoginFile(dir, path.basename(target), (entry, st) => {
+            if (path.basename(target) !== path.basename(file) && st.uid !== 0 && st.uid !== uid) {
+              throw new Error("credential target belongs to a different user");
+            }
             restoreFile(entry, st, uid, gid);
           });
-        }
-        catch (error) { if (error.code !== "ENOENT") failed(file, error); }
+        } catch (error) {
+          if (error.code !== "ENOENT" || (binding && dir === home)) failed(file, error);
+        } finally { if (dir !== home) fs.closeSync(dir); }
       }
     });
   } catch (error) { failed(login.factoryHome, error); }
