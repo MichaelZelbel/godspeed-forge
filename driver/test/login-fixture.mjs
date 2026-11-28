@@ -87,7 +87,7 @@ export function checkRefresh({ home, uid, gid, privileged }, provider, run) {
     const st = fs.statSync(target);
     assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, privileged ? 0o600 : 0o644]);
     const read = spawnSync(process.execPath, ["-e", "require('node:fs').closeSync(require('node:fs').openSync(process.argv[1], process.argv[2]))", target, flags],
-      { ...(privileged ? { uid, gid } : {}), encoding: "utf8" });
+      { ...(privileged ? { uid, gid } : {}), cwd: "/", env: {}, encoding: "utf8" });
     assert.equal(read.status, 0, read.stderr);
   }
 }
