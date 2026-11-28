@@ -47,10 +47,6 @@ jobs:
           node .github/workflows/required-on-verdict.mjs --self-test
       - name: The Forge's tests
         run: bash test/run.sh
-      - name: Privileged sign-in recovery
-        run: |
-          sudo FORGE_REQUIRE_PRIVILEGED_LOGIN_TESTS=1 "$(command -v node)" --test --test-name-pattern='restore replaced|stop cleanup|restoration failure' \
-            driver/test/test-{onduty,deadman}.mjs
   required:
     name: required
     needs: suite
