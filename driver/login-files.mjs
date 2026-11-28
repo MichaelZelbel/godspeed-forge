@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
 export const LOGIN_FILES = { claude: [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]], codex: [[".codex/auth.json", "auth.json"]] };
-export const CODEX_LOCK = ".codex/auth.json.lock";
 export const loginTargets = provider => [
-  ...LOGIN_FILES[provider].map(([file]) => file),
-  ...(provider === "codex" ? [CODEX_LOCK] : []),
+  ...LOGIN_FILES[provider].map(([file]) => [file, false]),
+  ...(provider === "codex" ? [[".codex/auth.json.lock", true]] : []),
 ];
 
 const fdPath = fd => `/proc/self/fd/${fd}`;
@@ -21,7 +21,7 @@ function openDirectory(dir) {
   finally { fs.closeSync(parent); }
 }
 
-function restoreFile(home, file, uid, gid) {
+function withLoginFile(home, file, visit) {
   const folder = path.dirname(file);
   const dir = folder === "." ? home : fs.openSync(`${fdPath(home)}/${folder}`, O_PATH | O_DIRECTORY | O_NOFOLLOW);
   try {
@@ -29,42 +29,92 @@ function restoreFile(home, file, uid, gid) {
     try {
       const st = fs.fstatSync(entry);
       if (!st.isFile() || st.nlink !== 1) throw new Error("expected a regular file with one link");
-      if (st.uid === uid && st.gid === gid && (st.mode & 0o7777) === 0o600) return;
-      const fd = fs.openSync(fdPath(entry), O_RDONLY);
-      try {
-        fs.fchmodSync(fd, 0o600);
-        fs.fchownSync(fd, uid, gid);
-      } finally { fs.closeSync(fd); }
+      visit(entry, st);
     } finally { fs.closeSync(entry); }
   } finally { if (dir !== home) fs.closeSync(dir); }
 }
 
-export function restoreLogins({ factoryHome, factoryUser, provider }) {
-  if (process.getuid?.() !== 0 || !factoryUser) return true;
+function restoreFile(entry, st, uid, gid) {
+  if (st.uid === uid && st.gid === gid && (st.mode & 0o7777) === 0o600) return;
+  const fd = fs.openSync(fdPath(entry), O_RDONLY);
+  try {
+    fs.fchmodSync(fd, 0o600);
+    fs.fchownSync(fd, uid, gid);
+  } finally { fs.closeSync(fd); }
+}
+
+export function prepareLogin({ factoryHome, factoryUser, loginIdentity }) {
+  if (loginIdentity || process.getuid?.() !== 0 || !factoryUser) return { factoryHome, loginIdentity };
+  const id = flag => {
+    try { return Number(execFileSync("/usr/bin/id", [flag, "--", factoryUser], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()); }
+    catch { throw new Error("could not resolve the factory account"); }
+  };
+  const uid = id("-u");
+  if (uid === 0) return { factoryHome };
+  const gid = id("-g");
+  if (!path.isAbsolute(factoryHome)) throw new Error("expected an absolute factory home");
+  const resolved = fs.realpathSync(factoryHome);
+  const home = openDirectory(resolved);
+  try {
+    const { uid: owner, dev, ino } = fs.fstatSync(home, { bigint: true });
+    if (owner !== BigInt(uid)) throw new Error("factory home belongs to a different user");
+    return { factoryHome: resolved, loginIdentity: { uid, gid, dev: String(dev), ino: String(ino) } };
+  } finally { fs.closeSync(home); }
+}
+
+function withLoginHome({ factoryHome, loginIdentity }, visit) {
+  if (process.getuid?.() !== 0 || !loginIdentity) return;
+  const home = openDirectory(factoryHome);
+  try {
+    const { uid, dev, ino } = fs.fstatSync(home, { bigint: true });
+    if (uid !== BigInt(loginIdentity.uid)) throw new Error("factory home belongs to a different user");
+    if (String(dev) !== loginIdentity.dev || String(ino) !== loginIdentity.ino) throw new Error("factory home was replaced");
+    visit(home);
+  } finally { fs.closeSync(home); }
+}
+
+export function validateLogin(login, provider) {
+  withLoginHome(login, home => {
+    for (const [file] of loginTargets(provider)) {
+      try { withLoginFile(home, file, () => {}); }
+      catch (error) { if (error.code !== "ENOENT") throw new Error(`Unsafe ${provider} sign-in ${file}: ${error.code || error.message}`); }
+    }
+  });
+}
+
+export function restoreLogins(login, provider) {
   let ok = true;
   const failed = (file, error) => {
     ok = false;
     console.error(`Could not restore ${provider} sign-in ${file}: ${error.code || error.message}`);
   };
-  let home;
   try {
-    if (!path.isAbsolute(factoryHome)) throw new Error("expected an absolute factory home");
-    const id = flag => {
-      try { return Number(execFileSync("/usr/bin/id", [flag, "--", factoryUser], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()); }
-      catch { throw new Error("could not resolve the factory account"); }
-    };
-    const uid = id("-u");
-    if (uid === 0) return true;
-    const gid = id("-g");
-    home = openDirectory(path.resolve(factoryHome));
-    if (fs.fstatSync(home).uid !== uid) throw new Error("factory home belongs to a different user");
-    for (const file of loginTargets(provider)) {
-      try { restoreFile(home, file, uid, gid); }
-      catch (error) { if (error.code !== "ENOENT") failed(file, error); }
-    }
-  } catch (error) { failed(factoryHome, error); }
-  finally { if (home !== undefined) fs.closeSync(home); }
+    withLoginHome(login, home => {
+      const { uid, gid } = login.loginIdentity;
+      for (const [file] of loginTargets(provider)) {
+        try { withLoginFile(home, file, (entry, st) => restoreFile(entry, st, uid, gid)); }
+        catch (error) { if (error.code !== "ENOENT") failed(file, error); }
+      }
+    });
+  } catch (error) { failed(login.factoryHome, error); }
   return ok;
 }
 
-export const cleanupLoginAfterStop = (node, script, dir) => `ExecStopPost=${[node, script, "--restore-login", dir].map(arg => JSON.stringify(arg.replace(/\$/g, () => "$$"))).join(" ")}`;
+// The hook outlives the installed release, which the keeper can replace while the unit is running.
+export function cleanupLoginAfterStop(node, source, dir) {
+  const script = path.join(dir, "restore-login.mjs");
+  fs.copyFileSync(source, script, fs.constants.COPYFILE_EXCL);
+  return `ExecStopPost=${[node, script, "--restore-login", dir].map(arg => JSON.stringify(arg.replace(/\$/g, () => "$$"))).join(" ")}`;
+}
+
+export const LOGIN_RESTORE_FAILED = "login-restore-failed";
+function restoreLoginOnStop(dir) {
+  const job = JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
+  if (restoreLogins(job, job.provider)) return 0;
+  fs.writeFileSync(path.join(dir, LOGIN_RESTORE_FAILED), "");
+  return 1;
+}
+
+if (process.argv[2] === "--restore-login" && process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  process.exitCode = restoreLoginOnStop(process.argv[3]);
+}

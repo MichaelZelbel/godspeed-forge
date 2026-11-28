@@ -193,24 +193,36 @@ test("acting jobs and housekeeping restore replaced factory sign-ins after agent
   const { loginFixture, checkRefresh } = await import("./login-fixture.mjs");
   for (const provider of ["codex", "claude"]) {
     await loginFixture(fixture => {
-      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.home, FACTORY_USER: fixture.user };
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
       const { dir } = launchAct({}, a, { unit: "factory-act-refresh-1", entry, provider }, () => ({ status: 0 }));
       checkRefresh(fixture, provider, standIn => runJob(dir, standIn, {}, () => ""));
     });
-    await loginFixture(fixture => {
-      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.home, FACTORY_USER: fixture.user };
-      linkLogins(a.FACTORY_HOME, a.ACT_DIR, provider);
-      checkRefresh(fixture, provider, standIn => signinCheck(a, provider, standIn));
+    await loginFixture(async fixture => {
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const { prepareLogin } = await import("../login-files.mjs");
+      const login = prepareLogin({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER });
+      linkLogins(login.factoryHome, a.ACT_DIR, provider);
+      checkRefresh(fixture, provider, standIn => signinCheck(a, provider, standIn, login));
     });
   }
 });
 
-test("stop cleanup rejects substituted paths and still restores the other Claude sign-in", async () => {
+test("stop cleanup survives replacement of either installation and rejects unsafe credential paths", async () => {
   const { loginFixture } = await import("./login-fixture.mjs");
   const { spawnSync, execFileSync } = await import("node:child_process");
-  const { launchRepair, defaults } = await import("../deadman/deadman.mjs");
-  await loginFixture(({ root, home, user, uid, gid, privileged }) => {
-    if (!privileged) return;
+  const { pathToFileURL } = await import("node:url");
+  await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+    const install = path.join(root, "install");
+    fs.mkdirSync(install);
+    const installed = ["onduty.mjs", "login-files.mjs", "deadman.mjs"].map(file => path.join(install, file));
+    for (const file of ["onduty.mjs", "login-files.mjs", "deadman/deadman.mjs"]) {
+      fs.copyFileSync(new URL(`../${file}`, import.meta.url), path.join(install, path.basename(file)));
+    }
+    for (const file of ["settings.mjs", "owner-guard.mjs", "release-driver"]) {
+      fs.symlinkSync(new URL(`../${file}`, import.meta.url).pathname, path.join(install, file));
+    }
+    const acting = await import(pathToFileURL(installed[0]));
+    const repair = await import(pathToFileURL(installed[2]));
     const outside = path.join(root, "outside");
     fs.mkdirSync(outside);
     const unrelated = path.join(outside, ".credentials.json");
@@ -218,17 +230,29 @@ test("stop cleanup rejects substituted paths and still restores the other Claude
     const folder = path.join(home, ".claude");
     const target = path.join(folder, ".credentials.json");
     const sibling = path.join(home, ".claude.json");
-    const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_USER: user, FACTORY_HOME: home };
-    const cfg = { ...defaults(TEST_ENV), ACTS: path.join(root, "repairs"), FACTORY_USER: user, FACTORY_HOME: home };
+    const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_USER: user, FACTORY_HOME: alias };
+    const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(root, "repairs"), FACTORY_USER: user, FACTORY_HOME: alias };
     const hooks = [];
     const capture = (_cmd, args) => {
-      const hook = args.find(arg => arg.startsWith("ExecStopPost="));
+      const hook = args.find((arg, i) => args[i - 1] === "-p" && arg.startsWith("ExecStopPost="));
       assert.ok(hook);
       hooks.push(hook.slice("ExecStopPost=".length).split(" ").map(arg => JSON.parse(arg)));
       return { status: 0 };
     };
-    launchAct({}, a, { unit: "factory-act-guard-1", entry, provider: "claude" }, capture);
-    launchRepair(cfg, "factory-repair-guard-1", "claude", "why", "", capture);
+    acting.launchAct({}, a, { unit: "factory-act-guard-1", entry, provider: "claude" }, capture);
+    repair.launchRepair(cfg, "factory-repair-guard-1", "claude", "why", "", capture);
+    for (const file of installed) fs.writeFileSync(file, 'process.exit(2);\n');
+    if (!privileged) return;
+    fs.unlinkSync(alias);
+    fs.symlinkSync(outside, alias);
+    for (const [node, script, flag, dir] of hooks) {
+      assert.equal(path.dirname(script), dir);
+      fs.writeFileSync(sibling, "", { mode: 0o600 });
+      fs.chownSync(sibling, 0, 0);
+      const stop = spawnSync(node, [script, flag, dir], { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 0, stop.stderr);
+      assert.equal(fs.statSync(sibling).uid, uid);
+    }
     const substitutions = [
       [target, () => fs.symlinkSync(unrelated, target)],
       [target, () => fs.linkSync(unrelated, target)],
@@ -237,6 +261,8 @@ test("stop cleanup rejects substituted paths and still restores the other Claude
       [folder, () => { fs.rmdirSync(folder); fs.symlinkSync(outside, folder); }],
     ];
     for (const [node, ...args] of hooks) {
+      const jobDir = args.at(-1);
+      fs.writeFileSync(path.join(jobDir, "result.json"), JSON.stringify({ result: "resolved", said: "answer" }));
       for (const [file, substitute] of substitutions) {
         fs.mkdirSync(folder, { recursive: true });
         fs.writeFileSync(sibling, "", { mode: 0o644 });
@@ -245,6 +271,13 @@ test("stop cleanup rejects substituted paths and still restores the other Claude
         substitute();
         const stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
         assert.equal(stop.status, 1, stop.stderr);
+        assert.ok(fs.existsSync(path.join(jobDir, "login-restore-failed")));
+        if (path.dirname(jobDir) === a.ACT_DIR) {
+          assert.equal(actResult({}, a, path.basename(jobDir), () => true).state, "running");
+          const result = actResult({}, a, path.basename(jobDir), () => false);
+          assert.equal(result.result, "resolved");
+          assert.equal(result.loginRestoreFailed, true);
+        }
         assert.match(stop.stderr, /Could not restore claude sign-in \.claude\/\.credentials\.json/);
         const st = fs.statSync(sibling);
         assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, 0o600]);
@@ -258,6 +291,14 @@ test("stop cleanup rejects substituted paths and still restores the other Claude
       assert.equal(stop.status, 1);
       fs.unlinkSync(home);
       fs.renameSync(home + ".real", home);
+      fs.renameSync(home, home + ".real");
+      fs.mkdirSync(home);
+      fs.chownSync(home, uid, gid);
+      stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 1);
+      assert.match(stop.stderr, /factory home was replaced/);
+      fs.rmdirSync(home);
+      fs.renameSync(home + ".real", home);
       fs.chownSync(home, 0, 0);
       stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
       assert.equal(stop.status, 1);
@@ -266,5 +307,41 @@ test("stop cleanup rejects substituted paths and still restores the other Claude
       stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
       assert.equal(stop.status, 0, stop.stderr);
     }
+  });
+});
+
+test("acting and housekeeping report restoration failure after a successful provider answer", async () => {
+  const { loginFixture, checkRestoreFailure } = await import("./login-fixture.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  await loginFixture(async fixture => {
+    if (!fixture.privileged) return;
+    const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+    const unit = "factory-act-refresh-2";
+    const provider = "claude";
+    const { dir } = launchAct({}, a, { unit, entry, provider }, () => ({ status: 0 }));
+    await checkRestoreFailure(fixture, standIn => {
+      runJob(dir, standIn, {}, () => "");
+      const result = actResult({}, a, unit, () => false);
+      assert.equal(result.result, "resolved");
+      assert.equal(result.loginRestoreFailed, true);
+      assert.equal(result.login, false);
+    });
+    const world = { actLogins: { claude: {} } };
+    const deps = { root: false, run: () => ({ status: 0 }), signinCheck: (act, provider, _, login) => signinCheck(act, provider, spawn, login) };
+    let spawn;
+    await checkRestoreFailure(fixture, async standIn => {
+      spawn = standIn;
+      const out = await housekeep({ ACT: a }, world, deps);
+      assert.equal(world.actLoginsRepaired, undefined);
+      assert.ok(out.failed.some(message => message.includes("could not restore the factory")));
+    });
+
+    const file = path.join(fixture.home, ".claude.json");
+    fs.unlinkSync(file);
+    fs.symlinkSync("/dev/null", file);
+    spawn = () => assert.fail("unsafe credential must prevent the provider from launching");
+    assert.throws(() => runJob(dir, spawn, {}, () => ""), /Unsafe claude sign-in/);
+    const refused = await housekeep({ ACT: a }, world, deps);
+    assert.ok(refused.failed.some(message => message.includes("Unsafe claude sign-in")));
   });
 });

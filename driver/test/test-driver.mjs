@@ -885,3 +885,21 @@ test("a missing browser tool: one plain notice for the episode however many roun
   await round(f.env, at(32));
   assert.equal(told().length, 1, "a browser that flaps does not tell the owner again for a week, like every other obstacle's record");
 });
+
+test("an acting result with a sign-in restoration failure records both outcomes", async () => {
+  const fx = fixture();
+  const provider = "claude", unit = "factory-act-clock-1";
+  const login = { at: new Date(NOW - 60000).toISOString(), unit, said: "Failed to authenticate" };
+  fs.mkdirSync(fx.env.STATE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(fx.env.STATE_DIR, "state.json"), JSON.stringify({
+    actLogin: { [provider]: login },
+    chain: { clock: { rung: 1, rungSince: NOW - 60000, launched: true, tries: [] } },
+    acts: { clock: { unit, provider, rung: 1 } },
+  }));
+  fx.deps.actResult = () => ({ state: "done", result: "resolved", said: "answer", loginRestoreFailed: true });
+  await round(fx.env, fx.deps);
+  const log = fs.readFileSync(path.join(fx.env.STATE_DIR, "decisions.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.ok(log.some(e => e.kind === "acting run could not restore factory sign-in" && e.provider === provider));
+  assert.ok(!log.some(e => e.kind === "acting runs sign in again"));
+  assert.ok(log.some(e => e.kind === "acting run finished" && e.result === "resolved"));
+});

@@ -394,31 +394,51 @@ test("the driver's real browser proof script gives the right answer against a st
   } finally { fs.rmSync(bin, { recursive: true, force: true }); }
 });
 
-test("factory account sign-in file probes report access errors ahead of CLI warnings", async () => {
+test("factory account sign-in file probes report denied and invalid files despite CLI warnings", async () => {
   const { loginFixture } = await import("./login-fixture.mjs");
   const { execFileSync } = await import("node:child_process");
   const { default: path } = await import("node:path");
+  const { findObstacles } = await import("../obstacles.mjs");
   await loginFixture(async ({ home, uid, gid, privileged }) => {
-    const auth = path.join(home, ".codex/auth.json"), lock = auth + ".lock";
-    const claude = path.join(home, ".claude.json");
-    fs.mkdirSync(path.dirname(auth));
-    for (const file of [auth, lock, claude]) fs.writeFileSync(file, "fixture", { mode: 0o600 });
-    if (privileged) for (const file of [auth, lock, claude]) fs.chownSync(file, uid, gid);
+    const members = [
+      ["codex", ".codex/auth.json", 0o000],
+      ["codex", ".codex/auth.json.lock", 0o400],
+      ["claude", ".claude.json", 0o000],
+      ["claude", ".claude/.credentials.json", 0o000],
+    ];
     const read = () => readWorld({ ...TEST_ENV, FORGE_HOME: home }, { ...deps(), sh: (cmd, options) => {
       if (/codex login status|claude auth status/.test(cmd)) return "provider warning\nLogged in";
       if (!cmd.startsWith("node -e")) return sh(cmd);
       assert.equal(options.asForge, true);
       return execFileSync("bash", ["-c", cmd], { encoding: "utf8", env: { PATH: process.env.PATH }, ...(privileged ? { uid, gid } : {}) });
     } });
-    const ok = await read();
-    assert.equal(ok.server.logins.codex, "provider warning");
-    assert.equal(ok.server.logins.claude, "provider warning", "the other Claude sign-in file is absent");
-    for (const file of [auth, claude]) fs.chmodSync(file, 0o000);
-    const denied = await read();
-    assert.equal(denied.server.logins.codex, `Error opening ${auth}: EACCES`);
-    assert.equal(denied.server.logins.claude, `Error opening ${claude}: EACCES`);
-    fs.chmodSync(auth, 0o600);
-    fs.chmodSync(lock, 0o400);
-    assert.equal((await read()).server.logins.codex, `Error opening ${lock}: EACCES`);
+    const assertError = async (provider, file, error) => {
+      const world = await read();
+      const message = `Error opening ${file}: ${error}`;
+      assert.equal(world.server.logins[provider], "provider warning");
+      assert.equal(world.server.loginAccessErrors[provider], message);
+      assert.ok(findObstacles(world).some(o => o.kind === "login" && o.evidence.includes(`${provider}: ${message}`)));
+    };
+    assert.deepEqual((await read()).server.loginAccessErrors, {}, "missing files use CLI status");
+    for (const [provider, relative, deniedMode] of members) {
+      const file = path.join(home, relative);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "fixture", { mode: deniedMode });
+      if (privileged) fs.chownSync(file, uid, gid);
+      await assertError(provider, file, "EACCES");
+      fs.chmodSync(file, 0o600);
+      assert.deepEqual((await read()).server.loginAccessErrors, {});
+      fs.renameSync(file, file + ".real");
+      fs.symlinkSync(file + ".real", file);
+      assert.deepEqual((await read()).server.loginAccessErrors, {}, "a link to an accessible regular file is usable");
+      fs.unlinkSync(file);
+      fs.unlinkSync(file + ".real");
+      fs.mkdirSync(file);
+      await assertError(provider, file, deniedMode === 0o400 ? "EISDIR" : "expected a regular file");
+      fs.rmdirSync(file);
+      execFileSync("mkfifo", ["-m", "666", file]);
+      await assertError(provider, file, "expected a regular file");
+      fs.unlinkSync(file);
+    }
   });
 });

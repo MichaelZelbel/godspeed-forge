@@ -408,6 +408,7 @@ ${body}` }, `${rel.id}: item ${t.item} is done, merge ${sha.slice(0, 7)} (factor
       const r = (deps.actResult || actResult)(env, env.ACT, a.unit);
       if (r.state === "running") continue;
       const c = state.chain[eid];
+      if (r.loginRestoreFailed) record({ kind: "acting run could not restore factory sign-in", unit: a.unit, entry: eid, provider: a.provider });
       // it could not sign in: a fault the driver fixes (a login obstacle, which housekeeping repairs), never a try; the rung keeps its
       // count and may launch again once a provider signs in
       if (r.login) {
@@ -419,7 +420,7 @@ ${body}` }, `${rel.id}: item ${t.item} is done, merge ${sha.slice(0, 7)} (factor
         delete state.acts[eid];
         continue;
       }
-      if (r.state === "done" && state.actLogin && state.actLogin[a.provider]) { delete state.actLogin[a.provider]; record({ kind: "acting runs sign in again", provider: a.provider, unit: a.unit }); } // an answer proves the sign-in
+      if (r.state === "done" && !r.loginRestoreFailed && state.actLogin && state.actLogin[a.provider]) { delete state.actLogin[a.provider]; record({ kind: "acting runs sign in again", provider: a.provider, unit: a.unit }); } // an answer proves the sign-in
       // "in-progress" holds only for what it names that the driver can check runs: a systemd unit, a GitHub run, a pull request
       // (standstill.mjs), checked now and on every round after. One naming nothing checkable, or nothing that runs, counts as
       // unresolved (ticket 01: beta.31's run said "the factory driver is actively running the repair", and got a two-hour hold).

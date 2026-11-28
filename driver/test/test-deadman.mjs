@@ -243,10 +243,16 @@ test("#163: the notify dispatch goes out with the builder App's token and an emp
   assert.equal(JSON.parse(fs.readFileSync(w2.cfg.NOTICES, "utf8")).notices.length, 1);
 });
 
-test("#163: the dead-man still shares no code with the driver", () => {
+test("#163: the standalone dead-man agrees with the driver on sign-in paths and access", async () => {
   const src = fs.readFileSync(new URL("../deadman/deadman.mjs", import.meta.url), "utf8");
   const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map(m => m[1]);
   assert.ok(imports.every(i => i.startsWith("node:")), imports.join(", "));
+  const driver = await import("../login-files.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  assert.deepEqual(repair.LOGIN_FILES, driver.LOGIN_FILES);
+  for (const provider of Object.keys(driver.LOGIN_FILES)) {
+    assert.deepEqual(repair.loginTargets(provider), driver.loginTargets(provider));
+  }
 });
 
 test("repair jobs restore replaced factory sign-ins after agent exit", async () => {
@@ -254,10 +260,32 @@ test("repair jobs restore replaced factory sign-ins after agent exit", async () 
   const { launchRepair, runJob, defaults } = await import("../deadman/deadman.mjs");
   for (const provider of ["codex", "claude"]) {
     await loginFixture(fixture => {
-      const cfg = { ...defaults(TEST_ENV), ACTS: path.join(fixture.root, "acts"), BRAIN: fixture.root, FACTORY_HOME: fixture.home, FACTORY_USER: fixture.user };
+      const cfg = { ...defaults(TEST_ENV), ACTS: path.join(fixture.root, "acts"), BRAIN: fixture.root, FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
       const unit = "factory-repair-refresh-1";
       launchRepair(cfg, unit, provider, "why", "", () => ({ status: 0 }));
       checkRefresh(fixture, provider, standIn => runJob(path.join(cfg.ACTS, unit), { spawn: standIn, mint: () => "" }));
     });
   }
+});
+
+test("repair reports restoration failure alongside the provider's answer", async () => {
+  const { loginFixture, checkRestoreFailure } = await import("./login-fixture.mjs");
+  const { launchRepair, runJob, defaults } = await import("../deadman/deadman.mjs");
+  await loginFixture(async fixture => {
+    if (!fixture.privileged) return;
+    const cfg = { ...defaults(TEST_ENV), ACTS: path.join(fixture.root, "acts"), BRAIN: fixture.root, FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+    const unit = "factory-repair-refresh-2";
+    launchRepair(cfg, unit, "claude", "why", "", () => ({ status: 0 }));
+    const dir = path.join(cfg.ACTS, unit);
+    await checkRestoreFailure(fixture, spawn => {
+      runJob(dir, { spawn, mint: () => "" });
+      const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8"));
+      assert.match(result.said, /RESULT: resolved/);
+      assert.equal(result.loginRestoreFailed, true);
+    });
+    const file = path.join(fixture.home, ".claude.json");
+    fs.unlinkSync(file);
+    fs.symlinkSync("/dev/null", file);
+    assert.throws(() => runJob(dir, { mint: () => "", spawn: () => assert.fail("must refuse before spawn") }), /Unsafe claude sign-in/);
+  });
 });

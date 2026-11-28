@@ -135,7 +135,9 @@ export function findObstacles(world, ledger = {}, now = Date.now(), cfg0 = {}) {
     const lg = s.logins || {};
     if (lg.gh === false) add("login", "gh", {}, ["gh is not logged in"]);
     for (const k of ["codex", "claude"]) {
-      if (lg[k] && lg[k] !== "unknown" && BAD_LOGIN.test(lg[k]) && (/not logged in/i.test(lg[k]) || !/logged in/i.test(lg[k]))) add("login", k, {}, [`${k}: ${lg[k]}`]);
+      const accessError = s.loginAccessErrors?.[k];
+      if (accessError) add("login", k, {}, [`${k}: ${accessError}`]);
+      else if (lg[k] && lg[k] !== "unknown" && BAD_LOGIN.test(lg[k]) && (/not logged in/i.test(lg[k]) || !/logged in/i.test(lg[k]))) add("login", k, {}, [`${k}: ${lg[k]}`]);
     }
   }
   out.push(...actLoginObstacles(world.actLogins, seen, nowIso));

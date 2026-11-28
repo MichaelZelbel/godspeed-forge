@@ -156,7 +156,9 @@ const REPAIR_BRIEF = (why, tried, cfg = defaults()) => `You are the factory dead
 export function launchRepair(cfg, unit, provider, why, tried, run = sys) {
   const dir = path.join(cfg.ACTS, unit); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const self = fileURLToPath(import.meta.url);
-  fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ provider, model: provider === "claude" ? "claude-opus-5-5" : "gpt-5.6-sol", brain: cfg.BRAIN, factoryHome: cfg.FACTORY_HOME, factoryUser: cfg.FACTORY_USER, claudeBin: cfg.CLAUDE_BIN, prompt: REPAIR_BRIEF(why, tried, cfg), actsDir: cfg.ACTS, minutes: 50, github: { tokenScript: cfg.TOKEN_SCRIPT, keysFile: cfg.KEYS_FILE, repos: [cfg.REPO, cfg.DEV_REPO].filter(Boolean) } }), { mode: 0o600 });
+  if (fs.existsSync(path.join(dir, "job.json"))) return false;
+  const login = prepareLogin({ factoryHome: cfg.FACTORY_HOME, factoryUser: cfg.FACTORY_USER });
+  fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ provider, ...login, model: provider === "claude" ? "claude-opus-5-5" : "gpt-5.6-sol", brain: cfg.BRAIN, factoryUser: cfg.FACTORY_USER, claudeBin: cfg.CLAUDE_BIN, prompt: REPAIR_BRIEF(why, tried, cfg), actsDir: cfg.ACTS, minutes: 50, github: { tokenScript: cfg.TOKEN_SCRIPT, keysFile: cfg.KEYS_FILE, repos: [cfg.REPO, cfg.DEV_REPO].filter(Boolean) } }), { mode: 0o600 });
   const r = run("systemd-run", [`--unit=${unit}`, "--collect", "--quiet", "-p", "RuntimeMaxSec=3300", "-p", "NoNewPrivileges=yes", "-p", "CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_TIME CAP_SYS_RAWIO", "-p", "ProtectControlGroups=yes", "-p", "ProtectKernelModules=yes",
     "-p", `ReadOnlyPaths=${[`${cfg.KEEPER_HOME}/deadman.mjs`, "/etc/systemd/system", cfg.STATE_DIR, cfg.KEEPER_HOME, ...(cfg.CHECKOUTS || []).map(c => `-${c}`)].join(" ")}`, "-p", `ReadWritePaths=${cfg.ACTS} ${cfg.SPOOL}`,
     "-p", cleanupLoginAfterStop(process.execPath, self, dir), "--setenv=HOME=/root", process.execPath, self, "--run", dir]);
@@ -174,11 +176,10 @@ export function linkLogin(target, link, now = Date.now()) {
   return st ? "moved aside" : "linked";
 }
 // The dead-man is installed separately and cannot load the driver's login-files.mjs.
-const LOGIN_FILES = { claude: [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]], codex: [[".codex/auth.json", "auth.json"]] };
-const CODEX_LOCK = ".codex/auth.json.lock";
-const loginTargets = provider => [
-  ...LOGIN_FILES[provider].map(([file]) => file),
-  ...(provider === "codex" ? [CODEX_LOCK] : []),
+export const LOGIN_FILES = { claude: [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]], codex: [[".codex/auth.json", "auth.json"]] };
+export const loginTargets = provider => [
+  ...LOGIN_FILES[provider].map(([file]) => [file, false]),
+  ...(provider === "codex" ? [[".codex/auth.json.lock", true]] : []),
 ];
 
 const fdPath = fd => `/proc/self/fd/${fd}`;
@@ -193,7 +194,7 @@ function openDirectory(dir) {
   finally { fs.closeSync(parent); }
 }
 
-function restoreFile(home, file, uid, gid) {
+function withLoginFile(home, file, visit) {
   const folder = path.dirname(file);
   const dir = folder === "." ? home : fs.openSync(`${fdPath(home)}/${folder}`, O_PATH | O_DIRECTORY | O_NOFOLLOW);
   try {
@@ -201,65 +202,114 @@ function restoreFile(home, file, uid, gid) {
     try {
       const st = fs.fstatSync(entry);
       if (!st.isFile() || st.nlink !== 1) throw new Error("expected a regular file with one link");
-      if (st.uid === uid && st.gid === gid && (st.mode & 0o7777) === 0o600) return;
-      const fd = fs.openSync(fdPath(entry), O_RDONLY);
-      try {
-        fs.fchmodSync(fd, 0o600);
-        fs.fchownSync(fd, uid, gid);
-      } finally { fs.closeSync(fd); }
+      visit(entry, st);
     } finally { fs.closeSync(entry); }
   } finally { if (dir !== home) fs.closeSync(dir); }
 }
 
-function restoreLogins({ factoryHome, factoryUser, provider }) {
-  if (process.getuid?.() !== 0 || !factoryUser) return true;
+function restoreFile(entry, st, uid, gid) {
+  if (st.uid === uid && st.gid === gid && (st.mode & 0o7777) === 0o600) return;
+  const fd = fs.openSync(fdPath(entry), O_RDONLY);
+  try {
+    fs.fchmodSync(fd, 0o600);
+    fs.fchownSync(fd, uid, gid);
+  } finally { fs.closeSync(fd); }
+}
+
+function prepareLogin({ factoryHome, factoryUser, loginIdentity }) {
+  if (loginIdentity || process.getuid?.() !== 0 || !factoryUser) return { factoryHome, loginIdentity };
+  const id = flag => {
+    try { return Number(execFileSync("/usr/bin/id", [flag, "--", factoryUser], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()); }
+    catch { throw new Error("could not resolve the factory account"); }
+  };
+  const uid = id("-u");
+  if (uid === 0) return { factoryHome };
+  const gid = id("-g");
+  if (!path.isAbsolute(factoryHome)) throw new Error("expected an absolute factory home");
+  const resolved = fs.realpathSync(factoryHome);
+  const home = openDirectory(resolved);
+  try {
+    const { uid: owner, dev, ino } = fs.fstatSync(home, { bigint: true });
+    if (owner !== BigInt(uid)) throw new Error("factory home belongs to a different user");
+    return { factoryHome: resolved, loginIdentity: { uid, gid, dev: String(dev), ino: String(ino) } };
+  } finally { fs.closeSync(home); }
+}
+
+function withLoginHome({ factoryHome, loginIdentity }, visit) {
+  if (process.getuid?.() !== 0 || !loginIdentity) return;
+  const home = openDirectory(factoryHome);
+  try {
+    const { uid, dev, ino } = fs.fstatSync(home, { bigint: true });
+    if (uid !== BigInt(loginIdentity.uid)) throw new Error("factory home belongs to a different user");
+    if (String(dev) !== loginIdentity.dev || String(ino) !== loginIdentity.ino) throw new Error("factory home was replaced");
+    visit(home);
+  } finally { fs.closeSync(home); }
+}
+
+function validateLogin(login, provider) {
+  withLoginHome(login, home => {
+    for (const [file] of loginTargets(provider)) {
+      try { withLoginFile(home, file, () => {}); }
+      catch (error) { if (error.code !== "ENOENT") throw new Error(`Unsafe ${provider} sign-in ${file}: ${error.code || error.message}`); }
+    }
+  });
+}
+
+function restoreLogins(login, provider) {
   let ok = true;
   const failed = (file, error) => {
     ok = false;
     console.error(`Could not restore ${provider} sign-in ${file}: ${error.code || error.message}`);
   };
-  let home;
   try {
-    if (!path.isAbsolute(factoryHome)) throw new Error("expected an absolute factory home");
-    const id = flag => {
-      try { return Number(execFileSync("/usr/bin/id", [flag, "--", factoryUser], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()); }
-      catch { throw new Error("could not resolve the factory account"); }
-    };
-    const uid = id("-u");
-    if (uid === 0) return true;
-    const gid = id("-g");
-    home = openDirectory(path.resolve(factoryHome));
-    if (fs.fstatSync(home).uid !== uid) throw new Error("factory home belongs to a different user");
-    for (const file of loginTargets(provider)) {
-      try { restoreFile(home, file, uid, gid); }
-      catch (error) { if (error.code !== "ENOENT") failed(file, error); }
-    }
-  } catch (error) { failed(factoryHome, error); }
-  finally { if (home !== undefined) fs.closeSync(home); }
+    withLoginHome(login, home => {
+      const { uid, gid } = login.loginIdentity;
+      for (const [file] of loginTargets(provider)) {
+        try { withLoginFile(home, file, (entry, st) => restoreFile(entry, st, uid, gid)); }
+        catch (error) { if (error.code !== "ENOENT") failed(file, error); }
+      }
+    });
+  } catch (error) { failed(login.factoryHome, error); }
   return ok;
 }
 
-const cleanupLoginAfterStop = (node, script, dir) => `ExecStopPost=${[node, script, "--restore-login", dir].map(arg => JSON.stringify(arg.replace(/\$/g, () => "$$"))).join(" ")}`;
+// A reinstall can replace the dead-man while a repair unit is running.
+function cleanupLoginAfterStop(node, source, dir) {
+  const script = path.join(dir, "restore-login.mjs");
+  fs.copyFileSync(source, script, fs.constants.COPYFILE_EXCL);
+  return `ExecStopPost=${[node, script, "--restore-login", dir].map(arg => JSON.stringify(arg.replace(/\$/g, () => "$$"))).join(" ")}`;
+}
+
+const LOGIN_RESTORE_FAILED = "login-restore-failed";
+function restoreLoginOnStop(dir) {
+  const job = JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
+  if (restoreLogins(job, job.provider)) return 0;
+  fs.writeFileSync(path.join(dir, LOGIN_RESTORE_FAILED), "");
+  return 1;
+}
 
 export function runJob(dir, deps = {}) { // inside the repair unit (this file's own runner: no driver code)
   const spawn = deps.spawn || spawnSync;
   const job = readJson(path.join(dir, "job.json"), null); if (!job) throw new Error("no job");
+  const provider = job.provider === "claude" ? "claude" : "codex";
+  const login = prepareLogin(job);
+  validateLogin(login, provider);
   const g = job.github || {}, ghDir = path.join(job.actsDir, "gh"); fs.mkdirSync(ghDir, { recursive: true, mode: 0o700 });
   const github = githubEnv({ ghDir, token: (deps.mint || mintToken)({ tokenScript: g.tokenScript, keysFile: g.keysFile, app: "release", repos: g.repos }) });
   const last = path.join(dir, "last.txt"); let r;
   const root = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-  const provider = job.provider === "claude" ? "claude" : "codex";
   const home = path.join(job.actsDir, `${provider}-home`);
+  let restored;
   try {
-    for (const [from, to] of LOGIN_FILES[provider]) linkLogin(`${job.factoryHome}/${from}`, path.join(home, to));
+    for (const [from, to] of LOGIN_FILES[provider]) linkLogin(`${login.factoryHome}/${from}`, path.join(home, to));
     if (job.provider === "claude") {
       r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: `${path.dirname(job.claudeBin)}:${root}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", ...github } });
       fs.writeFileSync(last, r.stdout || "");
     } else {
       r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"], { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: root, HOME: "/root", CODEX_HOME: home, ...github } });
     }
-  } finally { restoreLogins({ ...job, provider }); }
-  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ at: new Date().toISOString(), said: (fs.existsSync(last) ? fs.readFileSync(last, "utf8") : "").slice(-3000) }));
+  } finally { restored = restoreLogins(login, provider); }
+  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ at: new Date().toISOString(), ...(!restored ? { loginRestoreFailed: true } : {}), said: (fs.existsSync(last) ? fs.readFileSync(last, "utf8") : "").slice(-3000) }));
 }
 
 // ---------------------------------------------------------------- telling Michael: two transports, a receipt each (its own senders)
@@ -352,9 +402,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     try {
       const i = process.argv.indexOf("--run");
       if (process.argv[2] === "--restore-login") {
-        const job = readJson(path.join(process.argv[3], "job.json"), null);
-        if (!job) throw new Error("no job");
-        process.exitCode = restoreLogins(job) ? 0 : 1;
+        process.exitCode = restoreLoginOnStop(process.argv[3]);
         return;
       }
       if (i >= 0) return runJob(process.argv[i + 1]);

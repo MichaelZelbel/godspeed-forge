@@ -22,7 +22,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { LOGIN_FILES, restoreLogins, cleanupLoginAfterStop } from "./login-files.mjs";
+import { LOGIN_FILES, LOGIN_RESTORE_FAILED, prepareLogin, validateLogin, restoreLogins, cleanupLoginAfterStop } from "./login-files.mjs";
 import { defaultSettingsDir } from "./settings.mjs";
 import { findingOf, findingMarker, prepareAppRun, mintAppToken, runRepos, readGuardLog, FINDING_SHAPE } from "./owner-guard.mjs";
 
@@ -210,17 +210,27 @@ export function launchAct(env, a, { unit, entry, provider, tried = [], mode = "r
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const model = provider === "claude" ? a.CLAUDE_MODEL : a.CODEX_MODEL;
   const self = path.posix.join(HERE, "onduty.mjs");
-  fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ unit, provider, model, brain: a.BRAIN, prompt: prompt(entry, tried, self, a), factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER, claudeBin: a.CLAUDE_BIN, actDir: a.ACT_DIR, minutes: a.RUN_MINUTES, startedAt: new Date().toISOString(), settings: settingsEnv(settings),
+  const login = prepareLogin({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER });
+  fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ unit, provider, ...login, model, brain: a.BRAIN, prompt: prompt(entry, tried, self, a), factoryUser: a.FACTORY_USER, claudeBin: a.CLAUDE_BIN, actDir: a.ACT_DIR, minutes: a.RUN_MINUTES, startedAt: new Date().toISOString(), settings: settingsEnv(settings),
     github: { owner: a.OWNER_LOGIN, finding: findingOf(entry), repos: runRepos(entry, a), tokenScript: a.TOKEN_SCRIPT, keysFile: a.KEYS_FILE, realGh: a.REAL_GH, realGit: a.REAL_GIT } }, null, 2), { mode: 0o600 });
   const r = spawn(a.SYSTEMD_RUN, [`--unit=${unit}`, "--collect", "--quiet", `--description=Godspeed factory driver: acting run (${provider} ${model})`,
-    "-p", `RuntimeMaxSec=${a.RUN_MINUTES * 60 + 120}`, "-p", "TimeoutStopSec=30", "-p", cleanupLoginAfterStop(a.NODE, self, dir), ...sandboxProps(a, mode).flatMap(p => ["-p", p]), "--setenv=HOME=/root", "--setenv=LANG=C.UTF-8", `--setenv=PATH=${ROOT_PATH}`,
+    "-p", `RuntimeMaxSec=${a.RUN_MINUTES * 60 + 120}`, "-p", "TimeoutStopSec=30", "-p", cleanupLoginAfterStop(a.NODE, path.join(HERE, "login-files.mjs"), dir), ...sandboxProps(a, mode).flatMap(p => ["-p", p]), "--setenv=HOME=/root", "--setenv=LANG=C.UTF-8", `--setenv=PATH=${ROOT_PATH}`,
     a.NODE, self, "--run", dir], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`systemd-run refused ${unit}: ${String(r.stderr || "").trim().split("\n").pop() || `exit ${r.status}`}`);
   return { unit, dir, provider, model };
 }
 // -> { state: "running"|"done"|"failed", result, said, login }; login: the run could not sign in (a fault, never a try)
-export function actResult(env, a, unit, active = u => spawnSync("systemctl", ["is-active", "--quiet", u]).status === 0) {
+function actUnitActive(unit, waitsForCleanup) {
+  if (!waitsForCleanup) return spawnSync("systemctl", ["is-active", "--quiet", unit]).status === 0;
+  const state = spawnSync("systemctl", ["show", "-p", "ActiveState", "--value", unit], { encoding: "utf8" }).stdout;
+  return /^(active|activating|reloading|deactivating)$/.test(state?.trim());
+}
+export function actResult(env, a, unit, active = actUnitActive) {
   const dir = path.join(a.ACT_DIR, unit);
+  const job = readJson(path.join(dir, "job.json"), null);
+  const stillRunning = () => job && Date.now() - Date.parse(job.startedAt) < (job.minutes + 10) * 60000 && active(unit, !!job.loginIdentity);
+  if (job?.loginIdentity && stillRunning()) return { state: "running" };
+  const restoreFailed = fs.existsSync(path.join(dir, LOGIN_RESTORE_FAILED));
   const res = readJson(path.join(dir, "result.json"), null);
   if (res) {
     // what the run's gh and git guard refused (owner-guard.mjs): a note whose finding was already on the item makes a run that
@@ -228,12 +238,11 @@ export function actResult(env, a, unit, active = u => spawnSync("systemctl", ["i
     const refused = readGuardLog(path.join(dir, "guard.log"));
     const unchanged = refused.some(l => l.unchanged) && ["notice", "unresolved"].includes(res.result);
     const asOwner = refused.filter(l => l.owner).length;
-    return { state: "done", result: unchanged ? "unchanged" : res.result, provider: res.provider, login: res.login === true, ...(asOwner ? { asOwner } : {}),
+    return { state: "done", result: unchanged ? "unchanged" : res.result, provider: res.provider, login: res.login === true, ...((restoreFailed || res.loginRestoreFailed) ? { loginRestoreFailed: true } : {}), ...(asOwner ? { asOwner } : {}),
       said: unchanged ? `unchanged: the same finding, for the item in the same state, is already on it, so nothing new was posted. ${res.said || ""}` : res.said || "" };
   }
-  const job = readJson(path.join(dir, "job.json"), null);
-  if (job && active(unit) && Date.now() - Date.parse(job.startedAt) < (job.minutes + 10) * 60000) return { state: "running" };
-  return { state: "failed", result: "unresolved", said: "the acting run ended without an answer" };
+  if (!job?.loginIdentity && stillRunning()) return { state: "running" };
+  return { state: "failed", result: "unresolved", said: "the acting run ended without an answer", ...(restoreFailed ? { loginRestoreFailed: true } : {}) };
 }
 
 // ---------------------------------------------------------------- the AI's sign-in (the Forge 0.3.1, ticket 04)
@@ -264,15 +273,17 @@ export const LOGIN_WORDS = /Failed to authenticate|\bOAuth\b|not logged in|\b401
 // text: the answer; extra: what else the CLI said (its last error line). Only the answer's own last line can be its RESULT.
 export const loginFailure = (text, extra = "") => !/RESULT:\s*(resolved|notice|unresolved|in-progress)\s*$/i.test(String(text || "").trim()) && LOGIN_WORDS.test(`${text || ""}\n${extra || ""}`);
 // One tiny sign-in check on the smallest model, in the acting runs' own home, after the links were put back. -> { ok, why }
-export function signinCheck(a, provider, spawn = spawnSync) {
+export function signinCheck(a, provider, spawn = spawnSync, login = prepareLogin({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER })) {
+  validateLogin(login, provider);
   const ask = "Answer with the single word OK.";
   const home = loginHome(a.ACT_DIR, provider);
-  let r;
+  let r, restored;
   try {
     r = provider === "claude"
       ? spawn(a.CLAUDE_BIN, ["-p", "--model", a.LOGIN_CLAUDE_MODEL], { input: ask, cwd: "/", encoding: "utf8", timeout: 180000, env: { PATH: `${path.dirname(a.CLAUDE_BIN)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" } })
       : spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", a.LOGIN_CODEX_MODEL, "-"], { input: ask, cwd: "/", encoding: "utf8", timeout: 180000, env: { PATH: ROOT_PATH, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" } });
-  } finally { restoreLogins({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER, provider }); }
+  } finally { restored = restoreLogins(login, provider); }
+  if (!restored) return { ok: false, why: "could not restore the factory account's sign-in files" };
   const out = String((r && r.stdout) || ""), said = `${out}\n${String((r && r.stderr) || "")}`;
   if (r && r.status === 0 && /\bOK\b/i.test(out) && !LOGIN_WORDS.test(said)) return { ok: true, why: `${provider === "claude" ? a.LOGIN_CLAUDE_MODEL : a.LOGIN_CODEX_MODEL} answered` };
   return { ok: false, why: (said.trim().split("\n").filter(Boolean).pop() || (r && r.error && r.error.message) || `exit ${r && r.status}`).slice(0, 200) };
@@ -297,37 +308,34 @@ export function runJob(dir, spawn = spawnSync, own = process.env, mint = mintApp
   const job = readJson(path.join(dir, "job.json"), null);
   if (!job) throw new Error("no job");
   const last = path.join(dir, "last.txt");
+  const loginScope = prepareLogin(job);
+  validateLogin(loginScope, job.provider);
   const gh = githubFor(job, dir, own, mint);
-  let r;
+  let r, restored;
   try {
     if (job.provider === "claude") {
       const home = loginHome(job.actDir, "claude");
-      linkLogins(job.factoryHome, job.actDir, "claude");
+      linkLogins(loginScope.factoryHome, job.actDir, "claude");
       r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20,
         env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${path.dirname(job.claudeBin)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" }) });
       fs.writeFileSync(last, r.stdout || "");
     } else {
       const home = loginHome(job.actDir, "codex");
-      linkLogins(job.factoryHome, job.actDir, "codex"); // root has no Codex login: the factory user's file, linked (a copy would drift when it refreshes)
+      linkLogins(loginScope.factoryHome, job.actDir, "codex"); // root has no Codex login: the factory user's file, linked (a copy would drift when it refreshes)
       r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"],
         { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${ROOT_PATH}`, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" }) });
     }
-  } finally { restoreLogins(job); }
+  } finally { restored = restoreLogins(loginScope, job.provider); }
   let said = ""; try { said = fs.readFileSync(last, "utf8"); } catch {}
   if (!said && r.status !== 0) said = `the ${job.provider} run failed: ${String(r.stderr || "").trim().split("\n").pop()}`;
   const login = loginFailure(said, String(r.stderr || "").trim().split("\n").pop() || ""); // it could not sign in: a fault the driver fixes, never a try
-  writeJson(path.join(dir, "result.json"), { at: new Date().toISOString(), provider: job.provider, model: job.model, result: resultOf(said), said: said.slice(-4000), ...(login ? { login: true } : {}) });
+  writeJson(path.join(dir, "result.json"), { at: new Date().toISOString(), provider: job.provider, model: job.model, result: resultOf(said), said: said.slice(-4000), ...(login ? { login: true } : {}), ...(!restored ? { loginRestoreFailed: true } : {}) });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   try {
     const a = actDefaults(), argv = process.argv;
     const ri = argv.indexOf("--run"), ni = argv.indexOf("--notice"), mi = argv.indexOf("--mark-handled");
-    if (argv[2] === "--restore-login") {
-      const job = readJson(path.join(argv[3], "job.json"), null);
-      if (!job) throw new Error("no job");
-      process.exit(restoreLogins(job) ? 0 : 1);
-    }
     if (ri >= 0) { runJob(argv[ri + 1]); process.exit(0); }
     if (ni >= 0) {
       const [id, text] = argv.slice(ni + 1);
