@@ -578,6 +578,10 @@ test("privileged routes restore replaced sign-ins through a root-owned credentia
   await checkRecoveryLayout("root-owned target");
 });
 
+test("privileged routes restore replaced sign-ins through an absolute factory-home alias", async () => {
+  await checkRecoveryLayout("absolute home alias");
+});
+
 async function checkRecoveryLayout(layout) {
   const { loginFixture } = await import("./login-fixture.mjs");
   const { prepareLogin, validateLogin } = await import("../login-files.mjs");
@@ -603,6 +607,7 @@ async function checkRecoveryLayout(layout) {
         if (!privileged) return;
         const dotCodex = path.join(home, ".codex");
         const directoryLink = layout === "directory link";
+        const absoluteAlias = layout === "absolute home alias";
         const directory = directoryLink ? path.join(home, "credentials", "codex") : dotCodex;
         fs.mkdirSync(directory, { recursive: true, mode: 0o755 });
         const target = path.join(directory, directoryLink ? "auth.json" : "shared.json");
@@ -623,8 +628,22 @@ async function checkRecoveryLayout(layout) {
           fs.unlinkSync(dotCodex);
           fs.symlinkSync("credentials/codex", dotCodex);
         } else {
-          assert.equal(fs.statSync(target).uid, 0);
-          fs.symlinkSync(target, path.join(dotCodex, "auth.json"));
+          const credential = path.join(dotCodex, "auth.json");
+          if (absoluteAlias) {
+            fs.chownSync(target, uid, gid);
+            fs.mkdirSync(path.join(alternate, ".codex"));
+            const outsideTarget = path.join(alternate, ".codex", "shared.json");
+            fs.writeFileSync(outsideTarget, "outside", { mode: 0o644 });
+            const outsideBefore = metadata(outsideTarget);
+            fs.symlinkSync(outsideTarget, credential);
+            assert.throws(() => validateLogin(prepareLogin({ factoryHome: alias, factoryUser: user }), "codex"),
+              /expected a credential symlink to a file in the same directory/);
+            assert.deepEqual(metadata(outsideTarget), outsideBefore);
+            fs.unlinkSync(credential);
+          } else {
+            assert.equal(fs.statSync(target).uid, 0);
+          }
+          fs.symlinkSync(absoluteAlias ? path.join(alias, ".codex", "shared.json") : target, credential);
         }
         const before = [metadata(unrelated), metadata(outsideCredential)];
         const lockInode = fs.statSync(lock).ino;

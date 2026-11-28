@@ -218,17 +218,26 @@ function openProviderDirectory(home, folder) {
   }
 }
 
-function withLoginFile(dir, name, visit, followCredential) {
+function isLocalCredentialTarget(dir, target, name) {
+  if (!path.isAbsolute(target)) return target === name || target === `./${name}`;
+  if (target.endsWith("/")) return false;
+  // Absolute links may traverse the configured home alias. Only inspect the parent
+  // through that path. Open the credential itself through the verified descriptor.
+  const parent = fs.statSync(path.dirname(target), { bigint: true, throwIfNoEntry: false });
+  const directory = fs.fstatSync(dir, { bigint: true });
+  return parent?.dev === directory.dev && parent.ino === directory.ino;
+}
+
+function withLoginFile(dir, name, visit, credentialUid) {
   const open = name => fs.openSync(`${fdPath(dir)}/${name}`, O_PATH | O_NOFOLLOW);
   let entry = open(name);
   try {
     let st = fs.fstatSync(entry);
-    if (st.isSymbolicLink() && followCredential) {
+    if (st.isSymbolicLink() && credentialUid !== undefined) {
       const target = fs.readlinkSync(`${fdPath(dir)}/${name}`);
       name = path.basename(target);
-      const { uid, directories } = followCredential;
       if (!name || name === "." || name === ".." || name === "auth.json.lock" ||
-          ![name, `./${name}`, ...directories.map(directory => path.join(directory, name))].includes(target)) {
+          !isLocalCredentialTarget(dir, target, name)) {
         throw new Error("expected a credential symlink to a file in the same directory");
       }
       let next;
@@ -237,7 +246,7 @@ function withLoginFile(dir, name, visit, followCredential) {
       fs.closeSync(entry);
       entry = next;
       st = fs.fstatSync(entry);
-      if (st.uid !== 0 && st.uid !== uid) throw new Error("credential symlink target belongs to a different user");
+      if (st.uid !== 0 && st.uid !== credentialUid) throw new Error("credential symlink target belongs to a different user");
     }
     if (!st.isFile() || st.nlink !== 1) throw new Error("expected a regular file with one link");
     visit(entry, st, name);
@@ -309,9 +318,9 @@ function validateLogin(login, provider) {
           }
           targets.directory = { path: relative, ...identity };
         }
-        const followCredential = lock ? undefined : { uid: login.loginIdentity.uid, directories: [configured, resolved] };
+        const credentialUid = lock ? undefined : login.loginIdentity.uid;
         let name = path.basename(file);
-        try { withLoginFile(dir, name, (_entry, _st, target) => { name = target; }, followCredential); }
+        try { withLoginFile(dir, name, (_entry, _st, target) => { name = target; }, credentialUid); }
         catch (error) { if (error.code !== "ENOENT") throw error; }
         const target = path.relative(login.factoryHome, path.join(resolved, name));
         if (target !== file) targets[file] = target;

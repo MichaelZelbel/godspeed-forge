@@ -135,7 +135,8 @@ For privileged acting runs, repair runs and automatic sign-in checks, `server.fa
 path. It may point through a symlink to a directory owned by the factory account. Keep that resolved directory in place while runs are active.
 The `.codex` and `.claude` directories may link to directories inside the resolved factory home. Keep the
 resolved provider directory in place while runs are active. A sign-in file may link to a regular file
-with a single hard link in that same directory, owned by the factory account or by root. The Codex
+with a single hard link in that same directory, owned by the factory account or by root. An absolute
+link may go through the configured factory-home alias when it resolves to that same directory. The Codex
 refresh lock must be a regular file with a single link when present. The driver links to the shared
 sign-in and restores factory ownership and mode 0600 after the run.
 
