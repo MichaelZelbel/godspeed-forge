@@ -1060,7 +1060,8 @@ function pruneDriverQuestions(file, ctxs) {
   for (const c of ctxs) {
     const list = data[c.project.repo];
     if (!Array.isArray(list)) continue;
-    const keep = list.filter(q => !(q && q.heading && (c.state.decided || {})[`${keyOf(q.heading)} item ${Number(q.issue)}`]));
+    const taken = q => { const d = q && q.heading && (c.state.decided || {})[`${keyOf(q.heading)} item ${Number(q.issue)}`]; return d && d.how !== "held"; }; // a held question stays in the driver's list
+    const keep = list.filter(q => !taken(q));
     if (keep.length !== list.length) { data[c.project.repo] = keep; changed = true; }
   }
   if (!changed) return;
