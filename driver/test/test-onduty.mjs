@@ -207,6 +207,40 @@ test("acting jobs and housekeeping restore replaced factory sign-ins after agent
   }
 });
 
+test("privileged routes restore replaced sign-ins under a root-owned factory home", async () => {
+  const { loginFixture, checkRefresh } = await import("./login-fixture.mjs");
+  const { prepareLogin } = await import("../login-files.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  const options = { rootOwnedHome: true };
+  for (const provider of ["codex", "claude"]) {
+    await loginFixture(fixture => {
+      if (fixture.privileged) assert.equal(fs.statSync(fixture.home).uid, 0);
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const { dir } = launchAct({}, a, { unit: "factory-act-roothome-1", entry, provider }, () => ({ status: 0 }));
+      checkRefresh(fixture, provider, standIn => runJob(dir, standIn, {}, () => ""));
+    }, options);
+    await loginFixture(fixture => {
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const login = prepareLogin({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER });
+      linkLogins(login.factoryHome, a.ACT_DIR, provider);
+      checkRefresh(fixture, provider, standIn => signinCheck(a, provider, standIn, login));
+    }, options);
+    await loginFixture(fixture => {
+      const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(fixture.root, "repairs"), BRAIN: fixture.root, FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const unit = "factory-repair-roothome-1";
+      repair.launchRepair(cfg, unit, provider, "why", "", () => ({ status: 0 }));
+      checkRefresh(fixture, provider, standIn => repair.runJob(path.join(cfg.ACTS, unit), { spawn: standIn, mint: () => "" }));
+    }, options);
+  }
+  await loginFixture(({ root, user, privileged }) => {
+    if (!privileged) return;
+    const other = path.join(root, "someone else's home");
+    fs.mkdirSync(other);
+    fs.chownSync(other, 1, 1);
+    assert.throws(() => prepareLogin({ factoryHome: other, factoryUser: user }), /factory home belongs to a different user/);
+  });
+});
+
 test("stop cleanup survives replacement of either installation and rejects unsafe credential paths", async () => {
   const { loginFixture } = await import("./login-fixture.mjs");
   const { spawnSync, execFileSync } = await import("node:child_process");

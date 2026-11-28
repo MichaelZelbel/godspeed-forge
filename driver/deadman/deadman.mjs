@@ -276,8 +276,9 @@ function prepareLogin({ factoryHome, factoryUser, loginIdentity }) {
   const home = openDirectory(resolved);
   try {
     const { uid: owner, dev, ino } = fs.fstatSync(home, { bigint: true });
-    if (owner !== BigInt(uid)) throw new Error("factory home belongs to a different user");
-    return { factoryHome: resolved, loginIdentity: { uid, gid, dev: String(dev), ino: String(ino) } };
+    // A root-owned home is as safe as the factory's own: only root can swap its entries.
+    if (owner !== BigInt(uid) && owner !== 0n) throw new Error("factory home belongs to a different user");
+    return { factoryHome: resolved, loginIdentity: { uid, gid, homeUid: Number(owner), dev: String(dev), ino: String(ino) } };
   } finally { fs.closeSync(home); }
 }
 
@@ -286,7 +287,8 @@ function withLoginHome({ factoryHome, loginIdentity }, visit) {
   const home = openDirectory(factoryHome);
   try {
     const { uid, dev, ino } = fs.fstatSync(home, { bigint: true });
-    if (uid !== BigInt(loginIdentity.uid)) throw new Error("factory home belongs to a different user");
+    // The home must still have the owner it had when the run was prepared.
+    if (uid !== BigInt(loginIdentity.homeUid ?? loginIdentity.uid)) throw new Error("factory home belongs to a different user");
     if (String(dev) !== loginIdentity.dev || String(ino) !== loginIdentity.ino) throw new Error("factory home was replaced");
     visit(home);
   } finally { fs.closeSync(home); }

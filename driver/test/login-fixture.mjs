@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export async function loginFixture(check) {
+export async function loginFixture(check, { rootOwnedHome = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "forge-login-"));
   const privileged = process.getuid() === 0;
   if (process.env.FORGE_REQUIRE_PRIVILEGED_LOGIN_TESTS === "1") assert.ok(privileged, "this test requires a privileged writer");
@@ -16,7 +16,14 @@ export async function loginFixture(check) {
   const alias = path.join(root, "factory-alias");
   fs.chmodSync(root, 0o755);
   fs.mkdirSync(home);
-  if (privileged) fs.chownSync(home, uid, gid);
+  if (privileged && !rootOwnedHome) fs.chownSync(home, uid, gid);
+  if (rootOwnedHome) {
+    // The home stays with root; the factory account owns only its provider directories.
+    for (const folder of [".codex", ".claude"]) {
+      fs.mkdirSync(path.join(home, folder));
+      if (privileged) fs.chownSync(path.join(home, folder), uid, gid);
+    }
+  }
   fs.symlinkSync(home, alias);
   try { await check({ root, home, alias, user, uid, gid, privileged }); }
   finally { fs.rmSync(root, { recursive: true, force: true }); }
