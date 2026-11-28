@@ -297,6 +297,8 @@ const HOW_WHY = {
   recommended: (owner, his) => `it is the manager's recommendation, and taking it spends no money, publishes or sends nothing to anyone else and deletes nobody's data, so under ${his} standing instruction Mission Control decides it at once instead of stopping the factory to ask ${owner}.`,
   "keeps the mission": () => "the recommended option would change the project's mission, which Mission Control never does on the owner's behalf; this option keeps the mission as it is.",
   "most reversible": () => "the question gives no recommendation, and this is the option that is easiest to undo.",
+  "safe choice": () => "the recommended option would spend money, publish or delete, which Mission Control never does on the owner's behalf; this option does none of that.",
+  held: () => "every way forward would spend money, publish or delete, which Mission Control never does on the owner's behalf, so the item stays parked.",
 };
 export function decisionBody({ q, pick, owner, link }) {
   const his = owner === DEFAULT_OWNER ? "the owner's" : `${owner}'s`;
@@ -902,7 +904,7 @@ async function runLocked(env, now, log, deps) {
       }
       if ((state.decided || {})[q.key] || state.told[q.key] || (state.routed || {})[q.key]) continue;
       const qLink = q.driver ? `https://github.com/${project.repo}/issues/${q.issue}` : link;
-      const sev = severityOf(q);
+      const sev = (deps.severityOf || severityOf)(q); // deps.severityOf: only the tests of the paging machinery, which nothing reaches any more
       if (!sev.page) {
         if (!sev.pick) { // nothing to pick from: the driver's own work, never a page and never a queue
           if (!env.DRY) { routeToDriver(c, q, "It offers no options and no recommendation and pages nobody, so the driver's decide helper settles it, choosing what is easiest to undo.", now); c.save(); }

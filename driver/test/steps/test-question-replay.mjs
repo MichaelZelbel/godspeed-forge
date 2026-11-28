@@ -100,11 +100,10 @@ testCase("one round: every question of the four projects is decided, delivered w
     }
   }
   assert.deepEqual(Object.values(tally).reduce((a, b) => a + b, 0), headingsOf(ownerIssues[P].body).length + headingsOf(ownerIssues[C].body).length + headingsOf(ownerIssues[F].body).length + headingsOf(ownerIssues[Q].body).length);
-  assert.deepEqual(byState.delivered, ["godspeed-mission-control: Raise or replace the scenarios' OpenRouter key (monthly limit reached)", "querino: querino.ai is still on an old build: publish what `main` holds (only you can)"], "only spending money and publishing page the owner");
+  assert.deepEqual(byState.delivered || [], [], "nothing pages the owner (2026-11-28); the key and the publish questions are decided with a safe choice or held");
   assert.deepEqual(byState.flagged, ["godspeed-forge: The loop's work outside setup waits on question 2 (status, no decision needed beyond 1 and 2)", "godspeed-forge: Edit history of PR #68's description (for your information, no decision needed)"], "notes with nothing to pick from go to the driver's decide helper, and the accountant keeps them visible until it decides");
-  assert.equal(tally.decided, 34);
-  assert.ok(sent.tg.every(t => /^Question "/.test(t)) && sent.tg.length === 2, "only the pages reach Telegram, each in the page's shape");
-  assert.ok(sent.tg.some(t => t.includes(`${P}/issues/531`)), "the OpenRouter key question reaches him");
+  assert.equal(tally.decided, 36);
+  assert.equal(sent.tg.length, 0, "no page reaches Telegram");
   globalThis.__replayTally = { tally, telegram: sent.tg.length, routed: routed.length };
 }
 
