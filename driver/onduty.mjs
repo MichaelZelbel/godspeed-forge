@@ -22,7 +22,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { LOGIN_FILES, LOGIN_RESTORE_FAILED, prepareLogin, validateLogin, restoreLogins, restoreLoginOnStop, cleanupLoginAfterStop } from "./login-files.mjs";
+import { LOGIN_FILES, LOGIN_RESTORE_FAILED, prepareLogin, validateLogin, bindLoginTargets, restoreLogins, restoreLoginOnStop, cleanupLoginAfterStop } from "./login-files.mjs";
 import { defaultSettingsDir } from "./settings.mjs";
 import { findingOf, findingMarker, prepareAppRun, mintAppToken, runRepos, readGuardLog, FINDING_SHAPE } from "./owner-guard.mjs";
 
@@ -268,11 +268,11 @@ export function actResult(env, a, unit, active = actUnitActive) {
 export const loginHome = (actDir, provider) => path.join(actDir, provider === "claude" ? "claude-home" : "codex-home");
 const stamp = now => new Date(now).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 // -> [{file, did: "kept" | "linked" | "moved aside", aside?}]
-export function linkLogins(factoryHome, actDir, provider, now = Date.now()) {
+export function linkLogins(factoryHome, actDir, provider, now = Date.now(), targets = {}) {
   const home = loginHome(actDir, provider); fs.mkdirSync(home, { recursive: true });
   const out = [];
   for (const [from, to] of LOGIN_FILES[provider] || []) {
-    const target = path.posix.join(factoryHome, from), link = path.join(home, to);
+    const target = path.posix.join(factoryHome, targets[from] || from), link = path.join(home, to);
     let st = null; try { st = fs.lstatSync(link); } catch { /* not there */ }
     if (st && st.isSymbolicLink() && path.resolve(fs.readlinkSync(link)) === path.resolve(target)) { out.push({ file: to, did: "kept" }); continue; }
     let aside = null;
@@ -288,8 +288,11 @@ export const LOGIN_WORDS = /Failed to authenticate|\bOAuth\b|not logged in|\b401
 // text: the answer; extra: what else the CLI said (its last error line). Only the answer's own last line can be its RESULT.
 export const loginFailure = (text, extra = "") => !/RESULT:\s*(resolved|notice|unresolved|in-progress)\s*$/i.test(String(text || "").trim()) && LOGIN_WORDS.test(`${text || ""}\n${extra || ""}`);
 // One tiny sign-in check on the smallest model, in the acting runs' own home, after the links were put back. -> { ok, why }
-export function signinCheck(a, provider, spawn = spawnSync, login = prepareLogin({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER })) {
-  validateLogin(login, provider);
+export function signinCheck(a, provider, spawn = spawnSync, login = prepareLogin({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER }), targets) {
+  if (!targets) {
+    targets = validateLogin(login, provider);
+    if (Object.keys(targets).length) linkLogins(login.factoryHome, a.ACT_DIR, provider, undefined, targets);
+  }
   const ask = "Answer with the single word OK.";
   const home = loginHome(a.ACT_DIR, provider);
   let r, restored;
@@ -297,7 +300,7 @@ export function signinCheck(a, provider, spawn = spawnSync, login = prepareLogin
     r = provider === "claude"
       ? spawn(a.CLAUDE_BIN, ["-p", "--model", a.LOGIN_CLAUDE_MODEL], { input: ask, cwd: "/", encoding: "utf8", timeout: 180000, env: { PATH: `${path.dirname(a.CLAUDE_BIN)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" } })
       : spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", a.LOGIN_CODEX_MODEL, "-"], { input: ask, cwd: "/", encoding: "utf8", timeout: 180000, env: { PATH: ROOT_PATH, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" } });
-  } finally { restored = restoreLogins(login, provider); }
+  } finally { restored = restoreLogins(login, provider, targets); }
   if (!restored) return { ok: false, why: "could not restore the factory account's sign-in files" };
   const out = String((r && r.stdout) || ""), said = `${out}\n${String((r && r.stderr) || "")}`;
   if (r && r.status === 0 && /\bOK\b/i.test(out) && !LOGIN_WORDS.test(said)) return { ok: true, why: `${provider === "claude" ? a.LOGIN_CLAUDE_MODEL : a.LOGIN_CODEX_MODEL} answered` };
@@ -324,24 +327,24 @@ export function runJob(dir, spawn = spawnSync, own = process.env, mint = mintApp
   if (!job) throw new Error("no job");
   const last = path.join(dir, "last.txt");
   const loginScope = prepareLogin(job);
-  validateLogin(loginScope, job.provider);
+  const targets = bindLoginTargets(dir, loginScope, job.provider);
   const gh = githubFor(job, dir, own, mint);
   const providerDir = loginScope.loginIdentity ? dir : job.actDir;
   let r, restored;
   try {
     if (job.provider === "claude") {
       const home = loginHome(providerDir, "claude");
-      linkLogins(loginScope.factoryHome, providerDir, "claude");
+      linkLogins(loginScope.factoryHome, providerDir, "claude", undefined, targets);
       r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20,
         env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${path.dirname(job.claudeBin)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" }) });
       fs.writeFileSync(last, r.stdout || "");
     } else {
       const home = loginHome(providerDir, "codex");
-      linkLogins(loginScope.factoryHome, providerDir, "codex"); // root has no Codex login: the factory user's file, linked (a copy would drift when it refreshes)
+      linkLogins(loginScope.factoryHome, providerDir, "codex", undefined, targets); // root has no Codex login: the factory user's file, linked (a copy would drift when it refreshes)
       r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"],
         { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${ROOT_PATH}`, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" }) });
     }
-  } finally { restored = restoreLogins(loginScope, job.provider); }
+  } finally { restored = restoreLogins(loginScope, job.provider, targets); }
   let said = ""; try { said = fs.readFileSync(last, "utf8"); } catch {}
   if (!said && r.status !== 0) said = `the ${job.provider} run failed: ${String(r.stderr || "").trim().split("\n").pop()}`;
   const login = loginFailure(said, String(r.stderr || "").trim().split("\n").pop() || ""); // it could not sign in: a fault the driver fixes, never a try

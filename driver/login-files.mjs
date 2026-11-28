@@ -21,15 +21,32 @@ function openDirectory(dir) {
   finally { fs.closeSync(parent); }
 }
 
-function withLoginFile(home, file, visit) {
+function withLoginFile(home, file, visit, followCredential) {
   const folder = path.dirname(file);
   const dir = folder === "." ? home : fs.openSync(`${fdPath(home)}/${folder}`, O_PATH | O_DIRECTORY | O_NOFOLLOW);
+  const open = name => fs.openSync(`${fdPath(dir)}/${name}`, O_PATH | O_NOFOLLOW);
   try {
-    const entry = fs.openSync(`${fdPath(dir)}/${path.basename(file)}`, O_PATH | O_NOFOLLOW);
+    let name = path.basename(file);
+    let entry = open(name);
     try {
-      const st = fs.fstatSync(entry);
+      let st = fs.fstatSync(entry);
+      if (st.isSymbolicLink() && followCredential) {
+        const target = fs.readlinkSync(`${fdPath(dir)}/${name}`);
+        name = path.basename(target);
+        const absolute = path.join(followCredential.factoryHome, folder, name);
+        if (![name, `./${name}`, absolute].includes(target) || !name || name === "." || name === ".." || name === "auth.json.lock") {
+          throw new Error("expected a credential symlink to a file in the same directory");
+        }
+        let next;
+        try { next = open(name); }
+        catch (error) { throw new Error(`could not open the credential symlink target: ${error.code}`); }
+        fs.closeSync(entry);
+        entry = next;
+        st = fs.fstatSync(entry);
+        if (st.uid !== followCredential.uid) throw new Error("credential symlink target belongs to a different user");
+      }
       if (!st.isFile() || st.nlink !== 1) throw new Error("expected a regular file with one link");
-      visit(entry, st);
+      visit(entry, st, path.join(folder, name));
     } finally { fs.closeSync(entry); }
   } finally { if (dir !== home) fs.closeSync(dir); }
 }
@@ -74,15 +91,39 @@ function withLoginHome({ factoryHome, loginIdentity }, visit) {
 }
 
 export function validateLogin(login, provider) {
+  const targets = {};
   withLoginHome(login, home => {
-    for (const [file] of loginTargets(provider)) {
-      try { withLoginFile(home, file, () => {}); }
-      catch (error) { if (error.code !== "ENOENT") throw new Error(`Unsafe ${provider} sign-in ${file}: ${error.code || error.message}`); }
+    for (const [file, lock] of loginTargets(provider)) {
+      const followCredential = lock ? undefined : { factoryHome: login.factoryHome, uid: login.loginIdentity.uid };
+      try {
+        withLoginFile(home, file, (_entry, _st, target) => {
+          if (target !== file) targets[file] = target;
+        }, followCredential);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw new Error(`Unsafe ${provider} sign-in ${file}: ${error.code || error.message}`);
+      }
     }
   });
+  return targets;
 }
 
-export function restoreLogins(login, provider) {
+// Record the same paths the provider uses before it can refresh any credential.
+export function bindLoginTargets(dir, login, provider) {
+  const targets = validateLogin(login, provider);
+  if (Object.keys(targets).length) {
+    const file = path.join(dir, "login-targets.json");
+    fs.writeFileSync(file + ".tmp", JSON.stringify(targets), { mode: 0o600, flag: "wx" });
+    fs.renameSync(file + ".tmp", file);
+  }
+  return targets;
+}
+
+function savedLoginTargets(dir) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, "login-targets.json"), "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") throw error; return {}; }
+}
+
+export function restoreLogins(login, provider, targets = {}) {
   let ok = true;
   const failed = (file, error) => {
     ok = false;
@@ -92,7 +133,14 @@ export function restoreLogins(login, provider) {
     withLoginHome(login, home => {
       const { uid, gid } = login.loginIdentity;
       for (const [file] of loginTargets(provider)) {
-        try { withLoginFile(home, file, (entry, st) => restoreFile(entry, st, uid, gid)); }
+        try {
+          const target = targets[file] || file;
+          if (path.dirname(target) !== path.dirname(file)) throw new Error("credential target is outside its directory");
+          withLoginFile(home, target, (entry, st) => {
+            if (target !== file && st.uid !== 0 && st.uid !== uid) throw new Error("credential target belongs to a different user");
+            restoreFile(entry, st, uid, gid);
+          });
+        }
         catch (error) { if (error.code !== "ENOENT") failed(file, error); }
       }
     });
@@ -111,7 +159,7 @@ export const LOGIN_RESTORE_FAILED = "login-restore-failed";
 export function restoreLoginOnStop(dir) {
   try {
     const job = JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
-    if (restoreLogins(prepareLogin(job), job.provider)) return 0;
+    if (restoreLogins(prepareLogin(job), job.provider, savedLoginTargets(dir))) return 0;
   } catch (error) {
     console.error(`Could not prepare sign-in restoration: ${error.code || error.message}`);
   }

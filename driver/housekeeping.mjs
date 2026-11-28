@@ -24,7 +24,7 @@ import { spawnSync } from "node:child_process";
 import { ANONYMOUS_UNIT, isLegacy } from "./world.mjs";
 import { forgeArgv } from "./release-driver/release-driver-owner-steps.mjs";
 import { linkLogins, signinCheck, actDefaults } from "./onduty.mjs";
-import { prepareLogin } from "./login-files.mjs";
+import { prepareLogin, validateLogin } from "./login-files.mjs";
 import { isRoot, inside } from "./checkout-guard.mjs";
 
 export const ALLOWED_RESTART = String(process.env.FD_RESTART_UNITS || "").split(",").map(x => x.trim()).filter(Boolean);
@@ -162,9 +162,10 @@ export async function housekeep(env0, world, deps = {}) {
         scopedDir = fs.mkdtempSync(path.join(act.ACT_DIR, "signin-"));
       }
       const checkAct = scopedDir ? { ...act, ACT_DIR: scopedDir } : act;
-      const links = (deps.linkLogins || linkLogins)(login.factoryHome, checkAct.ACT_DIR, provider);
+      const targets = validateLogin(login, provider);
+      const links = (deps.linkLogins || linkLogins)(login.factoryHome, checkAct.ACT_DIR, provider, undefined, targets);
       const moved = links.filter(l => l.did !== "kept");
-      const check = (deps.signinCheck || signinCheck)(checkAct, provider, undefined, login);
+      const check = (deps.signinCheck || signinCheck)(checkAct, provider, undefined, login, targets);
       const what = moved.length ? `linked ${moved.map(l => `${l.file}${l.aside ? ` (the file there kept as ${path.basename(l.aside)})` : ""}`).join(", ")} again` : "its links were in place";
       if (check.ok) { out.done.push(`the acting runs sign in to ${provider} again: ${what}, and a sign-in check (${check.why}) worked`); ((world.actLoginsRepaired ||= [])).push(provider); }
       else out.failed.push(`the acting runs still cannot sign in to ${provider}: ${what}, but the sign-in check failed (${check.why})`);

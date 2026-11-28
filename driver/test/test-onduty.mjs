@@ -466,3 +466,105 @@ test("privileged runs restore replaced sign-ins even when overlapping runs use a
     }
   }
 });
+
+test("privileged routes restore replaced sign-ins behind same-directory credential symlinks", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { prepareLogin, validateLogin } = await import("../login-files.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  const { spawnSync } = await import("node:child_process");
+  for (const route of ["acting", "repair", "housekeeping"]) {
+    for (const [provider, file] of [["codex", ".codex/auth.json"], ["claude", ".claude/.credentials.json"]]) {
+      await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+        if (!privileged) return;
+        const credential = path.join(home, file);
+        const target = path.join(path.dirname(credential), "shared.json");
+        const unrelated = path.join(path.dirname(credential), "unrelated.json");
+        fs.mkdirSync(path.dirname(credential));
+        fs.writeFileSync(target, "before", { mode: 0o600 });
+        fs.chownSync(target, uid, gid);
+        fs.writeFileSync(unrelated, "untouched", { mode: 0o644 });
+        const before = fs.statSync(unrelated);
+        const linkValue = provider === "codex" ? "shared.json" : target;
+        if (route === "acting" && provider === "codex") {
+          const login = prepareLogin({ factoryHome: alias, factoryUser: user });
+          const chain = path.join(path.dirname(credential), "chain.json");
+          const hardLink = path.join(path.dirname(credential), "hard-link.json");
+          fs.symlinkSync("shared.json", chain);
+          fs.linkSync(target, hardLink);
+          for (const invalid of ["unrelated.json", "chain.json", "hard-link.json", "../other.json", "missing.json"]) {
+            fs.symlinkSync(invalid, credential);
+            assert.throws(() => validateLogin(login, provider), /Unsafe codex sign-in/);
+            fs.unlinkSync(credential);
+          }
+          fs.unlinkSync(hardLink);
+          const lock = credential + ".lock";
+          fs.symlinkSync("shared.json", lock);
+          assert.throws(() => validateLogin(login, provider), /Unsafe codex sign-in \.codex\/auth\.json\.lock/);
+          fs.unlinkSync(lock);
+        }
+        fs.symlinkSync(linkValue, credential);
+
+        const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_HOME: alias, FACTORY_USER: user };
+        const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(root, "repair"), FACTORY_HOME: alias, FACTORY_USER: user };
+        let hook;
+        const launch = (_cmd, args) => {
+          hook = args.find(arg => arg.startsWith("ExecStopPost="))
+            .match(/"(?:\\.|[^"\\])*"/g).map(arg => JSON.parse(arg).replaceAll("$$", "$"));
+          return { status: 0 };
+        };
+        const refresh = (_cmd, _args, { env }) => {
+          const link = path.join(env.CODEX_HOME || env.CLAUDE_CONFIG_DIR, path.basename(credential));
+          assert.equal(fs.readFileSync(link, "utf8"), "before");
+          assert.equal(fs.realpathSync(link), target);
+          fs.unlinkSync(credential);
+          fs.symlinkSync("unrelated.json", credential);
+          fs.writeFileSync(target + ".new", "refreshed", { mode: 0o600 });
+          fs.renameSync(target + ".new", fs.realpathSync(link));
+          assert.equal(fs.statSync(target).uid, 0);
+          return { status: provider === "codex" && route !== "housekeeping" ? 1 : 0, stdout: "OK\nRESULT: resolved" };
+        };
+        if (route === "repair") {
+          const unit = "factory-repair-symlink-1";
+          assert.ok(repair.launchRepair(cfg, unit, provider, "why", "", launch));
+          repair.runJob(path.join(cfg.ACTS, unit), { spawn: refresh, mint: () => "" });
+        } else if (route === "acting") {
+          const { dir } = launchAct({}, a, { unit: "factory-act-symlink-1", entry, provider }, launch);
+          runJob(dir, refresh, {}, () => "");
+        } else {
+          const world = { actLogins: { [provider]: {} } };
+          await housekeep({ ACT: a }, world, {
+            root: false,
+            signinCheck: (act, name, _, login, targets) => signinCheck(act, name, refresh, login, targets),
+          });
+          assert.deepEqual(world.actLoginsRepaired, [provider]);
+        }
+        const assertRestored = () => {
+          const st = fs.statSync(target);
+          assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, 0o600]);
+          const read = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", target],
+            { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+          assert.equal(read.status, 0, read.stderr);
+          assert.equal(read.stdout, "refreshed");
+        };
+        assertRestored();
+        if (hook) {
+          fs.chownSync(target, 0, 0);
+          const [node, ...args] = hook;
+          const stopped = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+          assert.equal(stopped.status, 0, stopped.stderr);
+          assertRestored();
+
+          fs.unlinkSync(target);
+          fs.symlinkSync(unrelated, target);
+          const refused = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+          assert.equal(refused.status, 1);
+          assert.match(refused.stderr, /expected a regular file with one link/);
+        }
+        assert.equal(fs.readlinkSync(credential), "unrelated.json");
+        const after = fs.statSync(unrelated);
+        assert.deepEqual([after.uid, after.gid, after.mode, after.ino], [before.uid, before.gid, before.mode, before.ino]);
+      });
+    }
+  }
+});
