@@ -188,3 +188,83 @@ test("ticket 01: two repair requests in the same moment (two releases' clocks in
   assert.deepEqual(fs.readdirSync(spool).map(n => JSON.parse(fs.readFileSync(path.join(spool, n), "utf8")).release).sort(), ["a", "b"]);
   assert.ok(fs.readdirSync(spool).every(n => /^repair-.*\.json$/.test(n)), "the names the dead-man reads");
 });
+
+test("acting jobs and housekeeping restore replaced factory sign-ins after agent exit", async () => {
+  const { loginFixture, checkRefresh } = await import("./login-fixture.mjs");
+  for (const provider of ["codex", "claude"]) {
+    await loginFixture(fixture => {
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.home, FACTORY_USER: fixture.user };
+      const { dir } = launchAct({}, a, { unit: "factory-act-refresh-1", entry, provider }, () => ({ status: 0 }));
+      checkRefresh(fixture, provider, standIn => runJob(dir, standIn, {}, () => ""));
+    });
+    await loginFixture(fixture => {
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.home, FACTORY_USER: fixture.user };
+      linkLogins(a.FACTORY_HOME, a.ACT_DIR, provider);
+      checkRefresh(fixture, provider, standIn => signinCheck(a, provider, standIn));
+    });
+  }
+});
+
+test("stop cleanup rejects substituted paths and still restores the other Claude sign-in", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { spawnSync, execFileSync } = await import("node:child_process");
+  const { launchRepair, defaults } = await import("../deadman/deadman.mjs");
+  await loginFixture(({ root, home, user, uid, gid, privileged }) => {
+    if (!privileged) return;
+    const outside = path.join(root, "outside");
+    fs.mkdirSync(outside);
+    const unrelated = path.join(outside, ".credentials.json");
+    fs.writeFileSync(unrelated, "", { mode: 0o644 });
+    const folder = path.join(home, ".claude");
+    const target = path.join(folder, ".credentials.json");
+    const sibling = path.join(home, ".claude.json");
+    const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_USER: user, FACTORY_HOME: home };
+    const cfg = { ...defaults(TEST_ENV), ACTS: path.join(root, "repairs"), FACTORY_USER: user, FACTORY_HOME: home };
+    const hooks = [];
+    const capture = (_cmd, args) => {
+      const hook = args.find(arg => arg.startsWith("ExecStopPost="));
+      assert.ok(hook);
+      hooks.push(hook.slice("ExecStopPost=".length).split(" ").map(arg => JSON.parse(arg)));
+      return { status: 0 };
+    };
+    launchAct({}, a, { unit: "factory-act-guard-1", entry, provider: "claude" }, capture);
+    launchRepair(cfg, "factory-repair-guard-1", "claude", "why", "", capture);
+    const substitutions = [
+      [target, () => fs.symlinkSync(unrelated, target)],
+      [target, () => fs.linkSync(unrelated, target)],
+      [target, () => fs.mkdirSync(target)],
+      [target, () => execFileSync("mkfifo", [target])],
+      [folder, () => { fs.rmdirSync(folder); fs.symlinkSync(outside, folder); }],
+    ];
+    for (const [node, ...args] of hooks) {
+      for (const [file, substitute] of substitutions) {
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(sibling, "", { mode: 0o644 });
+        fs.chownSync(sibling, 0, 0);
+        fs.chmodSync(sibling, 0o644);
+        substitute();
+        const stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+        assert.equal(stop.status, 1, stop.stderr);
+        assert.match(stop.stderr, /Could not restore claude sign-in \.claude\/\.credentials\.json/);
+        const st = fs.statSync(sibling);
+        assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, 0o600]);
+        assert.equal(fs.statSync(unrelated).uid, 0);
+        assert.equal(fs.statSync(unrelated).mode & 0o777, 0o644);
+        fs.rmSync(file, { recursive: true });
+      }
+      fs.renameSync(home, home + ".real");
+      fs.symlinkSync(home + ".real", home);
+      let stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 1);
+      fs.unlinkSync(home);
+      fs.renameSync(home + ".real", home);
+      fs.chownSync(home, 0, 0);
+      stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 1);
+      assert.match(stop.stderr, /factory home belongs to a different user/);
+      fs.chownSync(home, uid, gid);
+      stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 0, stop.stderr);
+    }
+  });
+});

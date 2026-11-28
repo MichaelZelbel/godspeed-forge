@@ -3,6 +3,7 @@
 // tests run without GitHub or the server.
 import fs from "node:fs";
 import path from "node:path";
+import { CODEX_LOCK, loginTargets } from "./login-files.mjs";
 import { GODSPEED_RELEASE } from "./journal.mjs";
 import { readReleases, pickPlans, itemIssues, releaseLabel, planRepository, excludedIssues, requiredState, compareVersions, releaseVersion } from "./release-driver/release-driver.mjs";
 import { deliveryClaims, alreadyQuery, claimMerges, onMain } from "./delivery.mjs";
@@ -266,6 +267,15 @@ function readBrowser(deps) {
   try { deps.sh(BROWSER_PROOF, { asForge: true }); return { ok: true }; } catch (e) { return { ok: false, why: `the browser proof failed: ${String(e.message).slice(0, 200)}` }; }
 }
 
+const loginAccess = `const fs = require("node:fs");
+for (const [file, write] of JSON.parse(process.argv[1])) {
+  try {
+    fs.closeSync(fs.openSync(file, (write ? fs.constants.O_RDWR : fs.constants.O_RDONLY) | fs.constants.O_NONBLOCK));
+  } catch (error) {
+    if (error.code !== "ENOENT") console.log(\`Error opening \${file}: \${error.code}\`);
+  }
+}`;
+
 function readServer(env, deps, activeIds, unreadable) {
   const s = { failedUnits: [], anonymousFailedUnits: [], diskPct: null, memAvailPct: null, staleProcs: [], userManagerStarts: null, guardRunning: null, logins: { gh: false, codex: "unknown", claude: "unknown" } };
   const failed = tryRun(deps, "systemctl --failed --no-legend --plain | awk '{print $1}'", false, unreadable, "server/units");
@@ -302,6 +312,11 @@ function readServer(env, deps, activeIds, unreadable) {
   if (cx !== null) s.logins.codex = firstLine(cx) || "unknown";
   const cl = tryRun(deps, "claude auth status 2>&1 | head -3 | tr '\\n' ' '", true, unreadable, "server/login-claude");
   if (cl !== null) s.logins.claude = firstLine(cl) || "unknown";
+  for (const provider of ["codex", "claude"]) {
+    const targets = loginTargets(provider).map(file => [path.join(env.FORGE_HOME, file), file === CODEX_LOCK]);
+    const error = tryRun(deps, `node -e ${q(loginAccess)} -- ${q(JSON.stringify(targets))}`, true, unreadable, `server/login-access-${provider}`);
+    if (error?.trim()) s.logins[provider] = error.trim();
+  }
   return s;
 }
 

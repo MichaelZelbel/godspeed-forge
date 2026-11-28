@@ -22,8 +22,11 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { LOGIN_FILES, restoreLogins, cleanupLoginAfterStop } from "./login-files.mjs";
 import { defaultSettingsDir } from "./settings.mjs";
 import { findingOf, findingMarker, prepareAppRun, mintAppToken, runRepos, readGuardLog, FINDING_SHAPE } from "./owner-guard.mjs";
+
+export { LOGIN_FILES };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)).replace(/\\/g, "/");
 export const SIGN = "Mission Control (on call), not Michael";
@@ -207,10 +210,10 @@ export function launchAct(env, a, { unit, entry, provider, tried = [], mode = "r
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const model = provider === "claude" ? a.CLAUDE_MODEL : a.CODEX_MODEL;
   const self = path.posix.join(HERE, "onduty.mjs");
-  fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ unit, provider, model, brain: a.BRAIN, prompt: prompt(entry, tried, self, a), factoryHome: a.FACTORY_HOME, claudeBin: a.CLAUDE_BIN, actDir: a.ACT_DIR, minutes: a.RUN_MINUTES, startedAt: new Date().toISOString(), settings: settingsEnv(settings),
+  fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ unit, provider, model, brain: a.BRAIN, prompt: prompt(entry, tried, self, a), factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER, claudeBin: a.CLAUDE_BIN, actDir: a.ACT_DIR, minutes: a.RUN_MINUTES, startedAt: new Date().toISOString(), settings: settingsEnv(settings),
     github: { owner: a.OWNER_LOGIN, finding: findingOf(entry), repos: runRepos(entry, a), tokenScript: a.TOKEN_SCRIPT, keysFile: a.KEYS_FILE, realGh: a.REAL_GH, realGit: a.REAL_GIT } }, null, 2), { mode: 0o600 });
   const r = spawn(a.SYSTEMD_RUN, [`--unit=${unit}`, "--collect", "--quiet", `--description=Godspeed factory driver: acting run (${provider} ${model})`,
-    "-p", `RuntimeMaxSec=${a.RUN_MINUTES * 60 + 120}`, "-p", "TimeoutStopSec=30", ...sandboxProps(a, mode).flatMap(p => ["-p", p]), "--setenv=HOME=/root", "--setenv=LANG=C.UTF-8", `--setenv=PATH=${ROOT_PATH}`,
+    "-p", `RuntimeMaxSec=${a.RUN_MINUTES * 60 + 120}`, "-p", "TimeoutStopSec=30", "-p", cleanupLoginAfterStop(a.NODE, self, dir), ...sandboxProps(a, mode).flatMap(p => ["-p", p]), "--setenv=HOME=/root", "--setenv=LANG=C.UTF-8", `--setenv=PATH=${ROOT_PATH}`,
     a.NODE, self, "--run", dir], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`systemd-run refused ${unit}: ${String(r.stderr || "").trim().split("\n").pop() || `exit ${r.status}`}`);
   return { unit, dir, provider, model };
@@ -238,7 +241,6 @@ export function actResult(env, a, unit, active = u => spawnSync("systemctl", ["i
 // user's files, so a refreshed login is refreshed in one place. From 2026-11-22 a plain file had taken the place of
 // claude-home/.credentials.json, and every Claude run failed to sign in until it was linked again by hand: so before every run each
 // file is checked, and anything that is not the link is moved aside with the date in its name and the link made again.
-export const LOGIN_FILES = { claude: [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]], codex: [[".codex/auth.json", "auth.json"]] };
 export const loginHome = (actDir, provider) => path.join(actDir, provider === "claude" ? "claude-home" : "codex-home");
 const stamp = now => new Date(now).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 // -> [{file, did: "kept" | "linked" | "moved aside", aside?}]
@@ -265,9 +267,12 @@ export const loginFailure = (text, extra = "") => !/RESULT:\s*(resolved|notice|u
 export function signinCheck(a, provider, spawn = spawnSync) {
   const ask = "Answer with the single word OK.";
   const home = loginHome(a.ACT_DIR, provider);
-  const r = provider === "claude"
-    ? spawn(a.CLAUDE_BIN, ["-p", "--model", a.LOGIN_CLAUDE_MODEL], { input: ask, cwd: "/", encoding: "utf8", timeout: 180000, env: { PATH: `${path.dirname(a.CLAUDE_BIN)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" } })
-    : spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", a.LOGIN_CODEX_MODEL, "-"], { input: ask, cwd: "/", encoding: "utf8", timeout: 180000, env: { PATH: ROOT_PATH, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" } });
+  let r;
+  try {
+    r = provider === "claude"
+      ? spawn(a.CLAUDE_BIN, ["-p", "--model", a.LOGIN_CLAUDE_MODEL], { input: ask, cwd: "/", encoding: "utf8", timeout: 180000, env: { PATH: `${path.dirname(a.CLAUDE_BIN)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" } })
+      : spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", a.LOGIN_CODEX_MODEL, "-"], { input: ask, cwd: "/", encoding: "utf8", timeout: 180000, env: { PATH: ROOT_PATH, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" } });
+  } finally { restoreLogins({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER, provider }); }
   const out = String((r && r.stdout) || ""), said = `${out}\n${String((r && r.stderr) || "")}`;
   if (r && r.status === 0 && /\bOK\b/i.test(out) && !LOGIN_WORDS.test(said)) return { ok: true, why: `${provider === "claude" ? a.LOGIN_CLAUDE_MODEL : a.LOGIN_CODEX_MODEL} answered` };
   return { ok: false, why: (said.trim().split("\n").filter(Boolean).pop() || (r && r.error && r.error.message) || `exit ${r && r.status}`).slice(0, 200) };
@@ -294,18 +299,20 @@ export function runJob(dir, spawn = spawnSync, own = process.env, mint = mintApp
   const last = path.join(dir, "last.txt");
   const gh = githubFor(job, dir, own, mint);
   let r;
-  if (job.provider === "claude") {
-    const home = loginHome(job.actDir, "claude");
-    linkLogins(job.factoryHome, job.actDir, "claude");
-    r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20,
-      env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${path.dirname(job.claudeBin)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" }) });
-    fs.writeFileSync(last, r.stdout || "");
-  } else {
-    const home = loginHome(job.actDir, "codex");
-    linkLogins(job.factoryHome, job.actDir, "codex"); // root has no Codex login: the factory user's file, linked (a copy would drift when it refreshes)
-    r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"],
-      { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${ROOT_PATH}`, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" }) });
-  }
+  try {
+    if (job.provider === "claude") {
+      const home = loginHome(job.actDir, "claude");
+      linkLogins(job.factoryHome, job.actDir, "claude");
+      r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20,
+        env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${path.dirname(job.claudeBin)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" }) });
+      fs.writeFileSync(last, r.stdout || "");
+    } else {
+      const home = loginHome(job.actDir, "codex");
+      linkLogins(job.factoryHome, job.actDir, "codex"); // root has no Codex login: the factory user's file, linked (a copy would drift when it refreshes)
+      r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"],
+        { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${ROOT_PATH}`, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" }) });
+    }
+  } finally { restoreLogins(job); }
   let said = ""; try { said = fs.readFileSync(last, "utf8"); } catch {}
   if (!said && r.status !== 0) said = `the ${job.provider} run failed: ${String(r.stderr || "").trim().split("\n").pop()}`;
   const login = loginFailure(said, String(r.stderr || "").trim().split("\n").pop() || ""); // it could not sign in: a fault the driver fixes, never a try
@@ -316,6 +323,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   try {
     const a = actDefaults(), argv = process.argv;
     const ri = argv.indexOf("--run"), ni = argv.indexOf("--notice"), mi = argv.indexOf("--mark-handled");
+    if (argv[2] === "--restore-login") {
+      const job = readJson(path.join(argv[3], "job.json"), null);
+      if (!job) throw new Error("no job");
+      process.exit(restoreLogins(job) ? 0 : 1);
+    }
     if (ri >= 0) { runJob(argv[ri + 1]); process.exit(0); }
     if (ni >= 0) {
       const [id, text] = argv.slice(ni + 1);

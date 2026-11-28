@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export async function loginFixture(check) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "forge-login-"));
+  const privileged = process.getuid() === 0;
+  const user = privileged ? "nobody" : os.userInfo().username;
+  const id = flag => Number(execFileSync("id", [flag, user], { encoding: "utf8" }));
+  const uid = id("-u"), gid = id("-g");
+  const home = path.join(root, "factory");
+  fs.chmodSync(root, 0o755);
+  fs.mkdirSync(home);
+  if (privileged) fs.chownSync(home, uid, gid);
+  try { await check({ root, home, user, uid, gid, privileged }); }
+  finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+export function checkRefresh({ home, uid, gid, privileged }, provider, run) {
+  const files = provider === "codex" ? [[".codex/auth.json", "auth.json"]]
+    : [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]];
+  const lock = path.join(home, ".codex/auth.json.lock");
+  let lockInode;
+  for (const outcome of ["success", "failure", "timeout", "throw"]) {
+    const initial = files.map(([relative]) => {
+      const target = path.join(home, relative);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, "before", { mode: 0o600 });
+      if (privileged) fs.chownSync(target, uid, gid);
+      return fs.statSync(target).ino;
+    });
+    const links = [];
+    const standIn = (_cmd, _args, { env }) => {
+      for (const [relative, name] of files) {
+        const link = path.join(env.CODEX_HOME || env.CLAUDE_CONFIG_DIR, name);
+        const target = fs.realpathSync(link);
+        assert.equal(target, path.join(home, relative));
+        links.push([link, fs.lstatSync(link).ino]);
+        fs.writeFileSync(target + ".new", "refreshed", { mode: privileged ? 0o600 : 0o644 });
+        fs.renameSync(target + ".new", target);
+        assert.equal(fs.statSync(target).uid, process.getuid());
+      }
+      if (provider === "codex" && lockInode === undefined) {
+        fs.writeFileSync(lock, "", { mode: privileged ? 0o600 : 0o644 });
+        lockInode = fs.statSync(lock).ino;
+      }
+      if (outcome === "throw") throw new Error("spawn threw");
+      if (outcome === "timeout") return { status: null, error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) };
+      return { status: outcome === "success" ? 0 : 1, stdout: "OK\nRESULT: resolved" };
+    };
+    if (outcome === "throw") assert.throws(() => run(standIn), /spawn threw/);
+    else run(standIn);
+    assert.equal(links.length, files.length);
+    for (const [index, [relative]] of files.entries()) {
+      const [link, linkInode] = links[index];
+      const target = path.join(home, relative);
+      assert.equal(fs.lstatSync(link).ino, linkInode);
+      assert.equal(fs.realpathSync(link), target);
+      assert.notEqual(fs.statSync(target).ino, initial[index]);
+      assertRestored(target);
+    }
+    if (provider === "codex") {
+      assert.equal(fs.statSync(lock).ino, lockInode);
+      assertRestored(lock, "r+");
+    }
+  }
+
+  function assertRestored(target, flags = "r") {
+    const st = fs.statSync(target);
+    assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, privileged ? 0o600 : 0o644]);
+    const read = spawnSync(process.execPath, ["-e", "require('node:fs').closeSync(require('node:fs').openSync(process.argv[1], process.argv[2]))", target, flags],
+      { ...(privileged ? { uid, gid } : {}), encoding: "utf8" });
+    assert.equal(read.status, 0, read.stderr);
+  }
+}

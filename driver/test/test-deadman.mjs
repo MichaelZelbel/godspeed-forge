@@ -248,3 +248,16 @@ test("#163: the dead-man still shares no code with the driver", () => {
   const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map(m => m[1]);
   assert.ok(imports.every(i => i.startsWith("node:")), imports.join(", "));
 });
+
+test("repair jobs restore replaced factory sign-ins after agent exit", async () => {
+  const { loginFixture, checkRefresh } = await import("./login-fixture.mjs");
+  const { launchRepair, runJob, defaults } = await import("../deadman/deadman.mjs");
+  for (const provider of ["codex", "claude"]) {
+    await loginFixture(fixture => {
+      const cfg = { ...defaults(TEST_ENV), ACTS: path.join(fixture.root, "acts"), BRAIN: fixture.root, FACTORY_HOME: fixture.home, FACTORY_USER: fixture.user };
+      const unit = "factory-repair-refresh-1";
+      launchRepair(cfg, unit, provider, "why", "", () => ({ status: 0 }));
+      checkRefresh(fixture, provider, standIn => runJob(path.join(cfg.ACTS, unit), { spawn: standIn, mint: () => "" }));
+    });
+  }
+});

@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const HOUR = 3600000, MIN = 60000;
@@ -34,6 +34,7 @@ export const defaults = (e = process.env) => ({
   NOTICES: e.DM_NOTICES || "",
   HEALTH: e.DM_HEALTH || e.FD_HEALTH_URL || "",
   OWNER: e.FD_OWNER_LOGIN || "",
+  FACTORY_USER: e.FORGE_USER || "",
   FACTORY_HOME: e.FD_FORGE_HOME || "/home/factory",
   // the factory's checkouts: read-only for a repair run, which works on the driver (issue #157); its own copy of the list, as it shares no code
   CHECKOUTS: (() => { let m = {}; try { const v = JSON.parse(e.FD_PROJECT_CHECKOUTS || "{}"); if (v && typeof v === "object" && !Array.isArray(v)) m = v; } catch { /* none */ }
@@ -154,10 +155,11 @@ const REPAIR_BRIEF = (why, tried, cfg = defaults()) => `You are the factory dead
 // a driver-repair run: writable driver install, read-only dead-man, journal and units
 export function launchRepair(cfg, unit, provider, why, tried, run = sys) {
   const dir = path.join(cfg.ACTS, unit); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ provider, model: provider === "claude" ? "claude-opus-5-5" : "gpt-5.6-sol", brain: cfg.BRAIN, factoryHome: cfg.FACTORY_HOME, claudeBin: cfg.CLAUDE_BIN, prompt: REPAIR_BRIEF(why, tried, cfg), actsDir: cfg.ACTS, minutes: 50, github: { tokenScript: cfg.TOKEN_SCRIPT, keysFile: cfg.KEYS_FILE, repos: [cfg.REPO, cfg.DEV_REPO].filter(Boolean) } }));
+  const self = fileURLToPath(import.meta.url);
+  fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ provider, model: provider === "claude" ? "claude-opus-5-5" : "gpt-5.6-sol", brain: cfg.BRAIN, factoryHome: cfg.FACTORY_HOME, factoryUser: cfg.FACTORY_USER, claudeBin: cfg.CLAUDE_BIN, prompt: REPAIR_BRIEF(why, tried, cfg), actsDir: cfg.ACTS, minutes: 50, github: { tokenScript: cfg.TOKEN_SCRIPT, keysFile: cfg.KEYS_FILE, repos: [cfg.REPO, cfg.DEV_REPO].filter(Boolean) } }), { mode: 0o600 });
   const r = run("systemd-run", [`--unit=${unit}`, "--collect", "--quiet", "-p", "RuntimeMaxSec=3300", "-p", "NoNewPrivileges=yes", "-p", "CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_TIME CAP_SYS_RAWIO", "-p", "ProtectControlGroups=yes", "-p", "ProtectKernelModules=yes",
     "-p", `ReadOnlyPaths=${[`${cfg.KEEPER_HOME}/deadman.mjs`, "/etc/systemd/system", cfg.STATE_DIR, cfg.KEEPER_HOME, ...(cfg.CHECKOUTS || []).map(c => `-${c}`)].join(" ")}`, "-p", `ReadWritePaths=${cfg.ACTS} ${cfg.SPOOL}`,
-    "--setenv=HOME=/root", process.execPath, fileURLToPath(import.meta.url), "--run", dir]);
+    "-p", cleanupLoginAfterStop(process.execPath, self, dir), "--setenv=HOME=/root", process.execPath, self, "--run", dir]);
   return r.status === 0;
 }
 // The repair run's AI signs in with the factory user's files, linked into its own home. Anything else in a link's place is moved
@@ -171,6 +173,74 @@ export function linkLogin(target, link, now = Date.now()) {
   fs.symlinkSync(target, link);
   return st ? "moved aside" : "linked";
 }
+// The dead-man is installed separately and cannot load the driver's login-files.mjs.
+const LOGIN_FILES = { claude: [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]], codex: [[".codex/auth.json", "auth.json"]] };
+const CODEX_LOCK = ".codex/auth.json.lock";
+const loginTargets = provider => [
+  ...LOGIN_FILES[provider].map(([file]) => file),
+  ...(provider === "codex" ? [CODEX_LOCK] : []),
+];
+
+const fdPath = fd => `/proc/self/fd/${fd}`;
+// Linux O_PATH opens an inode for inspection without opening a device or blocking on a pipe.
+const O_PATH = 0o10000000;
+const { O_DIRECTORY, O_NOFOLLOW, O_RDONLY } = fs.constants;
+
+function openDirectory(dir) {
+  if (dir === "/") return fs.openSync(dir, O_PATH | O_DIRECTORY);
+  const parent = openDirectory(path.dirname(dir));
+  try { return fs.openSync(`${fdPath(parent)}/${path.basename(dir)}`, O_PATH | O_DIRECTORY | O_NOFOLLOW); }
+  finally { fs.closeSync(parent); }
+}
+
+function restoreFile(home, file, uid, gid) {
+  const folder = path.dirname(file);
+  const dir = folder === "." ? home : fs.openSync(`${fdPath(home)}/${folder}`, O_PATH | O_DIRECTORY | O_NOFOLLOW);
+  try {
+    const entry = fs.openSync(`${fdPath(dir)}/${path.basename(file)}`, O_PATH | O_NOFOLLOW);
+    try {
+      const st = fs.fstatSync(entry);
+      if (!st.isFile() || st.nlink !== 1) throw new Error("expected a regular file with one link");
+      if (st.uid === uid && st.gid === gid && (st.mode & 0o7777) === 0o600) return;
+      const fd = fs.openSync(fdPath(entry), O_RDONLY);
+      try {
+        fs.fchmodSync(fd, 0o600);
+        fs.fchownSync(fd, uid, gid);
+      } finally { fs.closeSync(fd); }
+    } finally { fs.closeSync(entry); }
+  } finally { if (dir !== home) fs.closeSync(dir); }
+}
+
+function restoreLogins({ factoryHome, factoryUser, provider }) {
+  if (process.getuid?.() !== 0 || !factoryUser) return true;
+  let ok = true;
+  const failed = (file, error) => {
+    ok = false;
+    console.error(`Could not restore ${provider} sign-in ${file}: ${error.code || error.message}`);
+  };
+  let home;
+  try {
+    if (!path.isAbsolute(factoryHome)) throw new Error("expected an absolute factory home");
+    const id = flag => {
+      try { return Number(execFileSync("/usr/bin/id", [flag, "--", factoryUser], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()); }
+      catch { throw new Error("could not resolve the factory account"); }
+    };
+    const uid = id("-u");
+    if (uid === 0) return true;
+    const gid = id("-g");
+    home = openDirectory(path.resolve(factoryHome));
+    if (fs.fstatSync(home).uid !== uid) throw new Error("factory home belongs to a different user");
+    for (const file of loginTargets(provider)) {
+      try { restoreFile(home, file, uid, gid); }
+      catch (error) { if (error.code !== "ENOENT") failed(file, error); }
+    }
+  } catch (error) { failed(factoryHome, error); }
+  finally { if (home !== undefined) fs.closeSync(home); }
+  return ok;
+}
+
+const cleanupLoginAfterStop = (node, script, dir) => `ExecStopPost=${[node, script, "--restore-login", dir].map(arg => JSON.stringify(arg.replace(/\$/g, () => "$$"))).join(" ")}`;
+
 export function runJob(dir, deps = {}) { // inside the repair unit (this file's own runner: no driver code)
   const spawn = deps.spawn || spawnSync;
   const job = readJson(path.join(dir, "job.json"), null); if (!job) throw new Error("no job");
@@ -178,16 +248,17 @@ export function runJob(dir, deps = {}) { // inside the repair unit (this file's 
   const github = githubEnv({ ghDir, token: (deps.mint || mintToken)({ tokenScript: g.tokenScript, keysFile: g.keysFile, app: "release", repos: g.repos }) });
   const last = path.join(dir, "last.txt"); let r;
   const root = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-  if (job.provider === "claude") {
-    const home = path.join(job.actsDir, "claude-home"); fs.mkdirSync(home, { recursive: true });
-    for (const [from, to] of [[`${job.factoryHome}/.claude/.credentials.json`, ".credentials.json"], [`${job.factoryHome}/.claude.json`, ".claude.json"]]) linkLogin(from, path.join(home, to));
-    r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: `${path.dirname(job.claudeBin)}:${root}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", ...github } });
-    fs.writeFileSync(last, r.stdout || "");
-  } else {
-    const home = path.join(job.actsDir, "codex-home"); fs.mkdirSync(home, { recursive: true });
-    linkLogin(`${job.factoryHome}/.codex/auth.json`, path.join(home, "auth.json"));
-    r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"], { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: root, HOME: "/root", CODEX_HOME: home, ...github } });
-  }
+  const provider = job.provider === "claude" ? "claude" : "codex";
+  const home = path.join(job.actsDir, `${provider}-home`);
+  try {
+    for (const [from, to] of LOGIN_FILES[provider]) linkLogin(`${job.factoryHome}/${from}`, path.join(home, to));
+    if (job.provider === "claude") {
+      r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: `${path.dirname(job.claudeBin)}:${root}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", ...github } });
+      fs.writeFileSync(last, r.stdout || "");
+    } else {
+      r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"], { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: root, HOME: "/root", CODEX_HOME: home, ...github } });
+    }
+  } finally { restoreLogins({ ...job, provider }); }
   fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ at: new Date().toISOString(), said: (fs.existsSync(last) ? fs.readFileSync(last, "utf8") : "").slice(-3000) }));
 }
 
@@ -280,6 +351,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   (async () => {
     try {
       const i = process.argv.indexOf("--run");
+      if (process.argv[2] === "--restore-login") {
+        const job = readJson(path.join(process.argv[3], "job.json"), null);
+        if (!job) throw new Error("no job");
+        process.exitCode = restoreLogins(job) ? 0 : 1;
+        return;
+      }
       if (i >= 0) return runJob(process.argv[i + 1]);
       await run(defaults());
     } catch (e) { console.error("factory-deadman failed:", e.message); process.exit(1); }
