@@ -282,8 +282,12 @@ function cleanupLoginAfterStop(node, source, dir) {
 
 const LOGIN_RESTORE_FAILED = "login-restore-failed";
 function restoreLoginOnStop(dir) {
-  const job = JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
-  if (restoreLogins(job, job.provider)) return 0;
+  try {
+    const job = JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
+    if (restoreLogins(prepareLogin(job), job.provider)) return 0;
+  } catch (error) {
+    console.error(`Could not prepare sign-in restoration: ${error.code || error.message}`);
+  }
   fs.writeFileSync(path.join(dir, LOGIN_RESTORE_FAILED), "");
   return 1;
 }
@@ -298,7 +302,7 @@ export function runJob(dir, deps = {}) { // inside the repair unit (this file's 
   const github = githubEnv({ ghDir, token: (deps.mint || mintToken)({ tokenScript: g.tokenScript, keysFile: g.keysFile, app: "release", repos: g.repos }) });
   const last = path.join(dir, "last.txt"); let r;
   const root = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-  const home = path.join(job.actsDir, `${provider}-home`);
+  const home = path.join(login.loginIdentity ? dir : job.actsDir, `${provider}-home`);
   let restored;
   try {
     for (const [from, to] of LOGIN_FILES[provider]) linkLogin(`${login.factoryHome}/${from}`, path.join(home, to));
@@ -389,7 +393,13 @@ export async function run(cfg, now = Date.now(), log = console.log, deps = {}) {
     const kr = (deps.run || sys)(cfg.NODE, [cfg.KEEPER_BIN, "repair"]);
     if (!kr || kr.status !== 0) { if (state.repair) delete state.repair.rollbackAt; done.push({ keeper: "repair failed", why: String((kr && (kr.stderr || (kr.error && kr.error.message))) || "no answer").trim().split(String.fromCharCode(10)).pop().slice(0, 200) }); }
   }
-  else if (rs.step === "codex" || rs.step === "claude") launched = launchRepair(cfg, `factory-repair-${rs.step}-${Math.floor(now / 1000)}`, rs.step, health.reasons.join("; ") + health.spool.map(f => { try { return ` | request: ${fs.readFileSync(path.join(cfg.SPOOL, f), "utf8").slice(0, 1500)}`; } catch { return ""; } }).join(""), rs.step === "claude" ? "a Codex repair run did not make the driver healthy" : "the keeper's rollback did not make the driver healthy", deps.run);
+  else if (rs.step === "codex" || rs.step === "claude") {
+    try {
+      launched = launchRepair(cfg, `factory-repair-${rs.step}-${Math.floor(now / 1000)}`, rs.step, health.reasons.join("; ") + health.spool.map(f => { try { return ` | request: ${fs.readFileSync(path.join(cfg.SPOOL, f), "utf8").slice(0, 1500)}`; } catch { return ""; } }).join(""), rs.step === "claude" ? "a Codex repair run did not make the driver healthy" : "the keeper's rollback did not make the driver healthy", deps.run);
+    } catch (error) {
+      log(`could not launch ${rs.step} repair: ${error.message}`);
+    }
+  }
   if ((rs.step === "codex" || rs.step === "claude") && !launched && state.repair) { const fk = rs.step + "Fails"; state.repair[fk] = (state.repair[fk] || 0) + 1; if (state.repair[fk] < 3) delete state.repair[rs.step + "At"]; } // the run did not start: that rung is tried again, up to 3 times; after that it counts, so the ladder always reaches the owner
   else if (tellStep && sure.has(health.key)) { const rc = await tell(cfg, `The program that keeps your software factory moving is still broken after an automatic rollback and two repair attempts (${health.reasons.join("; ")}). The dead-man keeps checking; nothing is needed from you unless a later message says so.`, deps); done.push({ say: health.key, receipts: rc }); if (!Object.keys(rc).length && state.repair) state.repair.toldAt = null; }
   else if (tellStep && state.repair) state.repair.toldAt = null; // not through the gate yet: the step is taken again next run

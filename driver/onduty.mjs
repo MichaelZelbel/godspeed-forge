@@ -22,7 +22,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { LOGIN_FILES, LOGIN_RESTORE_FAILED, prepareLogin, validateLogin, restoreLogins, cleanupLoginAfterStop } from "./login-files.mjs";
+import { LOGIN_FILES, LOGIN_RESTORE_FAILED, prepareLogin, validateLogin, restoreLogins, restoreLoginOnStop, cleanupLoginAfterStop } from "./login-files.mjs";
 import { defaultSettingsDir } from "./settings.mjs";
 import { findingOf, findingMarker, prepareAppRun, mintAppToken, runRepos, readGuardLog, FINDING_SHAPE } from "./owner-guard.mjs";
 
@@ -222,15 +222,30 @@ export function launchAct(env, a, { unit, entry, provider, tried = [], mode = "r
 // -> { state: "running"|"done"|"failed", result, said, login }; login: the run could not sign in (a fault, never a try)
 function actUnitActive(unit, waitsForCleanup) {
   if (!waitsForCleanup) return spawnSync("systemctl", ["is-active", "--quiet", unit]).status === 0;
-  const state = spawnSync("systemctl", ["show", "-p", "ActiveState", "--value", unit], { encoding: "utf8" }).stdout;
-  return /^(active|activating|reloading|deactivating)$/.test(state?.trim());
+  const query = spawnSync("systemctl", ["show", "-p", "ActiveState", "--value", unit], { encoding: "utf8", timeout: 10000 });
+  if (query.status !== 0) return undefined;
+  switch (query.stdout.trim()) {
+    case "inactive":
+    case "failed":
+      return false;
+    case "active":
+    case "activating":
+    case "reloading":
+    case "deactivating":
+      return true;
+    default:
+      return undefined;
+  }
 }
 export function actResult(env, a, unit, active = actUnitActive) {
   const dir = path.join(a.ACT_DIR, unit);
   const job = readJson(path.join(dir, "job.json"), null);
-  const stillRunning = () => job && Date.now() - Date.parse(job.startedAt) < (job.minutes + 10) * 60000 && active(unit, !!job.loginIdentity);
-  if (job?.loginIdentity && stillRunning()) return { state: "running" };
-  const restoreFailed = fs.existsSync(path.join(dir, LOGIN_RESTORE_FAILED));
+  const withinDeadline = job && Date.now() - Date.parse(job.startedAt) < (job.minutes + 10) * 60000;
+  const waitsForCleanup = !!job?.loginIdentity;
+  // Only a terminal observation lets us read the result and the stop hook's failure receipt together.
+  const cleanupPending = waitsForCleanup && active(unit, true) !== false;
+  if (cleanupPending && withinDeadline) return { state: "running" };
+  const restoreFailed = cleanupPending || fs.existsSync(path.join(dir, LOGIN_RESTORE_FAILED));
   const res = readJson(path.join(dir, "result.json"), null);
   if (res) {
     // what the run's gh and git guard refused (owner-guard.mjs): a note whose finding was already on the item makes a run that
@@ -241,7 +256,7 @@ export function actResult(env, a, unit, active = actUnitActive) {
     return { state: "done", result: unchanged ? "unchanged" : res.result, provider: res.provider, login: res.login === true, ...((restoreFailed || res.loginRestoreFailed) ? { loginRestoreFailed: true } : {}), ...(asOwner ? { asOwner } : {}),
       said: unchanged ? `unchanged: the same finding, for the item in the same state, is already on it, so nothing new was posted. ${res.said || ""}` : res.said || "" };
   }
-  if (!job?.loginIdentity && stillRunning()) return { state: "running" };
+  if (!waitsForCleanup && withinDeadline && active(unit, false)) return { state: "running" };
   return { state: "failed", result: "unresolved", said: "the acting run ended without an answer", ...(restoreFailed ? { loginRestoreFailed: true } : {}) };
 }
 
@@ -311,17 +326,18 @@ export function runJob(dir, spawn = spawnSync, own = process.env, mint = mintApp
   const loginScope = prepareLogin(job);
   validateLogin(loginScope, job.provider);
   const gh = githubFor(job, dir, own, mint);
+  const providerDir = loginScope.loginIdentity ? dir : job.actDir;
   let r, restored;
   try {
     if (job.provider === "claude") {
-      const home = loginHome(job.actDir, "claude");
-      linkLogins(loginScope.factoryHome, job.actDir, "claude");
+      const home = loginHome(providerDir, "claude");
+      linkLogins(loginScope.factoryHome, providerDir, "claude");
       r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20,
         env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${path.dirname(job.claudeBin)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" }) });
       fs.writeFileSync(last, r.stdout || "");
     } else {
-      const home = loginHome(job.actDir, "codex");
-      linkLogins(loginScope.factoryHome, job.actDir, "codex"); // root has no Codex login: the factory user's file, linked (a copy would drift when it refreshes)
+      const home = loginHome(providerDir, "codex");
+      linkLogins(loginScope.factoryHome, providerDir, "codex"); // root has no Codex login: the factory user's file, linked (a copy would drift when it refreshes)
       r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"],
         { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${ROOT_PATH}`, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" }) });
     }
@@ -336,6 +352,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   try {
     const a = actDefaults(), argv = process.argv;
     const ri = argv.indexOf("--run"), ni = argv.indexOf("--notice"), mi = argv.indexOf("--mark-handled");
+    if (argv[2] === "--restore-login") process.exit(restoreLoginOnStop(argv[3]));
     if (ri >= 0) { runJob(argv[ri + 1]); process.exit(0); }
     if (ni >= 0) {
       const [id, text] = argv.slice(ni + 1);

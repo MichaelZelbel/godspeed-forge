@@ -131,8 +131,8 @@ placeholders. The install checks them and names anything missing before it chang
 no AI runs of its own, and its notices go to the owner's Godspeed. A `driver.json` that is already there is never
 written over.
 
-For privileged acting and repair runs, `server.factory_home` may point through a symlink to a directory owned by
-the factory account. Keep that resolved directory in place while runs are active. The selected provider's sign-in
+For privileged acting runs, repair runs and automatic sign-in checks, `server.factory_home` must be an absolute
+path. It may point through a symlink to a directory owned by the factory account. Keep that resolved directory in place while runs are active. The selected provider's sign-in
 files and the Codex refresh lock, when present, must be regular files with a single link in the home or its real
 `.codex` or `.claude` directory. The driver links to the shared sign-in and restores factory ownership and mode 0600
 after the run.

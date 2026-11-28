@@ -108,9 +108,13 @@ export function cleanupLoginAfterStop(node, source, dir) {
 }
 
 export const LOGIN_RESTORE_FAILED = "login-restore-failed";
-function restoreLoginOnStop(dir) {
-  const job = JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
-  if (restoreLogins(job, job.provider)) return 0;
+export function restoreLoginOnStop(dir) {
+  try {
+    const job = JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
+    if (restoreLogins(prepareLogin(job), job.provider)) return 0;
+  } catch (error) {
+    console.error(`Could not prepare sign-in restoration: ${error.code || error.message}`);
+  }
   fs.writeFileSync(path.join(dir, LOGIN_RESTORE_FAILED), "");
   return 1;
 }

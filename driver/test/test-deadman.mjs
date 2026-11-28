@@ -243,10 +243,13 @@ test("#163: the notify dispatch goes out with the builder App's token and an emp
   assert.equal(JSON.parse(fs.readFileSync(w2.cfg.NOTICES, "utf8")).notices.length, 1);
 });
 
-test("#163: the standalone dead-man agrees with the driver on sign-in paths and access", async () => {
+test("#163: the dead-man still shares no code with the driver", () => {
   const src = fs.readFileSync(new URL("../deadman/deadman.mjs", import.meta.url), "utf8");
   const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map(m => m[1]);
   assert.ok(imports.every(i => i.startsWith("node:")), imports.join(", "));
+});
+
+test("the standalone dead-man agrees with the driver on sign-in paths and access", async () => {
   const driver = await import("../login-files.mjs");
   const repair = await import("../deadman/deadman.mjs");
   assert.deepEqual(repair.LOGIN_FILES, driver.LOGIN_FILES);
@@ -287,5 +290,43 @@ test("repair reports restoration failure alongside the provider's answer", async
     fs.unlinkSync(file);
     fs.symlinkSync("/dev/null", file);
     assert.throws(() => runJob(dir, { mint: () => "", spawn: () => assert.fail("must refuse before spawn") }), /Unsafe claude sign-in/);
+  });
+});
+
+test("repair restoration failure during launch preparation advances the existing repair ladder", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  await loginFixture(async ({ alias, user, privileged }) => {
+    if (!privileged) return;
+    const { dir, cfg } = world();
+    cfg.FACTORY_USER = user;
+    cfg.FACTORY_HOME = path.join(dir, "missing");
+    fs.mkdirSync(cfg.SPOOL);
+    fs.writeFileSync(path.join(cfg.SPOOL, "repair-1.json"), "{}");
+    fs.writeFileSync(cfg.STATE, JSON.stringify({ repair: { since: NOW - HOUR, rollbackAt: NOW - HOUR } }));
+    const deps = { health: () => ({ stdout: '{"version":"2.0.0-beta.30"}' }), run: cmd => {
+      assert.notEqual(cmd, "systemd-run");
+      return { stdout: "" };
+    } };
+    const persisted = () => JSON.parse(fs.readFileSync(cfg.STATE, "utf8")).repair;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const logs = [];
+      const result = await run(cfg, NOW + attempt * MIN, line => logs.push(line), deps);
+      assert.equal(result.step, "codex");
+      assert.ok(logs.some(line => /could not launch codex repair: ENOENT/.test(line)));
+      assert.equal(persisted().codexFails, attempt);
+      assert.equal(Boolean(persisted().codexAt), attempt === 3);
+      assert.deepEqual(fs.readdirSync(cfg.SPOOL), ["repair-1.json"]);
+    }
+    cfg.FACTORY_HOME = alias;
+    const now = persisted().codexAt + RULES.repairHours * HOUR;
+    const staged = path.join(cfg.ACTS, `factory-repair-claude-${Math.floor(now / 1000)}`);
+    fs.mkdirSync(staged, { recursive: true });
+    fs.writeFileSync(path.join(staged, "restore-login.mjs"), "");
+    const logs = [];
+    assert.equal((await run(cfg, now, line => logs.push(line), deps)).step, "claude");
+    assert.ok(logs.some(line => /could not launch claude repair: EEXIST/.test(line)));
+    assert.equal(persisted().claudeFails, 1);
+    assert.deepEqual(fs.readdirSync(cfg.SPOOL), ["repair-1.json"]);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

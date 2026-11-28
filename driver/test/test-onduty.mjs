@@ -343,3 +343,126 @@ test("acting and housekeeping report restoration failure after a successful prov
     assert.ok(refused.failed.some(message => message.includes("Unsafe claude sign-in")));
   });
 });
+
+test("the acting collector waits for stop cleanup through inconclusive systemd queries", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "act-status-"));
+  const unit = "factory-act-status-1";
+  const dir = path.join(root, unit);
+  const a = { ACT_DIR: root };
+  const oldPath = process.env.PATH;
+  try {
+    fs.mkdirSync(dir);
+    process.env.PATH = root;
+    const status = (output, exit = 0) => fs.writeFileSync(path.join(root, "systemctl"),
+      `#!/bin/sh\nprintf '%s\\n' '${output}'\nexit ${exit}\n`, { mode: 0o700 });
+    const job = startedAt => fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ startedAt, minutes: 1, loginIdentity: {} }));
+    job(new Date().toISOString());
+    fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ result: "resolved", said: "answer" }));
+    for (const [output, exit] of [["deactivating", 0], ["inactive", 1], ["", 0]]) {
+      status(output, exit);
+      assert.deepEqual(actResult({}, a, unit), { state: "running" });
+    }
+    fs.writeFileSync(path.join(dir, "login-restore-failed"), "");
+    status("inactive");
+    assert.equal(actResult({}, a, unit).loginRestoreFailed, true);
+    fs.unlinkSync(path.join(dir, "login-restore-failed"));
+    assert.equal(actResult({}, a, unit).loginRestoreFailed, undefined);
+    status("", 1);
+    job(new Date(Date.now() - 12 * 60000).toISOString());
+    const expired = actResult({}, a, unit);
+    assert.equal(expired.result, "resolved");
+    assert.equal(expired.loginRestoreFailed, true);
+  } finally {
+    process.env.PATH = oldPath;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("legacy stop cleanup restores both runners' earlier job format", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  await loginFixture(({ root, home, alias, user, uid, gid, privileged }) => {
+    if (!privileged) return;
+    const target = path.join(home, ".codex", "auth.json");
+    fs.mkdirSync(path.dirname(target));
+    const jobPath = path.join(root, "job.json");
+    const job = { provider: "codex", factoryHome: alias, factoryUser: user };
+    for (const runner of ["onduty.mjs", "deadman/deadman.mjs"]) {
+      const script = fileURLToPath(new URL(`../${runner}`, import.meta.url));
+      fs.writeFileSync(jobPath, JSON.stringify(job));
+      fs.writeFileSync(target, "", { mode: 0o600 });
+      fs.chownSync(target, 0, 0);
+      const invoke = () => spawnSync(process.execPath, [script, "--restore-login", root], { encoding: "utf8", timeout: 5000 });
+      const stopped = invoke();
+      assert.equal(stopped.status, 0, stopped.stderr);
+      const stat = fs.statSync(target);
+      assert.deepEqual([stat.uid, stat.gid, stat.mode & 0o777], [uid, gid, 0o600]);
+      fs.writeFileSync(jobPath, JSON.stringify({ ...job, factoryHome: path.join(root, "missing") }));
+      assert.equal(invoke().status, 1);
+      assert.ok(fs.existsSync(path.join(root, "login-restore-failed")));
+      fs.unlinkSync(path.join(root, "login-restore-failed"));
+    }
+  });
+});
+
+test("privileged runs restore replaced sign-ins even when overlapping runs use a new factory home", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  for (const route of ["acting", "repair", "housekeeping"]) {
+    for (const provider of ["codex", "claude"]) {
+      await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+        if (!privileged) return;
+        const next = path.join(root, "next");
+        fs.mkdirSync(next);
+        fs.chownSync(next, uid, gid);
+        const file = provider === "codex" ? ".codex/auth.json" : ".claude/.credentials.json";
+        const other = path.join(next, file);
+        const target = path.join(home, file);
+        for (const f of [target, other]) {
+          fs.mkdirSync(path.dirname(f), { recursive: true });
+          fs.writeFileSync(f, "", { mode: 0o600 });
+          fs.chownSync(f, uid, gid);
+        }
+        const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_HOME: alias, FACTORY_USER: user };
+        const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(root, "repair"), FACTORY_HOME: alias, FACTORY_USER: user };
+        const launch = (n, spawn) => {
+          const launched = () => ({ status: 0 });
+          if (route === "repair") {
+            const unit = `factory-repair-overlap-${n}`;
+            assert.ok(repair.launchRepair(cfg, unit, provider, "why", "", launched));
+            repair.runJob(path.join(cfg.ACTS, unit), { spawn, mint: () => "" });
+          } else {
+            const { dir } = launchAct({}, a, { unit: `factory-act-overlap-${n}`, entry, provider }, launched);
+            runJob(dir, spawn, {}, () => "");
+          }
+        };
+        const linked = env => fs.realpathSync(path.join(env.CODEX_HOME || env.CLAUDE_CONFIG_DIR, path.basename(file)));
+        const answer = { status: 0, stdout: "OK\nRESULT: resolved" };
+        const first = (_cmd, _args, { env }) => {
+          fs.unlinkSync(alias);
+          fs.symlinkSync(next, alias);
+          launch(2, (_cmd, _args, { env }) => {
+            assert.equal(linked(env), other);
+            return answer;
+          });
+          const refreshed = linked(env);
+          assert.equal(refreshed, target);
+          fs.writeFileSync(refreshed + ".new", "refreshed", { mode: 0o600 });
+          fs.renameSync(refreshed + ".new", refreshed);
+          assert.equal(fs.statSync(refreshed).uid, 0);
+          return answer;
+        };
+        if (route === "housekeeping") {
+          const world = { actLogins: { [provider]: {} } };
+          await housekeep({ ACT: a }, world, { root: false, signinCheck: (act, provider, _, login) => signinCheck(act, provider, first, login) });
+          assert.deepEqual(world.actLoginsRepaired, [provider]);
+          assert.ok(!fs.readdirSync(a.ACT_DIR).some(name => name.startsWith("signin-")));
+        } else launch(1, first);
+        const stat = fs.statSync(target);
+        assert.deepEqual([stat.uid, stat.gid, stat.mode & 0o777], [uid, gid, 0o600]);
+      });
+    }
+  }
+});

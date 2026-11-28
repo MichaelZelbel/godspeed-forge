@@ -154,15 +154,27 @@ export async function housekeep(env0, world, deps = {}) {
   const act = (env0 && env0.ACT) || actDefaults(process.env);
   for (const provider of Object.keys((world && world.actLogins) || {})) {
     if (!["claude", "codex"].includes(provider)) continue;
+    let scopedDir;
     try {
       const login = prepareLogin({ factoryHome: act.FACTORY_HOME, factoryUser: act.FACTORY_USER });
-      const links = (deps.linkLogins || linkLogins)(login.factoryHome, act.ACT_DIR, provider);
+      if (login.loginIdentity) {
+        fs.mkdirSync(act.ACT_DIR, { recursive: true, mode: 0o700 });
+        scopedDir = fs.mkdtempSync(path.join(act.ACT_DIR, "signin-"));
+      }
+      const checkAct = scopedDir ? { ...act, ACT_DIR: scopedDir } : act;
+      const links = (deps.linkLogins || linkLogins)(login.factoryHome, checkAct.ACT_DIR, provider);
       const moved = links.filter(l => l.did !== "kept");
-      const check = (deps.signinCheck || signinCheck)(act, provider, undefined, login);
+      const check = (deps.signinCheck || signinCheck)(checkAct, provider, undefined, login);
       const what = moved.length ? `linked ${moved.map(l => `${l.file}${l.aside ? ` (the file there kept as ${path.basename(l.aside)})` : ""}`).join(", ")} again` : "its links were in place";
       if (check.ok) { out.done.push(`the acting runs sign in to ${provider} again: ${what}, and a sign-in check (${check.why}) worked`); ((world.actLoginsRepaired ||= [])).push(provider); }
       else out.failed.push(`the acting runs still cannot sign in to ${provider}: ${what}, but the sign-in check failed (${check.why})`);
     } catch (e) { out.failed.push(`the acting runs' ${provider} sign-in: ${lastLine(e.message).slice(0, 200)}`); }
+    finally {
+      if (scopedDir) {
+        try { fs.rmSync(scopedDir, { recursive: true, force: true }); }
+        catch (e) { out.failed.push(`could not remove the temporary sign-in folder: ${e.code || e.message}`); }
+      }
+    }
   }
 
   // ---- the factory's checkouts (the Forge 0.3.1, ticket 08, issue #157): each one is the factory user's alone, and its fetch works.
