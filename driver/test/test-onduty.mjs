@@ -210,7 +210,7 @@ test("acting jobs and housekeeping restore replaced factory sign-ins after agent
 test("stop cleanup survives replacement of either installation and rejects unsafe credential paths", async () => {
   const { loginFixture } = await import("./login-fixture.mjs");
   const { spawnSync, execFileSync } = await import("node:child_process");
-  const { pathToFileURL } = await import("node:url");
+  const { fileURLToPath, pathToFileURL } = await import("node:url");
   await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
     const install = path.join(root, "install");
     fs.mkdirSync(install);
@@ -219,7 +219,7 @@ test("stop cleanup survives replacement of either installation and rejects unsaf
       fs.copyFileSync(new URL(`../${file}`, import.meta.url), path.join(install, path.basename(file)));
     }
     for (const file of ["settings.mjs", "owner-guard.mjs", "release-driver"]) {
-      fs.symlinkSync(new URL(`../${file}`, import.meta.url).pathname, path.join(install, file));
+      fs.symlinkSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), path.join(install, file));
     }
     const acting = await import(pathToFileURL(installed[0]));
     const repair = await import(pathToFileURL(installed[2]));
@@ -236,7 +236,7 @@ test("stop cleanup survives replacement of either installation and rejects unsaf
     const capture = (_cmd, args) => {
       const hook = args.find((arg, i) => args[i - 1] === "-p" && arg.startsWith("ExecStopPost="));
       assert.ok(hook);
-      hooks.push(hook.slice("ExecStopPost=".length).split(" ").map(arg => JSON.parse(arg)));
+      hooks.push(hook.match(/"(?:\\.|[^"\\])*"/g).map(arg => JSON.parse(arg).replaceAll("$$", "$")));
       return { status: 0 };
     };
     acting.launchAct({}, a, { unit: "factory-act-guard-1", entry, provider: "claude" }, capture);
@@ -290,8 +290,6 @@ test("stop cleanup survives replacement of either installation and rejects unsaf
       let stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
       assert.equal(stop.status, 1);
       fs.unlinkSync(home);
-      fs.renameSync(home + ".real", home);
-      fs.renameSync(home, home + ".real");
       fs.mkdirSync(home);
       fs.chownSync(home, uid, gid);
       stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
