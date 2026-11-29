@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { compareVersions, defaults, latestInstalledRelease, pickPlans, planRepository, readReleases, reconcileReleaseDependencies, recordDependencyResult, releaseDependencyMembers, releaseVersion, trustPass } from "../release-driver/release-driver.mjs";
+import { releaseTicketFiles } from "../release-driver/release-driver-cut.mjs";
 
 export const STEP = { name: "trust", everyMinutes: 2, maxMinutes: 9, inRound: false };
 export const SETTINGS = [
@@ -65,16 +66,33 @@ function reconcileApprovedReleases(ctx, env, gh, log, record) {
   const releases = readReleases(dir, {}, pattern ? new RegExp(pattern) : null, (id, e) => {
     report(id, `could not read plan for ${id}`, "release plan unreadable", e);
   });
-  const project = releases.filter(plan => planRepository(plan.plan)?.toLowerCase() === env.REPO.toLowerCase());
-  const installed = latestInstalledRelease(project);
+  const repo = env.REPO.toLowerCase();
+  const belongs = plan => planRepository(plan.plan)?.toLowerCase() === repo;
+  const project = releases.filter(belongs);
+  const stagingRepository = plan => {
+    const stored = plan.staging?.repository;
+    return planRepository(plan.plan) || (typeof stored === "string" && /^[\w.-]+\/[\w.-]+$/.test(stored) ? stored : null);
+  };
+  const statusUnknown = plan => plan.stagingPresent && !["installed", "failed", "running", "passed"].includes(plan.staging?.status);
+  const possibleInstallation = releases.filter(plan => {
+    if (!(plan.staging?.status === "installed" || statusUnknown(plan)) || !releaseVersion(plan.id)) return false;
+    const repository = stagingRepository(plan);
+    return !repository || repository.toLowerCase() === repo;
+  });
+  const installed = latestInstalledRelease(possibleInstallation);
+  const ambiguous = possibleInstallation.filter(plan => statusUnknown(plan) || !stagingRepository(plan));
+  for (const plan of ambiguous) {
+    report(plan.id, `could not confirm installation for ${plan.id}`, "release installation ambiguous",
+      new Error("the staging record or its repository is unknown"));
+  }
   for (const plan of pickPlans(project, env.REPO).picks) {
-    if (installed && compareVersions(plan.version, releaseVersion(installed.id)) <= 0) continue;
+    if ([installed, ...ambiguous].some(r => r && compareVersions(plan.version, releaseVersion(r.id)) <= 0)) continue;
     let planned;
     try {
       let text;
       try { text = fs.readFileSync(path.join(plan.dir, "scope-amendment.json"), "utf8"); }
       catch (e) { if (e.code !== "ENOENT") throw e; }
-      planned = releaseDependencyMembers(plan, { text, ticketNames: () => fs.readdirSync(path.join(plan.dir, "tickets")) });
+      planned = releaseDependencyMembers(plan, { text, ticketNames: () => releaseTicketFiles(plan.dir) });
     } catch (e) {
       report(plan.id, `could not read dependency scope for ${plan.id}`, "dependency scope unreadable", e);
       continue;

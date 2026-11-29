@@ -2,7 +2,8 @@ import { TEST_ENV } from "./env.mjs";
 // node test-release-driver-cut.mjs   (no network, no AI, no git)
 import { spawnSync } from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { recordsToken, devRecords, planCutRule, planItemNames, findDeadEnds, routedToDeadEnd, factoryDown, proofOnly, machineHold, amendment, cutLook, cutSentence, cutComment, versionWords, CUT_MARKER, PROVIDER_FAILURE } from "../release-driver/release-driver-cut.mjs";
-import { run } from "../release-driver/release-driver.mjs";
+import { pickerDependencies } from "./release-dependencies-fixture.mjs";
+import { releaseDependencyMembers, run } from "../release-driver/release-driver.mjs";
 
 const HOUR = 3600 * 1000;
 const NOW = Date.parse("2026-11-17T10:00:00Z");
@@ -199,22 +200,38 @@ fs.mkdirSync(stateDir, { recursive: true });
 fs.writeFileSync(path.join(stateDir, "decisions.jsonl"), [D(30, "decided", 616, { handled: true }), D(20, "decided", 616, { handled: true })].map(d => JSON.stringify(d)).join("\n") + "\n");
 fs.writeFileSync(path.join(stateDir, "state.json"), JSON.stringify({ prereqs: { [ID]: { 616: { of: 670 } } } }));
 const env = { REPO: R, STATE_DIR: stateDir, QUESTIONS_DIR: path.join(tmp, "q"), WORKER_DIR: path.join(tmp, "w"), IDLE_HOURS: 3, MIN_GAP_MINUTES: 60, MAX_RUNS_PER_DAY: 6, MAX_RUNS_24H: 16, AI_MINUTES: 70, MODEL: "m", STRONG_MODEL: "s", DRY: false, ONCE: true, NOTICES_FILE: path.join(tmp, "notices.json") };
+const waiting = "Merges after: #679 (same release, builds now) <!-- forge:release-dependency -->";
 const wholeWorld = () => ({ repo: R, label: "beta.26", main: { sha: "x", required: "success" }, owner: { number: 1, questions: [], decisions: [], comments: [] },
-  items: [{ ...moved, ticket: 1 }, item(670, { ticket: 3, labels: ["beta.26", "needs-owner"], parkedAt: ago(1) }), item(616, { scope: "prerequisite", prereqOf: 670, labels: ["needs-owner"], parkedAt: ago(1) }), item(669, { state: "CLOSED", ticket: 4 })] });
+  items: [{ ...moved, ticket: 1 }, item(670, { body: waiting, ticket: 3, labels: ["beta.26", "needs-owner"], parkedAt: ago(1) }), item(616, { scope: "prerequisite", prereqOf: 670, labels: ["needs-owner"], parkedAt: ago(1) }), item(669, { state: "CLOSED", ticket: 4 })] });
 const records = mkRecords();
-let briefSeen = "";
+let briefSeen = "", dependencyPatch;
 const report = { summary: "s", wants_stronger_model: false, items: [{ item: 670, pr: 0, action: "left", what: "waits on #616", links: [], decision: "", post_on: [], owner_step: "prerequisite", prerequisites: [616], owner_questions_handled: [], dead_ends_handled: [], michael_question: "" }] };
 const r = await run(env, { now: () => NOW, log: () => {}, releases: () => [{ id: ID, version: "2.0.0-beta.26", plan: PLAN.replace("3 #667", "3 #670"), tickets: plan.tickets, dir: tmp, hasStaging: false }], world: wholeWorld, deadEnds: () => [],
-  template: "{{STUCK}}\n{{TICKETS}}", protected: [], gh: () => [], check: () => ({ approve: true, reason: "ok" }), noReferee: true, autoStage: () => ({}), records, factory: () => healthy,
+  template: "{{STUCK}}\n{{TICKETS}}", protected: [], gh: (args, input) => {
+    if (args[0] === `repos/${R}/issues/670`) return { number: 670, state: "open", body: waiting };
+    if (args[1] === "PATCH" && args[2] === `repos/${R}/issues/670`) dependencyPatch = JSON.parse(input).body;
+    return [];
+  }, check: () => ({ approve: true, reason: "ok" }), noReferee: true, autoStage: () => ({}), records, factory: () => healthy,
   genuineRelay: () => () => false, ai: async (e, c) => { briefSeen = c.brief; return { code: 0, report, events: "", guard: "", runDir: "/w" }; } });
 const am3 = JSON.parse(records.files[`releases/${ID}/scope-amendment.json`]);
 assert.deepEqual(am3.deferredTickets, ["01-restart.md"], "only Michael's move is cut: #670 was not left by any run yet");
+assert.deepEqual(pickerDependencies(dependencyPatch), [679], "the same look restores the wait on the cut issue");
 assert.ok(!/#679/.test(briefSeen), "a cut item is not in the AI's brief");
 const st3 = JSON.parse(fs.readFileSync(path.join(stateDir, "state.json"), "utf8"));
 assert.equal(st3.runs.at(-1).moved, false, "a left routed to a prerequisite that is a dead end does not count as moved");
 const dec3 = fs.readFileSync(path.join(stateDir, "decisions.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l));
 assert.ok(dec3.some(d => d.kind === "left" && d.item === 670 && d.dead_end === true));
 assert.ok(dec3.some(d => d.kind === "cut" && d.item === 679));
+const fallback = { ...plan, dir: tmp, tickets: undefined };
+fs.mkdirSync(path.join(tmp, "tickets", "01ghost.md"), { recursive: true });
+const invalidScope = { ...am3, deferredTickets: ["01ghost.md"],
+  reasons: { "01ghost.md": am3.reasons["01-restart.md"] } };
+const invalid = await cutLook({ ...env, DRY: true }, {
+  plan: fallback, world: { items: [] }, state: {}, now: NOW, decisions: [],
+  records: mkRecords({ [`releases/${ID}/scope-amendment.json`]: JSON.stringify(invalidScope) }),
+  record: () => {}, notify: () => {}, log: () => {}, gh: () => [],
+});
+assert.throws(() => releaseDependencyMembers(fallback, invalid.dependencyScope), /does not have/, "a directory cannot authorize a deferral");
 void r;
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log("release-driver cut: all tests passed");
@@ -234,6 +251,19 @@ console.log("release-driver cut: all tests passed");
   fs.writeFileSync(path.join(co, "scripts", "release", "staging.mjs"), "export class Records { constructor(env) { this.env = env; } read() { return null; } write(f, m) { this.token = this.env.RECORDS_PUSH_TOKEN; return 'c'; } }\n");
   const made = []; const rec = await devRecords(env, { token: e => { made.push(e); return "lazytok"; } });
   assert.equal(made.length, 0, "a look that only reads makes no token");
+  const scope = `releases/${ID}/scope-amendment.json`;
+  assert.throws(() => rec.read(scope), /could not be read/, "a missing ref cannot confirm absence");
+  fs.mkdirSync(path.join(co, path.dirname(scope)), { recursive: true });
+  fs.writeFileSync(path.join(co, scope), "{}");
+  const git = (...args) => {
+    const g = spawnSync("git", ["-C", co, ...args], { encoding: "utf8" });
+    assert.equal(g.status, 0, g.stderr);
+  };
+  git("add", "--", scope);
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Add scope");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.throws(() => rec.read(scope), /could not be read/, "an adapter returning null for a present scope is a read fault");
+  assert.equal(rec.read("releases/absent/scope-amendment.json"), null);
   assert.equal(rec.write({ a: "b" }, "m"), "c"); assert.equal(rec.token, "lazytok");
   fs.rmSync(co, { recursive: true, force: true });
 }

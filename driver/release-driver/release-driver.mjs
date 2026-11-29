@@ -192,9 +192,12 @@ export function readReleases(dir, autoStage = {}, only = null, onPlanError = nul
   return folders.filter(d => d.isDirectory() && (!only || only.test(d.name))).map(d => {
     const folder = path.join(dir, d.name);
     const st = path.join(folder, "staging.json");
-    let staging = null;
+    let staging = null, stagingPresent = true;
     try { staging = JSON.parse(fs.readFileSync(st, "utf8")); }
-    catch (e) { if (e.code !== "ENOENT") staging = { status: "unreadable" }; }
+    catch (e) {
+      if (e.code === "ENOENT") stagingPresent = false;
+      else staging = { status: "unreadable" };
+    }
     const rs = autoStage?.releases?.[d.name] || null;
     let plan = "";
     try { plan = fs.readFileSync(path.join(folder, "plan.md"), "utf8"); }
@@ -204,7 +207,7 @@ export function readReleases(dir, autoStage = {}, only = null, onPlanError = nul
         onPlanError(d.name, e);
       }
     }
-    return { id: d.name, dir: folder, plan, hasStaging: !!staging, staging, autoStage: rs, done: releaseDone(staging, rs) };
+    return { id: d.name, dir: folder, plan, hasStaging: !!staging, staging, stagingPresent, autoStage: rs, done: releaseDone(staging, rs) };
   });
 }
 
@@ -826,15 +829,8 @@ export function releaseDependencyMembers(plan, { text, ticketNames }) {
   const mapping = itemIssues(plan.plan);
   const members = new Set(Object.values(mapping));
   if (text == null) return members;
-  const amendment = JSON.parse(text);
-  if (!amendment || (!Array.isArray(amendment.deferredTickets) && !Array.isArray(amendment.amendments)) ||
-    ("deferredTickets" in amendment && !Array.isArray(amendment.deferredTickets)) ||
-    ("amendments" in amendment && (!Array.isArray(amendment.amendments) ||
-      amendment.amendments.some(entry => !Array.isArray(entry?.deferredTickets))))) {
-    throw new Error("scope-amendment.json has no valid ticket list");
-  }
   const files = ticketNames().map(file => path.basename(file)).filter(file => file.endsWith(".md"));
-  const { deferred, problems } = readDeferrals(amendment, { ...plan, ticketNames: files });
+  const { deferred, problems } = readDeferrals(JSON.parse(text), { ...plan, ticketNames: files }, { strictShape: true });
   if (problems.length) throw new Error(problems.join(". "));
   for (const file of deferred) {
     const issue = files.includes(file) ? mapping[ticketItem(file)] : null;
@@ -852,11 +848,10 @@ export function recordDependencyResult(record, log, entry) {
 export function reconcileReleaseDependencies(env, plan, items, planned, { gh, log, record }) {
   const open = items.filter(i => i?.state?.toLowerCase() === "open" && !i.prOnly && !i.pull_request && planned.has(i.number));
   const peers = new Set(open.map(i => i.number));
-  const outside = new Set(Object.values(itemIssues(plan.plan)).filter(n => !planned.has(n)));
   const changed = edit => edit.moved.length || edit.restored.length;
   for (const item of open) {
     const rewrite = issue => issue?.state?.toLowerCase() === "open" && !issue.pull_request && issue.number === item.number
-      ? rewriteReleaseDependencies(issue.body || "", peers, env.REPO, item.number, outside)
+      ? rewriteReleaseDependencies(issue.body || "", peers, env.REPO, item.number, planned)
       : { moved: [], restored: [] };
     const candidate = rewrite(item);
     if (!changed(candidate)) continue;

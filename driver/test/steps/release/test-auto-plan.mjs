@@ -450,9 +450,9 @@ test("a new issue is opened for an item without one, and a crash in the filing r
 test("same-release dependencies become merge notes during filing and outside blockers remain effective", async () => {
   const out = GOOD();
   out.items = [
-    item(1, { issue: "new", depends_on: "item 2 and #888 (context #679)", body: BODY("- **Depends on:** #679\n\n") }),
+    item(1, { issue: "new", depends_on: "item 2 / item 3 and #888 (context #679)", body: BODY("- **Depends on:** #679\n\n") }),
     item(2, { issue: "new", sources: ["#697"] }),
-    item(3, { issue: "new", sources: ["deferred:02-chat-says-refused-key.md"], depends_on: "#679 item 2 and #888, then deploy", body: BODY(`- **Depends on:** [peer #679](https://github.com/${REPO}/issues/679), [#679](https://github.com/${REPO}/issues/679#issue-1), https://github.com/${REPO}/issues/679#679, #777\n\n`) }),
+    item(3, { issue: "new", sources: ["deferred:02-chat-says-refused-key.md"], depends_on: "#679&item 2 and #888, then deploy", body: BODY(`- **Depends on:** [peer #679](https://github.com/${REPO}/issues/679), [#679](https://github.com/${REPO}/issues/679#issue-1), https://github.com/${REPO}/issues/679#679, #777\n\n`) }),
     item(4),
   ];
   const w = world({ codexOut: out });
@@ -478,6 +478,7 @@ test("same-release dependencies become merge notes during filing and outside blo
   assert.equal(creates.length, 3);
   const [first, second, third] = creates.map(c => c.body.body);
   assert.match(first, /Merges after: plan item 2 /);
+  assert.match(first, /Merges after: plan item 3 /);
   assert.match(first, /Depends on: #888 \(context #679\)\. Repository:/);
   assert.match(first, /Merges after: #679 /);
   assert.deepEqual(pickerDependencies(third), [777]);
@@ -487,26 +488,52 @@ test("same-release dependencies become merge notes during filing and outside blo
   const patch = w.calls.gh.find(c => c.method === "PATCH");
   assert.ok(patch && w.calls.gh.indexOf(patch) < w.calls.gh.findIndex(c => c.p.endsWith("/labels")));
   assert.match(patch.body.body, /Merges after: #902 /);
+  assert.match(patch.body.body, /Merges after: #903 /);
   assert.match(patch.body.body, /<!-- auto-plan:.*:item-1 -->\nOwner edit\./);
   const open = new Set([679, 901, 902, 903, 777, 888]);
   assert.deepEqual([patch.body.body, second, third].map(body => canBuild(body, open)), [true, true, false]);
   const final = Object.values(w.calls.commits[0].changes).find(body => body?.includes("plan item 1). Size:"));
   assert.match(final, /Merges after: #902 /);
+  assert.match(final, /Merges after: #903 /);
   assert.deepEqual(pickerDependencies(final), []);
 
   const source = "Before\r\n- **Depends on:** #679, other/repo#679, #777 (owner context)\r\nMerges after: #679 (same release, builds now)\r\nAfter";
   const rewrite = body => rewriteReleaseDependencies(body, new Set([679, 901]), REPO, 901);
   const changed = rewrite(source);
-  assert.equal(changed.body, source.replace("** #679, ", "** ").replace("builds now)", "builds now) <!-- forge:release-dependency -->"));
+  assert.equal(changed.body, source.replace("** #679, ", "** ").replace("builds now)", "builds now) <!-- forge:release-dependency:#679 -->"));
   assert.deepEqual(pickerDependencies(changed.body), [679, 777]);
   assert.deepEqual(rewrite(changed.body), { body: changed.body, moved: [], restored: [] });
-  const cut = rewriteReleaseDependencies(changed.body, new Set(), REPO, 901, new Set([679]));
+  const cut = rewriteReleaseDependencies(changed.body, new Set(), REPO, 901, new Set([901]));
   assert.deepEqual(pickerDependencies(cut.body), [679, 777, 679]);
   assert.deepEqual(cut.restored, [679]);
   const linked = rewrite(`Depends on: [#679](https://github.com/${REPO}/issues/679), [#679](https://github.com/other/repo/issues/679)`);
   assert.deepEqual(pickerDependencies(linked.body), [679]);
   assert.match(linked.body, /\[#679\]\(https:\/\/github\.com\/other\/repo\/issues\/679\)/);
-  const filedCut = rewriteReleaseDependencies(patch.body.body, new Set(), REPO, 901, new Set([679, 902]));
+  const outsideLinks = [
+    "[#679](<https://github.com/other/repo/issues/679>)",
+    "[#679]( https://github.com/other/repo/issues/679 )",
+    `[#679](https://example.com/?next=https://github.com/${REPO}/issues/679)`,
+    `[other/repo#679](https://github.com/${REPO}/issues/679)`,
+    "[#679](https://github.com/other/repo/issues/679)",
+    "other/repo#679",
+  ];
+  for (const ref of outsideLinks) {
+    const result = rewrite(`- **Depends on:** ${ref}, #679, #777`);
+    assert.deepEqual(pickerDependencies(result.body), [679, 777], ref);
+    assert.deepEqual(result.moved, [679], ref);
+    assert.ok(result.body.includes(ref), ref);
+    assert.equal(canBuild(result.body, new Set([679])), false, ref);
+  }
+  const localLink = rewrite(`Depends on: [#679]( <https://github.com/${REPO}/issues/679> "peer" ), #777`);
+  assert.deepEqual(pickerDependencies(localLink.body), [777]);
+  for (const saved of [
+    "Merges after: #679 (same release, builds now) <!-- forge:release-dependency -->",
+    "Build order guidance <!-- forge:release-dependency:#679 -->",
+  ]) {
+    assert.deepEqual(pickerDependencies(rewriteReleaseDependencies(saved, new Set(), REPO, 901, new Set([901])).body), [679]);
+    assert.equal(rewriteReleaseDependencies(saved, new Set(), REPO, 901, new Set([679, 901])).body, saved);
+  }
+  const filedCut = rewriteReleaseDependencies(patch.body.body, new Set(), REPO, 901, new Set([901]));
   assert.deepEqual(pickerDependencies(filedCut.body), [679], "a filing-time build wait comes back, an advisory header note stays advisory");
   assert.match(filedCut.body, /Merges after: #902 /);
   const advisory = P.ticketHeader({ version: "0.3.6", item: item(1, { depends_on: "see the rollout (item 2, #679)" }), repo: REPO, issues: { 1: 901, 2: 679 } });

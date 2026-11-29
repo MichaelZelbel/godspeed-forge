@@ -116,10 +116,13 @@ Open tickets in an approved release can build together when slots are available.
 outside that release still holds its dependent ticket back. A `Merges after` note shows the intended
 merge order without blocking a build. Pull requests still land one at a time against current main.
 
-The driver can update dependency declarations on GitHub. The keeper restores local code. To undo
-issue edits, first stop the version that rewrites the declarations. Use each issue’s edit history to
-restore only the affected declarations and keep subsequent edits. Check the history for any edits made
-in the short interval between the driver’s final read and update, since GitHub replaces the whole body.
+The driver can update dependency declarations on GitHub. To undo those edits, write a reason into
+`HOLD` in the configured keeper directory (`server.keeper_dir`), then stop `factory-driver.timer`.
+Wait for any active driver round and its trust pass to finish before editing issues. Use each issue’s
+edit history to restore only the affected declarations and keep subsequent edits. Check the history
+for edits made between the driver’s final read and update, since GitHub replaces the whole body.
+Once the intended driver version is in place and the issues are restored, remove `HOLD` and start
+the timer again.
 
 A release never stands still for an hour. Once its tickets are built, the driver keeps one clock for it, set by the
 release's own state: what the release step says about it, its stage and its staging record. Work it can check (a GitHub

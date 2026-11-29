@@ -1,17 +1,32 @@
 // Match the dependency lines read by the pinned Archon picker.
 const DEPENDENCY = /^(\s*[-*]?\s*\**depends on\**:?\**\s*)(.*)$/i;
-const TOKEN = /\[[^\]\n]*\]\(https?:\/\/[^)]+\)|https?:\/\/[^\s<>)]+|(?:[\w.-]+\/[\w.-]+)?#\d+/gi;
+const TOKEN = /\[([^\]\n]*)\]\(\s*(?:<([^>\n]*)>|([^\s()]+(?:\([^()\n]*\)[^\s()]*)*))\s*(?:(?:"[^"\n]*"|'[^'\n]*')\s*)?\)|(https?:\/\/[^\s<>)]+)|(?:[\w.-]+\/[\w.-]+)?#\d+/gi;
 const HASH = /(?:([\w.-]+\/[\w.-]+))?#(\d+)/g;
-const GITHUB_REPO = /https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)(?=[/#?)]|$)/i;
+
+function linkRepository(destination) {
+  const url = URL.parse(destination);
+  return url?.hostname === "github.com" && ["http:", "https:"].includes(url.protocol)
+    ? /^\/([\w.-]+\/[\w.-]+)(?:\/|$)/.exec(url.pathname)?.[1]?.toLowerCase()
+    : undefined;
+}
 
 export const mergeNote = ref => `Merges after: ${ref} (same release, builds now)`;
 // Only a note from a picker-visible declaration can restore a build prerequisite.
-const ORIGIN = " <!-- forge:release-dependency -->";
-const MOVED_NOTE = /^Merges after: #(\d+) \(same release, builds now\) <!-- forge:release-dependency -->$/;
+const ORIGIN = "<!-- forge:release-dependency";
+const originNote = n => `${mergeNote(`#${n}`)} ${ORIGIN}:#${n} -->`;
+function movedIssue(line) {
+  const marker = line.lastIndexOf(ORIGIN);
+  if (marker < 0) return undefined;
+  const suffix = line.slice(marker + ORIGIN.length);
+  const number = /^:#(\d+) -->$/.exec(suffix)?.[1]
+    ?? (suffix === " -->" ? /#(\d+)/.exec(line.slice(0, marker))?.[1] : undefined);
+  return number === undefined ? undefined : Number(number);
+}
 
-export function rewriteReleaseDependencies(body, peers, repo, self, outside = new Set()) {
+export function rewriteReleaseDependencies(body, peers, repo, self, members) {
   const lines = body.split(/(\r?\n)/);
-  const origins = new Set(lines.filter(line => MOVED_NOTE.test(line)));
+  const origins = new Set(lines.map(movedIssue).filter(n => n !== undefined));
+  const local = repo.toLowerCase();
   const restored = new Set();
   const moves = new Set();
   const result = [];
@@ -19,25 +34,28 @@ export function rewriteReleaseDependencies(body, peers, repo, self, outside = ne
 
   for (let i = 0; i < lines.length; i += 2) {
     const line = lines[i];
-    const note = MOVED_NOTE.exec(line);
-    if (note && outside.has(Number(note[1]))) {
-      restored.add(Number(note[1]));
-      const declaration = `Depends on: #${note[1]}`;
-      if (!lines.some(l => l === declaration)) result.push(declaration, lines[i + 1]);
+    const note = movedIssue(line);
+    if (note !== undefined && note !== self && members && !members.has(note)) {
+      const declaration = `Depends on: #${note}`;
+      if (!restored.has(note) && !lines.includes(declaration)) result.push(declaration, lines[i + 1]);
+      restored.add(note);
       continue;
     }
     const match = DEPENDENCY.exec(line);
     const moved = new Set();
-    const residual = match?.[2].replace(TOKEN, token => {
-      const url = /https?:\/\//i.test(token);
-      const linkedRepo = GITHUB_REPO.exec(token)?.[1];
-      return token.replace(HASH, (ref, qualified, number) => {
+    const residual = match?.[2].replace(TOKEN, (token, label, angled, target, bareUrl) => {
+      const destination = angled ?? target ?? bareUrl;
+      const linked = destination !== undefined;
+      if (linked && linkRepository(destination) !== local) return token;
+      const move = (ref, qualified, number) => {
         const n = Number(number);
-        const source = linkedRepo || qualified;
-        if ((url && !linkedRepo) || (source && source.toLowerCase() !== repo.toLowerCase()) || n === self || !peers.has(n)) return ref;
+        if ((qualified && qualified.toLowerCase() !== local) || n === self || !peers.has(n)) return ref;
         moved.add(n);
-        return url ? ref.replace("#", "&num;") : "";
-      });
+        return linked ? ref.replace("#", "&num;") : "";
+      };
+      if (!linked) return token.replace(HASH, move);
+      const link = text => text.replace(/#(\d+)/g, (ref, number) => move(ref, undefined, number));
+      return label === undefined ? link(token) : `[${label.replace(HASH, move)}${link(token.slice(label.length + 1))}`;
     });
     if (!moved.size) {
       result.push(line, lines[i + 1]);
@@ -49,15 +67,14 @@ export function rewriteReleaseDependencies(body, peers, repo, self, outside = ne
     if (/#\d+/.test(context)) replacement.push(match[1] + context);
     else if (/[\p{L}\p{N}]/u.test(context)) replacement.push(`Dependency context: ${context}`);
     for (const n of moved) {
-      const note = mergeNote(`#${n}`) + ORIGIN;
-      if (!origins.has(note)) replacement.push(note);
-      origins.add(note);
+      if (!origins.has(n)) replacement.push(originNote(n));
+      origins.add(n);
       moves.add(n);
     }
     if (replacement.length) result.push(replacement.join(lines[i + 1] || eol), lines[i + 1]);
   }
   const updated = result.join("");
-  const plainDuplicates = new Set([...moves].map(n => mergeNote(`#${n}`)).filter(note => origins.has(note + ORIGIN)));
+  const plainDuplicates = new Set([...moves].map(n => mergeNote(`#${n}`)));
   const deduped = plainDuplicates.size ? updated.replace(/[^\r\n]+(?:\r?\n|$)/g, line => plainDuplicates.has(line.trim()) ? "" : line) : updated;
   return { body: deduped, moved: [...moves], restored: [...restored] };
 }

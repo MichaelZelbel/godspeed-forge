@@ -272,6 +272,15 @@ export async function devRecords(env, deps = {}) {
   const mod = await import(pathToFileURL(path.join(env.DEV_CHECKOUT, "scripts", "release", "staging.mjs")).href);
   const recordsEnv = { ...process.env, RELEASE_RECORDS_ROOT: env.DEV_CHECKOUT };
   const records = new mod.Records(recordsEnv);
+  // Older Records adapters return null for both a missing path and a failed blob read.
+  const read = records.read.bind(records);
+  records.read = rel => {
+    const text = read(rel);
+    if (text != null || !rel.endsWith("/scope-amendment.json")) return text;
+    const listed = spawnSync("git", ["-C", env.DEV_CHECKOUT, "ls-tree", "--full-tree", "origin/main", "--", rel], { encoding: "utf8" });
+    if (listed.status !== 0 || listed.stdout.trim()) throw new Error(`${rel} could not be read from the records repository's main`);
+    return null;
+  };
   const write = records.write.bind(records);
   records.write = (files, message) => {
     recordsEnv.RECORDS_PUSH_TOKEN ||= (deps.token || recordsToken)(env);
@@ -296,7 +305,7 @@ export async function cutLook(env, ctx) {
   try {
     const text = records.read(rel);
     existing = text == null ? null : JSON.parse(text);
-    dependencyScope = { text, ticketNames: () => records.ticketFiles ? records.ticketFiles(plan.id) : (plan.tickets || fs.readdirSync(path.join(plan.dir, "tickets"))) };
+    dependencyScope = { text, ticketNames: () => records.ticketFiles ? records.ticketFiles(plan.id) : (plan.tickets || releaseTicketFiles(plan.dir)) };
   } catch (e) {
     const why = `scope-amendment.json could not be read: ${String(e.message).slice(0, 200)}`;
     log(`${plan.id}: ${why}`);
@@ -394,7 +403,12 @@ function itemIssuesOf(plan) {
   for (const m of line.slice(line.indexOf("Issues:") + 7).matchAll(/(?:items?\s+)?(\d+)\s+#(\d+)/gi)) out[Number(m[1])] = Number(m[2]);
   return out;
 }
+export function releaseTicketFiles(dir) {
+  return fs.readdirSync(path.join(dir, "tickets"), { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith(".md")).map(entry => entry.name).sort();
+}
+
 function ticketFilesOf(plan) {
   if (plan.tickets) return plan.tickets;
-  try { return fs.readdirSync(path.join(plan.dir, "tickets")).filter(f => f.endsWith(".md")).sort(); } catch { return []; }
+  try { return releaseTicketFiles(plan.dir); } catch { return []; }
 }

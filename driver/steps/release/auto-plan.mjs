@@ -648,7 +648,7 @@ export function withBlocksLine(body) {
 }
 
 const HEADER_REF = /(?:[\w.-]+\/[\w.-]+)?#\d+|(?:plan )?item \d+/i;
-const HEADER_LIST = new RegExp(`^(?:${HEADER_REF.source})(?=\\s|[,;()]|$)(?:(?:\\s*[,;]\\s*(?:and\\s+)?|\\s+and\\s+|\\s+)(?:${HEADER_REF.source})(?=\\s|[,;()]|$))*`, "i");
+const HEADER_LIST = new RegExp(`^(?:${HEADER_REF.source})(?=\\s|[,;&/()]|$)(?:(?:\\s*[,;&/]\\s*(?:and\\s+)?|\\s+and\\s+|\\s+)(?:${HEADER_REF.source})(?=\\s|[,;&/()]|$))*`, "i");
 
 function headerDependencies(item, issues, repo) {
   const text = String(item.depends_on || "nothing").replace(/\s+/g, " ").trim().replace(/\.+$/, "");
