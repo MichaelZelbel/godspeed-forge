@@ -295,7 +295,10 @@ function reviewBlockers(body) {
 const progressMarker = "review-progress:";
 // A standalone park note can establish the reason. Arbitrary prose that mentions
 // the cap can also carry a question or another hold and must stay on the normal path.
-const capOnlyPark = /^PR #([1-9]\d*) reached (?:the loop cap after )?(?:two review send-backs|2 review send-backs|three attempts|3 attempts)\.(?:\s+Authorize another correction lap\.)?$/i;
+const capOnlyPark = [
+  /^PR #([1-9]\d*) reached (?:the loop cap after )?(?:(?:two|2) review send-backs|(?:three|3) attempts)(?: since the latest Mission Control reset)?\.(?:\s+Authorize another correction lap(?: under the existing requirements)?\.)?$/i,
+  /^The loop has reached its cap of (?:(?:two|2) (?:review )?send-backs|(?:three|3) attempts) on PR #([1-9]\d*)\.(?:\s+Authorize another correction lap(?: under the existing requirements)?\.)?$/i,
+];
 
 function progressLap(it, now, productChoices) {
   if (it.state !== "OPEN" || productChoices[it.number]) return null;
@@ -314,12 +317,17 @@ function progressLap(it, now, productChoices) {
   if (!before || !latest || ![before, latest].every(c => (pr.comments || []).includes(c))) return null;
   // A needs-owner review is a standing hold even if a separate note mentions the cap.
   if (reviews.some(c => c.createdAt >= before.createdAt && /^\s*Loop review:\s*needs owner\b/i.test(c.body || ""))) return null;
-  const park = parked.map(target => target.parkedAt).sort().at(-1);
+  // loop-pick writes a label and a short notice. The issue and PR updates are
+  // separate writes, so the notice can fall between the two label events.
+  const parkTimes = parked.map(target => target.parkedAt).sort();
+  const park = parkTimes.at(-1);
+  if (parkTimes[0] < latest.createdAt) return null;
   const notes = comments.filter(c => c.createdAt >= latest.createdAt && !reviews.includes(c)
     && !/^\s*Loop claim\b/i.test(c.body || "")
     && !(c.body || "").startsWith(MANAGER_HEADING + ": The last review reduced the blocking findings from "));
   const [note] = notes;
-  if (notes.length !== 1 || note.createdAt < park || Number(capOnlyPark.exec((note.body || "").trim())?.[1]) !== pr.number) return null;
+  if (notes.length !== 1 || note.createdAt < parkTimes[0]) return null;
+  if (!capOnlyPark.some(pattern => Number(pattern.exec((note.body || "").trim())?.[1]) === pr.number)) return null;
   const from = reviewBlockers(before.body), to = reviewBlockers(latest.body);
   if (from === null || to === null || to >= from) return null;
   const marker = markerOf(progressMarker + sha(JSON.stringify([it.number, pr.number, note.createdAt, latest.createdAt, latest.url])));

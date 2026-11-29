@@ -19,16 +19,21 @@ const review = (hours, dispositions) => comment(ago(hours), [
   ...dispositions.map((action, i) => `| D${i + 1} | \`${action}\` | Evidence for the line |`),
 ].join("\n"));
 
-async function look(latest, verify, parkNote = "PR #612 reached two review send-backs. Authorize another correction lap.") {
+const capNotice = "The loop has reached its cap of two send-backs on PR #612. Authorize another correction lap under the existing requirements.";
+
+async function look(latest, verify, parkNote = "PR #612 reached two review send-backs. Authorize another correction lap.", {
+  issueParkedAt = ago(1), prParkedAt = ago(1), noticeAt = ago(1), reset = null, noticeOnPr = false,
+} = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "forge-review-progress-"));
   const stateFile = path.join(tmp, "decisions.jsonl");
   const past = [10, 8].map(hours => ({ at: ago(hours), kind: "decided", release, item: 609, handled: true }));
   fs.writeFileSync(stateFile, past.map(entry => JSON.stringify(entry)).join("\n") + "\n");
   const url = `https://github.com/${repo}`;
-  const pr = { number: 612, url: `${url}/pull/612`, state: "OPEN", labels: ["needs-owner"], parkedAt: ago(1),
+  const pr = { number: 612, url: `${url}/pull/612`, state: "OPEN", labels: ["needs-owner"], parkedAt: prParkedAt,
     comments: [review(3, ["blocks", "blocks"]), latest] };
   const it = { number: 609, url: `${url}/issues/609`, title: "Release item", state: "OPEN", labels: ["beta.25", "needs-owner"],
-    parkedAt: ago(1), comments: parkNote ? [comment(ago(1), parkNote)] : [], prs: [pr] };
+    parkedAt: issueParkedAt, comments: reset ? [reset] : [], prs: [pr] };
+  if (parkNote) (noticeOnPr ? pr : it).comments.push(comment(noticeAt, parkNote));
   const writes = [];
   let amendment;
   const saved = process.env.FD_TRUSTED_LOGINS;
@@ -137,5 +142,29 @@ test("a falling blocker count without a park reason keeps both holds", () =>
 test("a park note naming the cap and another reason keeps both holds", () =>
   look(review(2, ["blocks", "accepted"]), holdRemains,
     "PR #612 reached two review send-backs. Michael must decide whether to change the product layout."));
+
+// The loop-pick Caps step writes the needs-owner label and a short paragraph.
+// The review reproduced the issue label, notice, then PR label order after a cap reset.
+const splitPark = {
+  issueParkedAt: ago(1.02), noticeAt: ago(1.01), prParkedAt: ago(1),
+  reset: comment(ago(2.5), "Manager decision (Mission Control, not Michael): Count attempts and send-backs only from this comment."),
+};
+
+test("a cap-only notice between the issue and PR labels renews the cap after a reset", () =>
+  look(review(2, ["blocks", "accepted"]), freshCap, capNotice, splitPark));
+
+test("the dispatcher can leave the cap notice on the PR", () =>
+  look(review(2, ["blocks"]), freshCap,
+    "PR #612 reached two review send-backs since the latest Mission Control reset. Authorize another correction lap under the existing requirements.",
+    { ...splitPark, noticeOnPr: true }));
+
+test("a product question appended to the cap notice between labels keeps both holds", () =>
+  look(review(2, ["blocks"]), holdRemains, capNotice + " Michael must also decide which layout to ship.", splitPark));
+
+test("a notice for a new cap cannot clear an older issue hold", () =>
+  look(review(2, ["blocks"]), holdRemains, capNotice, { ...splitPark, issueParkedAt: ago(2.1) }));
+
+test("a cap notice that predates both label events keeps both holds", () =>
+  look(review(2, ["blocks"]), holdRemains, capNotice, { ...splitPark, noticeAt: ago(1.05) }));
 
 await runCases();
