@@ -31,5 +31,12 @@ RUN rev=$(node -e "import('/tmp/constants.mjs').then(m => console.log(m.ARCHON_R
     && git -C "$cache/$rev" checkout -q --detach "$rev" \
     && (cd "$cache/$rev" && bun install --frozen-lockfile) \
     && chown -R scenario:scenario /home/scenario/.cache
+# Give the real setup browser check the same Linux dependencies as the server installer.
+COPY lib/config.mjs lib/files.mjs lib/saved-files.mjs /tmp/forge-lib/
+RUN browser=$(node --input-type=module -e 'import { DEFAULT_BROWSER } from "/tmp/forge-lib/config.mjs"; console.log(DEFAULT_BROWSER.package + "@" + DEFAULT_BROWSER.version)') \
+    && npm install -g --no-fund --no-audit "$browser" \
+    && HOME=/home/scenario agent-browser install --with-deps \
+    && chown -R scenario:scenario /home/scenario/.agent-browser \
+    && rm -rf /var/lib/apt/lists/*
 USER scenario
 WORKDIR /work/sample
