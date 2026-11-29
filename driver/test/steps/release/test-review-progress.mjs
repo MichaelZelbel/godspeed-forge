@@ -22,7 +22,7 @@ const review = (hours, dispositions) => comment(ago(hours), [
 const capNotice = "The loop has reached its cap of two send-backs on PR #612. Authorize another correction lap under the existing requirements.";
 
 async function look(latest, verify, parkNote = "PR #612 reached two review send-backs. Authorize another correction lap.", {
-  issueParkedAt = ago(1), prParkedAt = ago(1), noticeAt = ago(1), reset = null, noticeOnPr = false,
+  issueParkedAt = ago(1), prParkedAt = ago(1), noticeAt = ago(1), reset = null, noticeOnPr = false, laterReview = null,
 } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "forge-review-progress-"));
   const stateFile = path.join(tmp, "decisions.jsonl");
@@ -33,6 +33,7 @@ async function look(latest, verify, parkNote = "PR #612 reached two review send-
     comments: [review(3, ["blocks", "blocks"]), latest] };
   const it = { number: 609, url: `${url}/issues/609`, title: "Release item", state: "OPEN", labels: ["beta.25", "needs-owner"],
     parkedAt: issueParkedAt, comments: reset ? [reset] : [], prs: [pr] };
+  if (laterReview) pr.comments.push(laterReview);
   if (parkNote) (noticeOnPr ? pr : it).comments.push(comment(noticeAt, parkNote));
   const writes = [];
   let amendment;
@@ -147,7 +148,7 @@ test("a park note naming the cap and another reason keeps both holds", () =>
 // The review reproduced the issue label, notice, then PR label order after a cap reset.
 const splitPark = {
   issueParkedAt: ago(1.02), noticeAt: ago(1.01), prParkedAt: ago(1),
-  reset: comment(ago(2.5), "Manager decision (Mission Control, not Michael): Count attempts and send-backs only from this comment."),
+  reset: comment(ago(4), "Manager decision (Mission Control, not Michael): Count attempts and send-backs only from this comment."),
 };
 
 test("a cap-only notice between the issue and PR labels renews the cap after a reset", () =>
@@ -157,6 +158,21 @@ test("the dispatcher can leave the cap notice on the PR", () =>
   look(review(2, ["blocks"]), freshCap,
     "PR #612 reached two review send-backs since the latest Mission Control reset. Authorize another correction lap under the existing requirements.",
     { ...splitPark, noticeOnPr: true }));
+
+test("a trusted two-send-back park renews the cap with different notice wording", () =>
+  look(review(2, ["blocks", "accepted"]), freshCap,
+    "PR #612 hit the two-send-back limit. Approve one more correction lap under the same acceptance criteria.",
+    splitPark));
+
+test("a send-back before the latest reset does not count toward the cap", () =>
+  look(review(2, ["blocks"]), holdRemains, capNotice,
+    { ...splitPark, reset: { ...splitPark.reset, createdAt: ago(2.5) } }));
+
+test("an untrusted send-back does not count toward the cap", () =>
+  look({ ...review(2, ["blocks"]), author: { login: "outside-reviewer", __typename: "User" } }, holdRemains, capNotice));
+
+test("a later trusted needs-owner review keeps both holds after two send-backs", () =>
+  look(review(2, ["blocks"]), holdRemains, capNotice, { laterReview: mixedReview }));
 
 test("a product question appended to the cap notice between labels keeps both holds", () =>
   look(review(2, ["blocks"]), holdRemains, capNotice + " Michael must also decide which layout to ship.", splitPark));

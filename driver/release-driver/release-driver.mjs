@@ -293,12 +293,21 @@ function reviewBlockers(body) {
 }
 
 const progressMarker = "review-progress:";
-// A standalone park note can establish the reason. Arbitrary prose that mentions
-// the cap can also carry a question or another hold and must stay on the normal path.
-const capOnlyPark = [
-  /^PR #([1-9]\d*) reached (?:the loop cap after )?(?:(?:two|2) review send-backs|(?:three|3) attempts)(?: since the latest Mission Control reset)?\.(?:\s+Authorize another correction lap(?: under the existing requirements)?\.)?$/i,
-  /^The loop has reached its cap of (?:(?:two|2) (?:review )?send-backs|(?:three|3) attempts) on PR #([1-9]\d*)\.(?:\s+Authorize another correction lap(?: under the existing requirements)?\.)?$/i,
+// Keep the existing attempt-cap path. Send-back caps have their own review record.
+const attemptCapPark = [
+  /^PR #([1-9]\d*) reached (?:the loop cap after )?(?:three|3) attempts(?: since the latest Mission Control reset)?\.(?:\s+Authorize another correction lap(?: under the existing requirements)?\.)?$/i,
+  /^The loop has reached its cap of (?:three|3) attempts on PR #([1-9]\d*)\.(?:\s+Authorize another correction lap(?: under the existing requirements)?\.)?$/i,
 ];
+const sentBackReview = /^\s*Loop review:\s*sent back\b/i;
+const needsOwnerReview = /^\s*Loop review:\s*needs owner\b/i;
+
+function hasOtherParkReason(body, prNumber) {
+  const references = [...body.matchAll(/\b(?:PR|pull request)\s+#(\d+)\b/gi)];
+  if (references.some(ref => Number(ref[1]) !== prNumber)) return true;
+  // Free text can veto a restart when it raises another matter. It cannot prove the send-back cap.
+  return /\?|\b(?:needs[- ]owner|owner decision|question for|depends on|blocked (?:by|on)|wait(?:ing|s)? (?:for|on)|until|must (?:also |first )?(?:choose|decide|answer)|(?:also|separately) (?:needs?|requires?))\b/i.test(body)
+    || body.split(/(?<=[.!;])\s+|\n+/).some(clause => ownerOnlyReason(clause));
+}
 
 function progressLap(it, now, productChoices) {
   if (it.state !== "OPEN" || productChoices[it.number]) return null;
@@ -315,8 +324,11 @@ function progressLap(it, now, productChoices) {
   const reviews = comments.filter(c => /^\s*Loop review:/i.test(c.body || ""));
   const [before, latest] = reviews.slice(-2);
   if (!before || !latest || ![before, latest].every(c => (pr.comments || []).includes(c))) return null;
-  // A needs-owner review is a standing hold even if a separate note mentions the cap.
-  if (reviews.some(c => c.createdAt >= before.createdAt && /^\s*Loop review:\s*needs owner\b/i.test(c.body || ""))) return null;
+  const reset = comments.findLast(c => c.createdAt < latest.createdAt && (c.body || "").trimStart().startsWith(MANAGER_HEADING)
+    && /\bcount attempts and send-backs only from this comment\b/i.test(c.body));
+  const currentReviews = reviews.filter(c => !reset || c.createdAt > reset.createdAt);
+  if (!sentBackReview.test(latest.body) || currentReviews.some(c => needsOwnerReview.test(c.body))) return null;
+  const sendBacks = currentReviews.filter(c => (pr.comments || []).includes(c) && sentBackReview.test(c.body)).length;
   // loop-pick writes a label and a short notice. The issue and PR updates are
   // separate writes, so the notice can fall between the two label events.
   const parkTimes = parked.map(target => target.parkedAt).sort();
@@ -327,7 +339,9 @@ function progressLap(it, now, productChoices) {
     && !(c.body || "").startsWith(MANAGER_HEADING + ": The last review reduced the blocking findings from "));
   const [note] = notes;
   if (notes.length !== 1 || note.createdAt < parkTimes[0]) return null;
-  if (!capOnlyPark.some(pattern => Number(pattern.exec((note.body || "").trim())?.[1]) === pr.number)) return null;
+  const body = (note.body || "").trim();
+  if (!body || hasOtherParkReason(body, pr.number)) return null;
+  if (sendBacks < 2 && !attemptCapPark.some(pattern => Number(pattern.exec(body)?.[1]) === pr.number)) return null;
   const from = reviewBlockers(before.body), to = reviewBlockers(latest.body);
   if (from === null || to === null || to >= from) return null;
   const marker = markerOf(progressMarker + sha(JSON.stringify([it.number, pr.number, note.createdAt, latest.createdAt, latest.url])));
