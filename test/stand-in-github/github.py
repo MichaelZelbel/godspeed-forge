@@ -262,8 +262,12 @@ def repository_command(argv):
         die("unsupported repo operation")
 
 
+def app_codes_path(root):
+    return root / "used-codes.json"
+
+
 def used_app_codes(root):
-    path = root / "used-codes.json"
+    path = app_codes_path(root)
     return json.loads(path.read_text()) if path.exists() else []
 
 

@@ -80,17 +80,6 @@ def app_of(authorization):
     return int(json.loads(base64.urlsafe_b64decode(padded))["iss"])
 
 
-def state_used(root):
-    """The codes already exchanged, kept beside the state."""
-    path = root / "used-codes.json"
-    used = github.used_app_codes(root)
-    class Used(list):
-        def append(self, item):
-            super().append(item)
-            path.write_text(json.dumps(list(self)))
-    return Used(used)
-
-
 class Handler(BaseHTTPRequestHandler):
     lock = threading.Lock()
     root = None
@@ -149,10 +138,14 @@ class Handler(BaseHTTPRequestHandler):
         """A manifest's temporary code for its App: the code names the App ('builder' or 'release'), and the key is made
         here so the Forge has something real to sign with. A code works once."""
         role = code.split("-")[0]
-        if role not in ("builder", "release") or code in state_used(self.root):
+        used = github.used_app_codes(self.root)
+        if role not in ("builder", "release") or code in used:
             return 404, {"message": "Not Found"}
-        state_used(self.root).append(code)
-        key = subprocess.run(["openssl", "genrsa", "2048"], capture_output=True, text=True, check=True).stdout
+        try:
+            key = subprocess.run(["openssl", "genrsa", "2048"], capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            raise Refused(500, "App key generation failed")
+        github.app_codes_path(self.root).write_text(json.dumps([*used, code]))
         return 201, {"id": {"builder": 1, "release": 2}[role], "slug": github.app_slug(code), "name": f"Forge {role} scenario",
                      "pem": key}
 
