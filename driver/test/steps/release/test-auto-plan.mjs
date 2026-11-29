@@ -1,4 +1,4 @@
-// test cases: 34
+// test cases: 35
 import "./settings-fixture.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -150,6 +150,18 @@ test("a plan of bugs and left-over tickets with every part passes the check", ()
   const r = P.checkPlan(GOOD(), CONTENT());
   assert.deepEqual(r.problems, []);
   assert.equal(r.ok, true);
+});
+
+test("a ticket body pointing into the planning repository or a plan file is refused", () => {
+  const bad = GOOD();
+  bad.items[0].body = BODY("Release plan: godspeed-dev `releases/godspeed-2.0.0-beta.37-x/plan.md`.\n\n");
+  const r = P.checkPlan(bad, CONTENT(), { recordsRepo: "owner/godspeed-dev" });
+  assert.equal(r.ok, false);
+  assert.match(r.problems.join(" | "), /item 1: it points to a release plan file/);
+  const named = GOOD();
+  named.items[1].body = BODY("Background is in the godspeed-dev repository.\n\n");
+  assert.match(P.checkPlan(named, CONTENT(), { recordsRepo: "owner/godspeed-dev" }).problems.join(" | "), /item 2: it names the planning repository godspeed-dev/);
+  assert.equal(P.checkPlan(GOOD(), CONTENT(), { recordsRepo: "owner/godspeed-dev" }).ok, true);
 });
 
 test("the check refuses more than eight items, a source that is no bug, a missing part, a missing cut rule", () => {

@@ -542,8 +542,27 @@ const headingRe = (h) => new RegExp(`^##\\s+${h.replace(/[.*+?^${}()|[\]\\]/g, "
 // A ticket whose fix may lie in a check or scenario carries its owner decision up front (planner.md step 4).
 const MAY_CHANGE_A_JUDGE = /\bif the cause is (only |in )?(the )?(scenario|check|holdout|verifier|test)|\b(fix|change|adjust|correct|update|repair)\w*\s+(the\s+|its\s+|that\s+)?(scenario|holdout|verifier|check'?s?|test fixture|fixture)\b/i;
 
+// The build reads only the issue and cannot open the owner's planning (records) repository, so a ticket
+// that points into it, or to a releases/<id>/plan.md file, is a ticket the build cannot use.
+// -> a plain sentence, or null when the body points nowhere the build cannot open
+export function ticketPointsIntoPlans(body, recordsRepo = null) {
+  const b = String(body || "");
+  if (/releases[\\/][^\s`'")]*plan\.md|(^|[\s`'"(])\.[\\/]plan\.md/i.test(b)) return "it points to a release plan file (releases/<id>/plan.md), which the build cannot open";
+  const name = String(recordsRepo || "").split("/").pop();
+  if (name && b.toLowerCase().includes(name.toLowerCase())) return `it names the planning repository ${name}, which the build cannot open`;
+  return null;
+}
+
+// the records repository's name (owner/name) from its checkout's origin, or null
+export function recordsRepoName(root) {
+  if (!root) return null;
+  const r = gitIn(root, ["remote", "get-url", "origin"]);
+  const m = r.code === 0 ? r.out.trim().match(/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?$/i) : null;
+  return m ? m[1] : null;
+}
+
 // -> {ok, problems: [plain sentence]}
-export function checkPlan(out, content, { maxItems = CONFIG_DEFAULTS.maxItems } = {}) {
+export function checkPlan(out, content, { maxItems = CONFIG_DEFAULTS.maxItems, recordsRepo = null } = {}) {
   const problems = [];
   const ids = new Set(content.sources.map((s) => s.id));
   const items = Array.isArray(out && out.items) ? out.items : [];
@@ -574,6 +593,8 @@ export function checkPlan(out, content, { maxItems = CONFIG_DEFAULTS.maxItems } 
       else seenIssues.add(Number(m[1]));
     }
     const body = String(it.body || "");
+    const points = ticketPointsIntoPlans(body, recordsRepo);
+    if (points) problems.push(`${which}: ${points}; the ticket must carry every requirement itself`);
     let last = -1;
     for (const h of TICKET_HEADINGS) {
       const at = body.search(headingRe(h));
@@ -928,7 +949,8 @@ async function lookPlan(ctx) {
   t.next = { version: trig.next, releaseId, label: releaseLabel(trig.next), adoptedFrom: adopt ? trig.proposed.id : null, withdraw: trig.proposed && !adopt && trig.proposed.id !== releaseId ? trig.proposed.id : null };
   t.staged = { id: trig.staged.id, version: trig.staged.version };
   t.content = { sources: content.sources.map((s) => ({ id: s.id, kind: s.kind, issue: s.issue })), allowedIssues: content.allowedIssues, wishes: content.wishes.map((w) => ({ id: w.id, title: w.title })), needs: content.needs, stuck: content.stuck.filter((x) => !(ctx.state.stuckTold || {})[x.issue]).map((x) => ({ issue: x.issue, words: x.title })) };
-  const check = checkPlan(out, content, { maxItems: cfg.maxItems });
+  const recordsRepo = ctx.recordsRepo || recordsRepoName(ctx.records && ctx.records.root);
+  const check = checkPlan(out, content, { maxItems: cfg.maxItems, recordsRepo });
   t.check = check;
   save();
   if (!check.ok) {
