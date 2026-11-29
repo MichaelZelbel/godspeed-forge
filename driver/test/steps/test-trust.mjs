@@ -198,6 +198,14 @@ testCase("the installed trust step reconciles approved release issues after trus
   assert.match(bodies[20], /Merges after: #10 /);
   assert.ok(!reads.includes(30));
   assert.equal(sideBodies[20], "Depends on: #10, #30");
+  fs.rmSync(path.join(side, "plan.md"));
+  fs.mkdirSync(path.join(side, "plan.md"));
+  bodies[20] = "Depends on: #10, #30";
+  await look();
+  assert.equal(writes.length, 3, "an unreadable foreign plan permits the local PATCH");
+  assert.equal(writes.at(-1).where, "repos/acme/app/issues/20");
+  assert.deepEqual(pickerDependencies(writes.at(-1).body), [30]);
+  writes.pop();
 
   const beforeCut = bodies[20];
   fs.rmSync(scope);
@@ -230,6 +238,12 @@ testCase("the installed trust step reconciles approved release issues after trus
   fs.writeFileSync(staging, JSON.stringify({ status: "installed", scenarios: { result: "failed" } }));
   await look();
   assert.equal(writes.length, 2, "an installed version supersedes a previous release even with failed scenarios");
+  fs.writeFileSync(path.join(newer, "plan.md"), "Repository: damaged/value/extra\n");
+  for (const status of ["installed", "running", "passed", "failed"]) {
+    fs.writeFileSync(staging, JSON.stringify({ status, repository: "acme/app", installedAt: "2026-11-22" }));
+    await look();
+    assert.equal(writes.length, 2, `${status} installation uses the durable repo despite a malformed plan`);
+  }
   fs.rmSync(path.join(newer, "plan.md"));
   fs.mkdirSync(path.join(newer, "plan.md"));
   fs.writeFileSync(staging, JSON.stringify({ status: "installed", repository: "acme/app" }));
@@ -249,9 +263,10 @@ testCase("the installed trust step reconciles approved release issues after trus
   await look();
   assert.equal(writes.length, 2, "ambiguous installations withhold older edits");
   assert.ok(log.some(line => line.includes("could not confirm installation for acme-1.2.4-next")));
-  fs.rmSync(staging);
+  fs.writeFileSync(staging, JSON.stringify({ status: "failed", repository: "acme/app", failedAt: "2026-11-22" }));
+  bodies[20] = beforeCut.replace(/Merges after: .*$/, "Depends on: #777 <!-- forge:release-dependency:#10 -->");
   await look();
-  assert.deepEqual(pickerDependencies(bodies[20]), [30, 10], "a validated nested deferral restores the open wait");
+  assert.deepEqual(pickerDependencies(writes.at(-1).body), [30, 777, 10], "a pre-install failure permits the PATCH and preserves the edited wait");
   assert.equal(writes.length, 3, "restoration needs just a body update");
 
   fs.writeFileSync(staging, JSON.stringify({ status: "installed", repository: "acme/app" }));

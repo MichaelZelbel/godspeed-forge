@@ -515,6 +515,17 @@ test("same-release dependencies become merge notes during filing and outside blo
     `[#679](https://example.com/?next=https://github.com/${REPO}/issues/679)`,
     `[other/repo#679](https://github.com/${REPO}/issues/679)`,
     "[#679](https://github.com/other/repo/issues/679)",
+    "[#679](https://github.com/other/repo/issues/679 (outside))",
+    "[#679](<https://github.com/other/repo/issues/679> (outside))",
+    "[escaped \\] #679](https://github.com/other/repo/issues/679)",
+    "[nested [#679]](https://github.com/other/repo/issues/679)",
+    "[![#679](badge.svg)](https://github.com/other/repo/issues/679)",
+    "![#679](https://github.com/other/repo/issues/679)",
+    "[#679](https://github.com/other/repo/issues/679?q=(a(b)))",
+    "[#679][outside]",
+    "[#679][]",
+    "[#679]",
+    "[#679](/other/repo/issues/679)",
     "other/repo#679",
   ];
   for (const ref of outsideLinks) {
@@ -526,6 +537,14 @@ test("same-release dependencies become merge notes during filing and outside blo
   }
   const localLink = rewrite(`Depends on: [#679]( <https://github.com/${REPO}/issues/679> "peer" ), #777`);
   assert.deepEqual(pickerDependencies(localLink.body), [777]);
+  for (const destination of [`/${REPO}/issues/679`, `//github.com/${REPO}/issues/679`]) {
+    const result = rewrite(`Depends on: [#679](${destination}), #777`);
+    assert.deepEqual(pickerDependencies(result.body), [777], destination);
+    assert.equal(canBuild(result.body, new Set([679])), true, destination);
+  }
+  const localWithOutsideTitle = rewrite(`Depends on: [#679](https://github.com/${REPO}/issues/679 "other/repo#679"), #777`);
+  assert.deepEqual(localWithOutsideTitle.moved, [679]);
+  assert.deepEqual(pickerDependencies(localWithOutsideTitle.body), [679, 777]);
   for (const saved of [
     "Merges after: #679 (same release, builds now) <!-- forge:release-dependency -->",
     "Build order guidance <!-- forge:release-dependency:#679 -->",
@@ -533,6 +552,17 @@ test("same-release dependencies become merge notes during filing and outside blo
     assert.deepEqual(pickerDependencies(rewriteReleaseDependencies(saved, new Set(), REPO, 901, new Set([901])).body), [679]);
     assert.equal(rewriteReleaseDependencies(saved, new Set(), REPO, 901, new Set([679, 901])).body, saved);
   }
+  const restore = body => rewriteReleaseDependencies(body, new Set(), REPO, 901, new Set([901]));
+  for (const marker of ["<!-- forge:release-dependency -->", "<!-- forge:release-dependency:#679 -->"]) {
+    const edited = "Coordinate with #30 first. Merges after: #679 (same release, builds now) — keep the shim";
+    const result = restore(`${edited} ${marker}\r\nDepends on: #679`);
+    assert.equal(result.body, `${edited}\r\nDepends on: #679`);
+    assert.deepEqual(restore(result.body), { body: result.body, moved: [], restored: [] });
+  }
+  const legacyUnknown = "Depends on: #777 <!-- forge:release-dependency -->";
+  assert.equal(restore(legacyUnknown).body, legacyUnknown);
+  const numberedEdit = restore("Depends on: #777 <!-- forge:release-dependency:#679 -->");
+  assert.equal(numberedEdit.body, "Depends on: #777\nDepends on: #679");
   const filedCut = rewriteReleaseDependencies(patch.body.body, new Set(), REPO, 901, new Set([901]));
   assert.deepEqual(pickerDependencies(filedCut.body), [679], "a filing-time build wait comes back, an advisory header note stays advisory");
   assert.match(filedCut.body, /Merges after: #902 /);

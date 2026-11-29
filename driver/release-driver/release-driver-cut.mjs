@@ -281,6 +281,16 @@ export async function devRecords(env, deps = {}) {
     if (listed.status !== 0 || listed.stdout.trim()) throw new Error(`${rel} could not be read from the records repository's main`);
     return null;
   };
+  // The checkout's legacy Records listing can include descendants and non-regular entries.
+  records.ticketFiles = id => {
+    const dir = `releases/${id}/tickets/`;
+    const listed = spawnSync("git", ["-C", env.DEV_CHECKOUT, "ls-tree", "-z", "--full-tree", "origin/main", "--", dir], { encoding: "utf8" });
+    if (listed.status !== 0) throw new Error(`The tickets of ${id} could not be read from the records repository's main.`);
+    return listed.stdout.split("\0").flatMap(entry => {
+      const file = /^100(?:644|755) blob [a-f0-9]+\t([\s\S]+)$/.exec(entry)?.[1];
+      return file?.startsWith(dir) && file.endsWith(".md") && !file.slice(dir.length).includes("/") ? [file] : [];
+    });
+  };
   const write = records.write.bind(records);
   records.write = (files, message) => {
     recordsEnv.RECORDS_PUSH_TOKEN ||= (deps.token || recordsToken)(env);

@@ -773,9 +773,18 @@ export const recordText = (obj) => `${JSON.stringify(obj, null, 2)}\n`;
 
 // Whether the record says <version> was put on the server, came up healthy, and has not failed since.
 // "running" and "passed" are what the code before 26 October 2026 evening wrote for such an install.
+const INSTALLED_STATUSES = ["installed", "running", "passed"];
+
 export function installedHealthy(staging, version) {
   const h = staging && staging.healthAfter;
-  return !!staging && staging.version === version && ["installed", "running", "passed"].includes(staging.status) && !!staging.installedAt && !!h && h.ok === true && h.version === version;
+  return !!staging && staging.version === version && INSTALLED_STATUSES.includes(staging.status) && !!staging.installedAt && !!h && h.ok === true && h.version === version;
+}
+
+// A later health check can fail an installation without erasing the original install time.
+export function installationEvidence(staging) {
+  if (INSTALLED_STATUSES.includes(staging?.status)) return "installed";
+  if (staging?.status === "failed") return staging.installedAt ? "installed" : "absent";
+  return "unknown";
 }
 
 // One scenarios run, looked at again while it is waited for: one anonymous request. Never throws:

@@ -1,7 +1,7 @@
 import { TEST_ENV } from "./env.mjs";
 // node test-release-driver-cut.mjs   (no network, no AI, no git)
 import { spawnSync } from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
-import { recordsToken, devRecords, planCutRule, planItemNames, findDeadEnds, routedToDeadEnd, factoryDown, proofOnly, machineHold, amendment, cutLook, cutSentence, cutComment, versionWords, CUT_MARKER, PROVIDER_FAILURE } from "../release-driver/release-driver-cut.mjs";
+import { recordsToken, devRecords, planCutRule, planItemNames, findDeadEnds, routedToDeadEnd, factoryDown, proofOnly, machineHold, amendment, cutLook, cutSentence, cutComment, versionWords, releaseTicketFiles, CUT_MARKER, PROVIDER_FAILURE } from "../release-driver/release-driver-cut.mjs";
 import { pickerDependencies } from "./release-dependencies-fixture.mjs";
 import { releaseDependencyMembers, run } from "../release-driver/release-driver.mjs";
 
@@ -253,6 +253,7 @@ console.log("release-driver cut: all tests passed");
   assert.equal(made.length, 0, "a look that only reads makes no token");
   const scope = `releases/${ID}/scope-amendment.json`;
   assert.throws(() => rec.read(scope), /could not be read/, "a missing ref cannot confirm absence");
+  assert.throws(() => rec.ticketFiles(ID), /could not be read/, "a missing ref cannot authorize a ticket entry");
   fs.mkdirSync(path.join(co, path.dirname(scope)), { recursive: true });
   fs.writeFileSync(path.join(co, scope), "{}");
   const git = (...args) => {
@@ -262,6 +263,30 @@ console.log("release-driver cut: all tests passed");
   git("add", "--", scope);
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Add scope");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const tickets = `releases/${ID}/tickets`;
+  fs.mkdirSync(path.join(co, tickets, "01directory.md"), { recursive: true });
+  for (const file of ["01ordinary.md", "01executable.md", "01outside.txt", "01directory.md/01nested.md"]) {
+    fs.writeFileSync(path.join(co, tickets, file), "Ticket");
+  }
+  fs.symlinkSync("01ordinary.md", path.join(co, tickets, "01symlink.md"));
+  git("add", "--", tickets);
+  git("update-index", "--chmod=+x", `${tickets}/01executable.md`);
+  fs.chmodSync(path.join(co, tickets, "01executable.md"), 0o755);
+  const head = fs.readFileSync(path.join(co, ".git", "refs", "remotes", "origin", "main"), "utf8").trim();
+  git("update-index", "--add", "--cacheinfo", `160000,${head},${tickets}/01gitlink.md`);
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Add ticket entries");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const fromGit = () => rec.ticketFiles(ID);
+  assert.deepEqual(fromGit(), ["01executable.md", "01ordinary.md"].map(file => `${tickets}/${file}`));
+  assert.deepEqual(fromGit().map(file => path.basename(file)), releaseTicketFiles(path.join(co, "releases", ID)));
+  for (const file of ["01symlink.md", "01gitlink.md", "01nested.md", "01directory.md", "01outside.txt"]) {
+    const text = JSON.stringify({ ...am3, deferredTickets: [file], reasons: { [file]: am3.reasons["01-restart.md"] } });
+    assert.throws(() => releaseDependencyMembers(plan, { text, ticketNames: fromGit }), /does not have/, file);
+  }
+  for (const file of ["01ordinary.md", "01executable.md"]) {
+    const text = JSON.stringify({ ...am3, deferredTickets: [file], reasons: { [file]: am3.reasons["01-restart.md"] } });
+    assert.equal(releaseDependencyMembers(plan, { text, ticketNames: fromGit }).has(679), false);
+  }
   assert.throws(() => rec.read(scope), /could not be read/, "an adapter returning null for a present scope is a read fault");
   assert.equal(rec.read("releases/absent/scope-amendment.json"), null);
   assert.equal(rec.write({ a: "b" }, "m"), "c"); assert.equal(rec.token, "lazytok");
