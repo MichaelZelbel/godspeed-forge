@@ -80,6 +80,9 @@ function freshCap({ writes, amendment, decisions, it, pr }) {
 test("fewer blockers authorize another lap before the cut", () =>
   look(review(2, ["blocks", "rechecked"]), freshCap));
 
+test("a drop from two blocks to blocks plus accepted authorizes a fresh cap", () =>
+  look(review(2, ["blocks", "accepted"]), freshCap));
+
 test("a published issue reference still allows a drop from two blockers to one to authorize another lap", () =>
   look(comment(ago(2), [
     "Loop review: sent back (route: continue)", "",
