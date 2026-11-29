@@ -648,7 +648,7 @@ export function withBlocksLine(body) {
 }
 
 const HEADER_REF = /(?:[\w.-]+\/[\w.-]+)?#\d+|(?:plan )?item \d+/i;
-const HEADER_LIST = new RegExp(`^(?:${HEADER_REF.source})(?:\\s*(?:[,;]\\s*(?:and\\s+)?|\\band\\s+)(?:${HEADER_REF.source}))*?(?=\\s*\\(|$)`, "i");
+const HEADER_LIST = new RegExp(`^(?:${HEADER_REF.source})(?=\\s|[,;()]|$)(?:(?:\\s*[,;]\\s*(?:and\\s+)?|\\s+and\\s+|\\s+)(?:${HEADER_REF.source})(?=\\s|[,;()]|$))*`, "i");
 
 function headerDependencies(item, issues, repo) {
   const text = String(item.depends_on || "nothing").replace(/\s+/g, " ").trim().replace(/\.+$/, "");
@@ -672,7 +672,8 @@ function headerDependencies(item, issues, repo) {
     }
   }
   if (!notes.size) return { text, notes, unresolved };
-  return { text: [remaining.join(", "), text.slice(list[0].length).trim()].filter(Boolean).join(" "), notes, unresolved };
+  const tail = text.slice(list[0].length);
+  return { text: remaining.length ? remaining.join(", ") + tail : tail.replace(/^[\s,;]+/, ""), notes, unresolved };
 }
 
 export function ticketHeader({ version, item, repo, issue, issues = {} }) {

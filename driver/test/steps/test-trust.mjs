@@ -3,6 +3,7 @@
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { testCase } from "../../../test/cases.mjs";
+import { pickerDependencies } from "../release-dependencies-fixture.mjs";
 import { STEP, SETTINGS, run, envFor, trustedFor } from "../../steps/trust.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -126,23 +127,44 @@ testCase("the installed trust step reconciles approved release issues after trus
   const dir = path.join(releases, id);
   fs.mkdirSync(path.join(dir, "tickets"), { recursive: true });
   fs.writeFileSync(path.join(dir, "plan.md"), "Repository: acme/app\nStatus: approved\nIssues: item 1 #10, 2 #20, 3 #30\n");
+  const scope = path.join(dir, "scope-amendment.json");
+  const deferral = deferredTickets => ({ release: id, version: "1.2.3", approvedBy: "the owner",
+    words: "Move these tickets to the next release.", approvedAt: "2026-11-22", approvalRef: "owner approval", deferredTickets });
   fs.writeFileSync(path.join(dir, "tickets", "03-deferred.md"), "Ticket");
-  fs.writeFileSync(path.join(dir, "scope-amendment.json"), JSON.stringify({ deferredTickets: ["03-deferred.md"] }));
+  fs.writeFileSync(path.join(dir, "tickets", "01-peer.md"), "Ticket");
+  fs.writeFileSync(scope, JSON.stringify(deferral(["03-deferred.md"])));
+  const newer = path.join(releases, "acme-1.2.4-next");
+  fs.mkdirSync(path.join(newer, "plan.md"), { recursive: true });
   const bodies = { 10: "", 20: "Depends on: #10, #30", 30: "Depends on: #10" };
+  const sideBodies = { ...bodies };
   const writes = [], reads = [], log = [];
-  let trusted = false;
+  let trusted = false, competing, overlap = false, denyRead = false, denyPatch = false;
   const gh = (args, input) => {
     const [endpoint, method, where] = args;
     if (endpoint === "-X") {
       const { body } = JSON.parse(input);
       writes.push({ method, where, body });
-      if (method === "PATCH") bodies[20] = body;
+      if (method === "PATCH") {
+        if (denyPatch && where.endsWith("/20")) throw new Error("patch refused");
+        const target = where.startsWith("repos/acme/side/") ? sideBodies : bodies;
+        target[where.split("/").at(-1)] = body;
+      }
       return {};
     }
     const issue = /\/issues\/(\d+)$/.exec(endpoint);
     if (issue) {
       reads.push(Number(issue[1]));
-      return { number: Number(issue[1]), state: "open", body: bodies[issue[1]] };
+      if (denyRead && issue[1] === "40") throw new Error("read refused");
+      const target = endpoint.startsWith("repos/acme/side/") ? sideBodies : bodies;
+      return { number: Number(issue[1]), state: "open", body: target[issue[1]] };
+    }
+    if (endpoint.endsWith("/20/comments?per_page=100&page=1")) {
+      const snapshot = writes.filter(w => w.method === "POST").map(w => ({ body: w.body, user: { login: "acme-builder[bot]" } }));
+      if (overlap && !competing) {
+        overlap = false;
+        competing = look();
+      }
+      return snapshot;
     }
     if (endpoint.includes("/issues/comments?") && !trusted) throw new Error("trust unavailable");
     return [];
@@ -161,9 +183,53 @@ testCase("the installed trust step reconciles approved release issues after trus
   assert.equal((await look({ dry: true })).ok, true);
   assert.equal(writes.length, 0);
   assert.ok(log.some(line => line.includes("would record same-release merge order on #20")));
-  assert.equal((await look()).ok, true);
+  overlap = true;
+  assert.equal((await look({ projects: [main, other] })).ok, true);
+  assert.equal((await competing).ok, true);
+  assert.ok(log.some(line => line.includes("one is going already")));
+  assert.ok(log.some(line => line.includes("could not read plan for acme-1.2.4-next")));
   assert.equal((await look()).ok, true);
   assert.deepEqual(writes.map(w => [w.method, w.where]), [["POST", "repos/acme/app/issues/20/comments"], ["PATCH", "repos/acme/app/issues/20"]]);
-  assert.equal(bodies[20], "Depends on: #30\nMerges after: #10 (same release, builds now)");
+  assert.deepEqual(pickerDependencies(bodies[20]), [30]);
+  assert.match(bodies[20], /Merges after: #10 /);
   assert.ok(!reads.includes(30));
+  assert.equal(sideBodies[20], "Depends on: #10, #30");
+
+  const beforeCut = bodies[20];
+  fs.rmSync(scope);
+  fs.mkdirSync(scope);
+  await look();
+  fs.rmdirSync(scope);
+  fs.writeFileSync(scope, JSON.stringify({ amendments: [{ deferredTickets: ["01-peer.md"] }] }));
+  await look();
+  fs.writeFileSync(scope, JSON.stringify({ amendments: [deferral(["01-peer.md", "03-deferred.md"])] }));
+  fs.renameSync(path.join(dir, "tickets"), path.join(dir, "tickets-hold"));
+  await look();
+  fs.renameSync(path.join(dir, "tickets-hold"), path.join(dir, "tickets"));
+  assert.equal(writes.length, 2, "unreadable or invalid scope cannot authorize changes");
+
+  fs.rmdirSync(path.join(newer, "plan.md"));
+  fs.writeFileSync(path.join(newer, "plan.md"), "Repository: acme/app\nStatus: approved\nIssues: item 1 #50, 2 #60\n");
+  const staging = path.join(newer, "staging.json");
+  fs.writeFileSync(staging, JSON.stringify({ status: "installed", scenarios: { result: "failed" } }));
+  await look();
+  assert.equal(writes.length, 2, "an installed version supersedes a previous release even with failed scenarios");
+  fs.rmSync(staging);
+  await look();
+  assert.deepEqual(pickerDependencies(bodies[20]), [30, 10], "a validated nested deferral restores the open wait");
+  assert.equal(writes.length, 3, "restoration needs just a body update");
+
+  fs.rmSync(scope);
+  fs.writeFileSync(path.join(dir, "plan.md"), "Repository: acme/app\nStatus: approved\nIssues: item 1 #10, 2 #20, 3 #30, 4 #40\n");
+  bodies[20] = beforeCut + "\nDepends on: #10";
+  bodies[30] = "Depends on: #10";
+  fs.rmSync(path.join(tmp, "trust", "decisions.jsonl"));
+  fs.mkdirSync(path.join(tmp, "trust", "decisions.jsonl"));
+  denyRead = denyPatch = true;
+  assert.equal((await look()).ok, true);
+  assert.ok(log.some(line => line.includes("could not read release issue #40: read refused")));
+  assert.ok(log.some(line => line.includes("could not update same-release dependencies on #20: patch refused")));
+  assert.ok(log.some(line => line.includes("could not record dependency result")));
+  assert.deepEqual(pickerDependencies(bodies[20]), [30, 10]);
+  assert.deepEqual(pickerDependencies(bodies[30]), [], "a failed audit append does not stop subsequent writes");
 }

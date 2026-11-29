@@ -356,7 +356,7 @@ const ai = async (e, c) => { aiCalls++; assert.ok(c.brief.includes(markerOf(c.ru
 {
   const re = { ...env, STATE_DIR: path.join(tmp, "dependencies") };
   const id = "godspeed-2.0.0-beta.25-says-what-is-true";
-  const body = "Owner context\r\n* **Depends on:** #609, #750\r\n";
+  const body = `Owner context\r\n* **Depends on:** [peer #609](https://github.com/${R}/issues/609), [#609](https://github.com/${R}/issues/609#issue-1), https://github.com/${R}/issues/609#609, #750\r\n`;
   const issues = [609, 583, 900, 573, 596].map(number => ({
     number, state: number === 596 ? "closed" : "open", body: number === 609 ? "" : body,
     ...(number === 573 ? { pull_request: {} } : {}),
@@ -365,7 +365,8 @@ const ai = async (e, c) => { aiCalls++; assert.ok(c.brief.includes(markerOf(c.ru
   const marker = markerOf(`release-dependencies:${id}:583`);
   const untrusted = { user: { login: "stranger" }, body: marker };
   const announcements = [], attempted = [];
-  let failComment = true, failPatch = true;
+  const rule = "An item that reaches a dead end leaves the release, the rest ships.";
+  let failComment = true, failPatch = true, amendment = null;
   const adapter = (args, input) => {
     const [first, method, url] = args;
     if (first !== "-X") {
@@ -391,7 +392,9 @@ const ai = async (e, c) => { aiCalls++; assert.ok(c.brief.includes(markerOf(c.ru
     return {};
   };
   const deps = {
-    ...base, gh: adapter, deadEnds: () => [], ai: async () => assert.fail("no AI needed"),
+    ...base, releases: () => [rel(id, PLAN + rule + "\n")],
+    records: { read: () => { if (amendment instanceof Error) throw amendment; return amendment; }, ticketFiles: () => ["01-peer.md"] },
+    gh: adapter, deadEnds: () => [], ai: async () => assert.fail("no AI needed"),
     world: () => world({ items: issues.map(i => ({ ...i, state: i.state.toUpperCase(), title: `#${i.number}`,
       updatedAt: ago(0), labels: i.number === 900 ? ["priority", "beta.25"] : [], prOnly: !!i.pull_request, prs: [] })) }),
   };
@@ -412,14 +415,28 @@ const ai = async (e, c) => { aiCalls++; assert.ok(c.brief.includes(markerOf(c.ru
   await look();
   assert.equal(announcements.length, 1);
   assert.equal(attempted.length, 1);
-  assert.match(dep.body, /Depends on:\*\* #609/);
+  assert.equal(dep.body, body + "Intervening owner edit.\r\n");
   await look();
   await look();
   assert.equal(announcements.length, 1, "the trusted marker on page two prevents a second comment");
   assert.equal(attempted.length, 2, "one failed patch and one effective patch");
-  assert.equal(dep.body, "Owner context\r\n* **Depends on:** #750\r\nMerges after: #609 (same release, builds now)\r\nIntervening owner edit.\r\n");
+  assert.equal(announcements[0].body, `Each prerequisite moved to “Merges after” will still show the intended merge order and will no longer hold this ticket back from building. Other prerequisites still apply.\n${marker}`);
+  assert.match(dep.body, /^Owner context\r\n/);
+  assert.match(dep.body, /Merges after: #609 .*\r\nIntervening owner edit.\r\n$/);
   assert.deepEqual(pickerDependencies(dep.body), [750]);
   assert.ok(issues.slice(2).every(i => i.body === body), "unmapped issues, PR-only entries, and closed issues are untouched");
+  amendment = new Error("scope unreadable");
+  await look();
+  amendment = JSON.stringify({ amendments: [{ deferredTickets: ["01-peer.md"] }] });
+  await look();
+  assert.equal(attempted.length, 2, "unreadable or unsigned scope cannot authorize a PATCH");
+  amendment = JSON.stringify({ amendments: [{
+    release: id, version: "2.0.0-beta.25", decidedBy: "factory-driver", authority: "plan-rule", words: rule,
+    approvalRef: "the approved plan", deferredTickets: ["01-peer.md"], reasons: { "01-peer.md": "Its proof reached a dead end." },
+  }] });
+  await look();
+  assert.equal(attempted.length, 3);
+  assert.deepEqual(pickerDependencies(dep.body), [750, 609]);
 }
 
 // dry run: prints the brief, changes nothing

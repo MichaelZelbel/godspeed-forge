@@ -11,8 +11,7 @@
 // (project apps.builder, apps.release); the pass receives it as env.TRUSTED_LOGINS.
 import fs from "node:fs";
 import path from "node:path";
-import { defaults, itemIssues, pickPlans, readReleases, reconcileReleaseDependencies, trustPass } from "../release-driver/release-driver.mjs";
-import { readTickets } from "../world.mjs";
+import { compareVersions, defaults, latestInstalledRelease, pickPlans, planRepository, readReleases, reconcileReleaseDependencies, recordDependencyResult, releaseDependencyMembers, releaseVersion, trustPass } from "../release-driver/release-driver.mjs";
 
 export const STEP = { name: "trust", everyMinutes: 2, maxMinutes: 9, inRound: false };
 export const SETTINGS = [
@@ -59,19 +58,31 @@ function reconcileApprovedReleases(ctx, env, gh, log, record) {
   const dir = ctx.env?.FD_RELEASES_DIR;
   if (!dir || (ctx.env.HOLD_FILE && fs.existsSync(ctx.env.HOLD_FILE))) return;
   const pattern = ctx.env.FD_PLAN_PATTERN;
-  const { picks } = pickPlans(readReleases(dir, {}, pattern ? new RegExp(pattern) : null), env.REPO);
-  for (const plan of picks) {
-    const tickets = readTickets(plan, { readFile: p => fs.readFileSync(p, "utf8"), readDir: p => fs.readdirSync(p) });
-    const deferred = new Set(tickets.filter(t => t.deferred).map(t => t.issue));
-    const planned = new Set(Object.values(itemIssues(plan.plan)).filter(n => !deferred.has(n)));
-    if (planned.size < 2) continue;
+  const report = (release, message, kind, error, item) => {
+    log(`${message}: ${error.message}`);
+    recordDependencyResult(record, log, { kind, release, item, why: String(error.message).slice(0, 200) });
+  };
+  const releases = readReleases(dir, {}, pattern ? new RegExp(pattern) : null, (id, e) => {
+    report(id, `could not read plan for ${id}`, "release plan unreadable", e);
+  });
+  const project = releases.filter(plan => planRepository(plan.plan)?.toLowerCase() === env.REPO.toLowerCase());
+  const installed = latestInstalledRelease(project);
+  for (const plan of pickPlans(project, env.REPO).picks) {
+    if (installed && compareVersions(plan.version, releaseVersion(installed.id)) <= 0) continue;
+    let planned;
+    try {
+      let text;
+      try { text = fs.readFileSync(path.join(plan.dir, "scope-amendment.json"), "utf8"); }
+      catch (e) { if (e.code !== "ENOENT") throw e; }
+      planned = releaseDependencyMembers(plan, { text, ticketNames: () => fs.readdirSync(path.join(plan.dir, "tickets")) });
+    } catch (e) {
+      report(plan.id, `could not read dependency scope for ${plan.id}`, "dependency scope unreadable", e);
+      continue;
+    }
     const items = [];
     for (const n of planned) {
       try { items.push(gh([`repos/${env.REPO}/issues/${n}`])); }
-      catch (e) {
-        record({ kind: "release issue read failed", release: plan.id, item: n, why: String(e.message).slice(0, 200) });
-        log(`could not read release issue #${n}: ${e.message}`);
-      }
+      catch (e) { report(plan.id, `could not read release issue #${n}`, "release issue read failed", e, n); }
     }
     reconcileReleaseDependencies(env, plan, items, planned, { gh, log, record });
   }

@@ -65,6 +65,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ownerLogin, isTrusted, blockerRefs, loopWords, capState, codexTrouble, TROUBLE_WORDS, secondCheck, codexJson, forgeArgv, tell, askMichael, pruneQuestions, trustLook, landingLook, genuineRelay, firstWithMarker, asManagerDecision, asQuestion, ownerHeaded, ownerOnlyReason, MANAGER_HEADING, KEEP_CHECKS_DECISION, technicalWords } from "./release-driver-owner-steps.mjs";
 import { isProtected as guardIsProtected, DECISION_BODY } from "./release-driver-guard.mjs";
+import { readDeferrals } from "../steps/release/scope-amendment.mjs";
 import { cutLook, routedToDeadEnd, factoryFacts, recordsToken } from "./release-driver-cut.mjs";
 import { rewriteReleaseDependencies } from "./release-dependencies.mjs";
 
@@ -179,13 +180,31 @@ export function excludedIssues(plan) {
   }
   return out;
 }
-export function readReleases(dir, autoStage = {}, only = null) { // `only`: a test on the directory name, so another product's plan is never opened
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory() && (!only || only.test(d.name))).map(d => {
-    const plan = path.join(dir, d.name, "plan.md"), st = path.join(dir, d.name, "staging.json");
-    let staging = null; try { staging = fs.existsSync(st) ? JSON.parse(fs.readFileSync(st, "utf8")) : null; } catch { staging = { status: "unreadable" }; }
-    const rs = ((autoStage && autoStage.releases) || {})[d.name] || null;
-    return { id: d.name, dir: path.join(dir, d.name), plan: fs.existsSync(plan) ? fs.readFileSync(plan, "utf8") : "", hasStaging: !!staging, staging, autoStage: rs, done: releaseDone(staging, rs) };
+export function latestInstalledRelease(releases) {
+  return releases.filter(r => r.staging?.status === "installed" && releaseVersion(r.id))
+    .sort((a, b) => compareVersions(releaseVersion(a.id), releaseVersion(b.id))).at(-1);
+}
+
+export function readReleases(dir, autoStage = {}, only = null, onPlanError = null) {
+  let folders;
+  try { folders = fs.readdirSync(dir, { withFileTypes: true }); }
+  catch (e) { if (e.code === "ENOENT") return []; throw e; }
+  return folders.filter(d => d.isDirectory() && (!only || only.test(d.name))).map(d => {
+    const folder = path.join(dir, d.name);
+    const st = path.join(folder, "staging.json");
+    let staging = null;
+    try { staging = JSON.parse(fs.readFileSync(st, "utf8")); }
+    catch (e) { if (e.code !== "ENOENT") staging = { status: "unreadable" }; }
+    const rs = autoStage?.releases?.[d.name] || null;
+    let plan = "";
+    try { plan = fs.readFileSync(path.join(folder, "plan.md"), "utf8"); }
+    catch (e) {
+      if (e.code !== "ENOENT") {
+        if (!onPlanError) throw e;
+        onPlanError(d.name, e);
+      }
+    }
+    return { id: d.name, dir: folder, plan, hasStaging: !!staging, staging, autoStage: rs, done: releaseDone(staging, rs) };
   });
 }
 
@@ -803,37 +822,77 @@ export function findPrereqs(world, planned = new Set()) {
   }
   return out;
 }
+export function releaseDependencyMembers(plan, { text, ticketNames }) {
+  const mapping = itemIssues(plan.plan);
+  const members = new Set(Object.values(mapping));
+  if (text == null) return members;
+  const amendment = JSON.parse(text);
+  if (!amendment || (!Array.isArray(amendment.deferredTickets) && !Array.isArray(amendment.amendments)) ||
+    ("deferredTickets" in amendment && !Array.isArray(amendment.deferredTickets)) ||
+    ("amendments" in amendment && (!Array.isArray(amendment.amendments) ||
+      amendment.amendments.some(entry => !Array.isArray(entry?.deferredTickets))))) {
+    throw new Error("scope-amendment.json has no valid ticket list");
+  }
+  const files = ticketNames().map(file => path.basename(file));
+  const { deferred, problems } = readDeferrals(amendment, { ...plan, ticketNames: files });
+  if (problems.length) throw new Error(problems.join(". "));
+  for (const file of deferred) {
+    const item = /^(\d+)[-_]/.exec(file)?.[1];
+    if (!files.includes(file) || !mapping[Number(item)]) throw new Error(`scope amendment names an unmapped ticket: ${file}`);
+    members.delete(mapping[Number(item)]);
+  }
+  return members;
+}
+
+export function recordDependencyResult(record, log, entry) {
+  try { record(entry); }
+  catch (e) { log(`could not record dependency result for ${entry.release}: ${e.message}`); }
+}
+
 export function reconcileReleaseDependencies(env, plan, items, planned, { gh, log, record }) {
   const open = items.filter(i => i?.state?.toLowerCase() === "open" && !i.prOnly && !i.pull_request && planned.has(i.number));
   const peers = new Set(open.map(i => i.number));
+  const outside = new Set(Object.values(itemIssues(plan.plan)).filter(n => !planned.has(n)));
+  const changed = edit => edit.moved.length || edit.restored.length;
   for (const item of open) {
-    const rewrite = issue => issue?.state?.toLowerCase() === "open" && !issue.pull_request
-      ? rewriteReleaseDependencies(issue.body || "", peers, env.REPO, item.number)
-      : { moved: [] };
-    if (!rewrite(item).moved.length) continue;
-    if (env.DRY) { log(`would record same-release merge order on #${item.number}`); continue; }
+    const rewrite = issue => issue?.state?.toLowerCase() === "open" && !issue.pull_request && issue.number === item.number
+      ? rewriteReleaseDependencies(issue.body || "", peers, env.REPO, item.number, outside)
+      : { moved: [], restored: [] };
+    const candidate = rewrite(item);
+    if (!changed(candidate)) continue;
+    if (env.DRY) {
+      if (candidate.moved.length) log(`would record same-release merge order on #${item.number}`);
+      if (candidate.restored.length) log(`would restore outside prerequisites on #${item.number}`);
+      continue;
+    }
     const url = `repos/${env.REPO}/issues/${item.number}`;
     const tag = markerOf(`release-dependencies:${plan.id}:${item.number}`);
+    let entry;
     try {
-      if (!rewrite(gh([url])).moved.length) continue;
-      let noted = false;
-      for (let page = 1; !noted; page++) {
-        const comments = gh([`${url}/comments?per_page=100&page=${page}`]);
-        noted = comments.some(c => isTrusted(c.user, env.TRUSTED_LOGINS) && String(c.body || "").includes(tag));
-        if (comments.length < 100) break;
+      let edit = rewrite(gh([url]));
+      if (!changed(edit)) continue;
+      if (edit.moved.length) {
+        let noted = false;
+        for (let page = 1; !noted; page++) {
+          const comments = gh([`${url}/comments?per_page=100&page=${page}`]);
+          noted = comments.some(c => isTrusted(c.user, env.TRUSTED_LOGINS) && String(c.body || "").includes(tag));
+          if (comments.length < 100) break;
+        }
+        if (!noted) {
+          const body = `Each prerequisite moved to “Merges after” will still show the intended merge order and will no longer hold this ticket back from building. Other prerequisites still apply.\n${tag}`;
+          gh(["-X", "POST", `${url}/comments`, "--input", "-"], JSON.stringify({ body }));
+        }
+        edit = rewrite(gh([url]));
+        if (!changed(edit)) continue;
       }
-      if (!noted) {
-        const body = `This edit records same-release prerequisites as merge order so those tickets can start building while outside prerequisites still apply.\n${tag}`;
-        gh(["-X", "POST", `${url}/comments`, "--input", "-"], JSON.stringify({ body }));
-      }
-      const { body, moved } = rewrite(gh([url]));
-      if (!moved.length) continue;
+      const { body, moved, restored } = edit;
       gh(["-X", "PATCH", url, "--input", "-"], JSON.stringify({ body }));
-      record({ kind: "same-release dependencies rewritten", release: plan.id, item: item.number, moved });
+      entry = { kind: "same-release dependencies rewritten", moved, restored };
     } catch (e) {
-      record({ kind: "same-release dependency rewrite failed", release: plan.id, item: item.number, why: String(e.message).slice(0, 200) });
       log(`could not update same-release dependencies on #${item.number}: ${e.message}`);
+      entry = { kind: "same-release dependency rewrite failed", why: String(e.message).slice(0, 200) };
     }
+    recordDependencyResult(record, log, { ...entry, release: plan.id, item: item.number });
   }
 }
 
@@ -1028,7 +1087,15 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
       }
       save();
     }
-    if (!state.halted && !trustFailed) reconcileReleaseDependencies(env, plan, world.items || [], planned, { gh: ghw, log, record });
+    if (!state.halted && !trustFailed && cut.dependencyScope) {
+      let members;
+      try { members = releaseDependencyMembers(plan, cut.dependencyScope); }
+      catch (e) {
+        log(`could not read dependency scope for ${plan.id}: ${e.message}`);
+        recordDependencyResult(record, log, { kind: "dependency scope unreadable", release: plan.id, why: e.message });
+      }
+      if (members) reconcileReleaseDependencies(env, plan, world.items || [], members, { gh: ghw, log, record });
+    }
     // a priority issue or prerequisite an older release of this look already drives is driven once, by it
     world.items = (world.items || []).filter(i => !i.scope || !claimedByOlder.has(i.number));
     for (const i of world.items) claimedByOlder.add(i.number);
