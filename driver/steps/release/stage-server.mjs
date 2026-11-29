@@ -140,7 +140,7 @@ export async function stageServer({ ownerRepo, version, release, dryRun, env, lo
     if (!installed.started) R.refuse(`The install of ${version} could not be started on your server (${installed.why}); nothing was recorded.`);
     done = installed.done;
     if (!done) {
-      await recordFailed(`The installer of ${version} had not finished on your server after ${installed.minutes} minutes; its log is ${base.installLog}.`);
+      await recordFailed(`The installer of ${version} had not finished on your server after ${installed.minutes} minutes; its log is ${base.installLog}.`, { installPending: true });
     }
     if (done.exit !== 0) {
       await recordFailed(`The installer of ${version} exited ${done.exit} on your server (an installer that stops halfway starts the notebook that ran before again); its last lines: ${done.tail.split("\n").slice(-3).join(" | ").slice(0, 400)}`, { backup: done.backup || null });
@@ -148,6 +148,7 @@ export async function stageServer({ ownerRepo, version, release, dryRun, env, lo
     log(`The installer exited 0${done.backup ? `; it made its backup at ${done.backup}` : ""}.`);
   }
 
+  base.installCompleted = true;
   const wrote = G.onServer(env, writeStage, { timeoutMs: 60000 });
   const wroteKv = G.keyValues(wrote.stdout);
   const want = R.sha256Of(Buffer.from(candidate.text));

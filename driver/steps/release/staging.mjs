@@ -783,7 +783,14 @@ export function installedHealthy(staging, version) {
 // A later health check can fail an installation without erasing the original install time.
 export function installationEvidence(staging) {
   if (INSTALLED_STATUSES.includes(staging?.status)) return "installed";
-  if (staging?.status === "failed") return staging.installedAt ? "installed" : "absent";
+  if (staging?.status === "failed") {
+    const failures = Array.isArray(staging.failures) ? staging.failures : [];
+    if (staging.installedAt || staging.foundRunning || staging.installCompleted ||
+        (staging.healthAfter?.version && staging.healthAfter.version === staging.version) ||
+        failures.some(failure => /^The stage file of |^After the install,/.test(failure))) return "installed";
+    if (staging.installPending || failures.some(failure => /^The installer of .* had not finished/.test(failure))) return "unknown";
+    return "absent";
+  }
   return "unknown";
 }
 

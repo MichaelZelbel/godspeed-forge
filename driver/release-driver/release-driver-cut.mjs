@@ -414,7 +414,9 @@ function itemIssuesOf(plan) {
   return out;
 }
 export function releaseTicketFiles(dir) {
-  return fs.readdirSync(path.join(dir, "tickets"), { withFileTypes: true })
+  const tickets = path.join(dir, "tickets");
+  if (!fs.lstatSync(tickets).isDirectory()) throw new Error(`Not a ticket directory: ${tickets}`);
+  return fs.readdirSync(tickets, { withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith(".md")).map(entry => entry.name).sort();
 }
 

@@ -180,11 +180,6 @@ export function excludedIssues(plan) {
   }
   return out;
 }
-export function latestInstalledRelease(releases) {
-  return releases.filter(r => r.staging?.status === "installed" && releaseVersion(r.id))
-    .sort((a, b) => compareVersions(releaseVersion(a.id), releaseVersion(b.id))).at(-1);
-}
-
 export function readReleases(dir, autoStage = {}, only = null, onPlanError = null) {
   let folders;
   try { folders = fs.readdirSync(dir, { withFileTypes: true }); }
@@ -853,33 +848,18 @@ export function reconcileReleaseDependencies(env, plan, items, planned, { gh, lo
     const rewrite = issue => issue?.state?.toLowerCase() === "open" && !issue.pull_request && issue.number === item.number
       ? rewriteReleaseDependencies(issue.body || "", peers, env.REPO, item.number, planned)
       : { moved: [], restored: [] };
-    const candidate = rewrite(item);
-    if (!changed(candidate)) continue;
-    if (env.DRY) {
-      if (candidate.moved.length) log(`would record same-release merge order on #${item.number}`);
-      if (candidate.restored.length) log(`would restore outside prerequisites on #${item.number}`);
-      continue;
-    }
     const url = `repos/${env.REPO}/issues/${item.number}`;
-    const tag = markerOf(`release-dependencies:${plan.id}:${item.number}`);
     let entry;
     try {
-      let edit = rewrite(gh([url]));
-      if (!changed(edit)) continue;
-      if (edit.moved.length) {
-        let noted = false;
-        for (let page = 1; !noted; page++) {
-          const comments = gh([`${url}/comments?per_page=100&page=${page}`]);
-          noted = comments.some(c => isTrusted(c.user, env.TRUSTED_LOGINS) && String(c.body || "").includes(tag));
-          if (comments.length < 100) break;
-        }
-        if (!noted) {
-          const body = `Each prerequisite moved to “Merges after” will still show the intended merge order and will no longer hold this ticket back from building. Other prerequisites still apply.\n${tag}`;
-          gh(["-X", "POST", `${url}/comments`, "--input", "-"], JSON.stringify({ body }));
-        }
-        edit = rewrite(gh([url]));
-        if (!changed(edit)) continue;
+      const candidate = rewrite(item);
+      if (!changed(candidate)) continue;
+      if (env.DRY) {
+        if (candidate.moved.length) log(`would record same-release merge order on #${item.number}`);
+        if (candidate.restored.length) log(`would restore outside prerequisites on #${item.number}`);
+        continue;
       }
+      const edit = rewrite(gh([url]));
+      if (!changed(edit)) continue;
       const { body, moved, restored } = edit;
       gh(["-X", "PATCH", url, "--input", "-"], JSON.stringify({ body }));
       entry = { kind: "same-release dependencies rewritten", moved, restored };

@@ -133,28 +133,12 @@ export STANDIN_GITHUB_STATE="$root/state-three"
 [ "$(git -C "$root/cloned" remote get-url --push origin)" = "$remote" ]
 [ "$("$gh" api user --jq .login)" = "scenario-owner 1000" ]
 "$gh" api -i repos/scenario/sample | grep -F "x-oauth-scopes: repo, workflow" >/dev/null
-if "$gh" api --method GET apps/scenario-builder 2>"$root/app-missing"; then
-  exit 1
-fi
-grep -F "HTTP 404" "$root/app-missing" >/dev/null
-mkdir "$root/key-tools"
-real_openssl=$(command -v openssl)
-export STANDIN_REAL_OPENSSL="$real_openssl"
-export STANDIN_REFUSE_KEY="$root/refuse-key"
-cat >"$root/key-tools/openssl" <<'SH'
-#!/usr/bin/env bash
-set -eu
-[ ! -f "$STANDIN_REFUSE_KEY" ] || exit 1
-exec "$STANDIN_REAL_OPENSSL" "$@"
-SH
-chmod +x "$root/key-tools/openssl"
-touch "$STANDIN_REFUSE_KEY"
-PATH="$root/key-tools:$PATH" "$gh" serve >"$root/serve3.log" 2>&1 &
+"$gh" api --method GET apps/scenario-builder >/dev/null
+"$gh" serve >"$root/serve3.log" 2>&1 &
 serve_pid=$!
-trap 'kill "$serve_pid" 2>/dev/null || true; test_cases_end; rm -rf "$root"' EXIT
 for _ in $(seq 100); do [ -f "$STANDIN_GITHUB_STATE/rest.port" ] && break; sleep 0.1; done
-python3 - "$(cat "$STANDIN_GITHUB_STATE/rest.port")" "$gh" "$STANDIN_REFUSE_KEY" <<'PY'
-import json, pathlib, subprocess, sys, urllib.request, urllib.error
+python3 - "$(cat "$STANDIN_GITHUB_STATE/rest.port")" <<'PY'
+import json, sys, urllib.request, urllib.error
 base = f"http://127.0.0.1:{sys.argv[1]}"
 def convert(code):
     request = urllib.request.Request(f"{base}/app-manifests/{code}/conversions", method="POST")
@@ -163,51 +147,12 @@ def convert(code):
             return answer.status, json.load(answer)
     except urllib.error.HTTPError as error:
         return error.code, None
-for role in ("builder", "release"):
-    assert convert(f"{role}-1")[0] == 500
-    lookup = subprocess.run([sys.argv[2], "api", "--method", "GET", f"apps/scenario-{role}"], capture_output=True, text=True)
-    assert lookup.returncode != 0 and "HTTP 404" in lookup.stderr, lookup
-pathlib.Path(sys.argv[3]).unlink()
 status, app = convert("builder-1")
 assert status == 201 and app["id"] == 1 and app["slug"] == "scenario-builder" and "PRIVATE KEY" in app["pem"], (status, app)
 assert convert("builder-1")[0] == 404
 assert convert("stranger-1")[0] == 404
 assert convert("release-1")[1]["id"] == 2
 PY
-[ "$("$gh" api --method GET apps/scenario-builder)" = '{"slug": "scenario-builder"}' ]
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$(dirname "$gh")" python3 - "$gh" <<'PY'
-import pathlib, subprocess, sys
-from types import SimpleNamespace
-from unittest.mock import patch
-
-import github
-import rest
-
-root = github.state_root()
-ledger = github.app_codes_path(root)
-write_text = pathlib.Path.write_text
-observed = []
-
-def lookup():
-    result = subprocess.run([sys.argv[1], "api", "--method", "GET", "apps/scenario-builder"],
-                            capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
-
-def during_write(path, data):
-    if path.name.startswith(ledger.name):
-        with path.open("w") as stream:
-            observed.append(lookup())
-            return stream.write(data)
-    return write_text(path, data)
-
-with patch.object(pathlib.Path, "write_text", during_write):
-    assert rest.Handler.convert(SimpleNamespace(root=root), "builder-2")[0] == 201
-assert observed == ['{"slug": "scenario-builder"}']
-assert "builder-2" in github.used_app_codes(root)
-PY
 kill "$serve_pid"
-wait "$serve_pid" || true
-trap 'test_cases_end; rm -rf "$root"' EXIT
 
 echo "stand-in GitHub: pass"

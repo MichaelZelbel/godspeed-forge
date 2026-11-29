@@ -362,33 +362,22 @@ const ai = async (e, c) => { aiCalls++; assert.ok(c.brief.includes(markerOf(c.ru
     ...(number === 573 ? { pull_request: {} } : {}),
   }));
   const dep = issues[1];
-  const marker = markerOf(`release-dependencies:${id}:583`);
-  const untrusted = { user: { login: "stranger" }, body: marker };
-  const announcements = [], attempted = [];
+  const attempted = [];
   const rule = "An item that reaches a dead end leaves the release, the rest ships.";
-  let failComment = true, failPatch = true, amendment = null;
+  let failPatch = true, amendment = null;
   const adapter = (args, input) => {
     const [first, method, url] = args;
     if (first !== "-X") {
       const n = /\/issues\/(\d+)$/.exec(first)?.[1];
-      if (n) return { ...issues.find(i => i.number === Number(n)) };
-      if (first.endsWith("/583/comments?per_page=100&page=1")) return Array(100).fill(untrusted);
-      if (first.endsWith("/583/comments?per_page=100&page=2")) return announcements;
-      return [];
+      return n ? { ...issues.find(i => i.number === Number(n)) } : [];
     }
     const payload = JSON.parse(input);
-    if (method === "POST" && url.endsWith("/583/comments")) {
-      if (failComment) { failComment = false; throw new Error("comment refused"); }
-      announcements.push({ user: { login: "builder[bot]" }, body: payload.body });
-      dep.body += "Intervening owner edit.\r\n";
-    } else {
-      assert.equal(method, "PATCH");
-      assert.match(url, /\/583$/);
-      assert.deepEqual(Object.keys(payload), ["body"]);
-      attempted.push(payload.body);
-      if (failPatch) { failPatch = false; throw new Error("patch refused"); }
-      dep.body = payload.body;
-    }
+    assert.equal(method, "PATCH");
+    assert.match(url, /\/583$/);
+    assert.deepEqual(Object.keys(payload), ["body"]);
+    attempted.push(payload.body);
+    if (failPatch) { failPatch = false; throw new Error("patch refused"); }
+    dep.body = payload.body;
     return {};
   };
   const deps = {
@@ -407,20 +396,14 @@ const ai = async (e, c) => { aiCalls++; assert.ok(c.brief.includes(markerOf(c.ru
   writeJ(stateFile, { ...state, halted: { why: "test halt" } });
   await look();
   writeJ(stateFile, state);
-  assert.equal(announcements.length, 0);
   assert.equal(attempted.length, 0);
   await look();
-  assert.equal(attempted.length, 0, "a failed comment prevents the edit");
-  assert.equal(dep.body, body);
-  await look();
-  assert.equal(announcements.length, 1);
   assert.equal(attempted.length, 1);
-  assert.equal(dep.body, body + "Intervening owner edit.\r\n");
+  assert.equal(dep.body, body);
+  dep.body += "Intervening owner edit.\r\n";
   await look();
   await look();
-  assert.equal(announcements.length, 1, "the trusted marker on page two prevents a second comment");
   assert.equal(attempted.length, 2, "one failed patch and one effective patch");
-  assert.equal(announcements[0].body, `Each prerequisite moved to “Merges after” will still show the intended merge order and will no longer hold this ticket back from building. Other prerequisites still apply.\n${marker}`);
   assert.match(dep.body, /^Owner context\r\n/);
   assert.match(dep.body, /Merges after: #609 .*\r\nIntervening owner edit.\r\n$/);
   assert.deepEqual(pickerDependencies(dep.body), [750]);

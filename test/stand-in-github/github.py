@@ -31,13 +31,9 @@ def read_state():
 
 
 def write_state(root, state):
-    write_json(root / "state.json", state)
-
-
-def write_json(path, value):
-    temporary = path.with_suffix(path.suffix + ".new")
-    temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
-    temporary.replace(path)
+    temporary = root / "state.json.new"
+    temporary.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+    temporary.replace(root / "state.json")
 
 
 def local_remote(value):
@@ -266,19 +262,6 @@ def repository_command(argv):
         die("unsupported repo operation")
 
 
-def app_codes_path(root):
-    return root / "used-codes.json"
-
-
-def used_app_codes(root):
-    path = app_codes_path(root)
-    return json.loads(path.read_text()) if path.exists() else []
-
-
-def app_slug(code):
-    return f"scenario-{code.split('-')[0]}"
-
-
 def api_command(argv):
     """`gh api` for the few reads setup makes: the repository (with its headers), an App by slug, and the user."""
     paths = [item for item in argv if not item.startswith("-") and item not in ("GET", "POST")]
@@ -289,10 +272,7 @@ def api_command(argv):
             print("HTTP/2.0 200 OK\nx-oauth-scopes: repo, workflow\n")
         print(json.dumps({"full_name": path[6:], "default_branch": "main"}))
     elif path.startswith("apps/"):
-        slug = path[5:]
-        if not any(app_slug(code) == slug for code in used_app_codes(root)):
-            die("Not Found (HTTP 404)", 1)
-        print(json.dumps({"slug": slug}))
+        print(json.dumps({"slug": path[5:]}))
     elif path == "user":
         print("scenario-owner 1000" if "--jq" in argv else json.dumps({"login": "scenario-owner", "id": 1000}))
     else:

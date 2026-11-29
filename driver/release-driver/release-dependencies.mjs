@@ -1,6 +1,6 @@
 // Match the dependency lines read by the pinned Archon picker.
 const DEPENDENCY = /^(\s*[-*]?\s*\**depends on\**:?\**\s*)(.*)$/i;
-const TOKEN = /!?\[|(?:https?:\/\/|\/\/[\w.-]+\/|\/[\w.-]+\/[\w.-]+\/)[^\s<>)]*|(?:[\w.-]+\/[\w.-]+)?#\d+/gi;
+const TOKEN = /<https?:\/\/[^>]*>|!?\[|(?:https?:\/\/|\/\/[\w.-]+\/|\/[\w.-]+\/[\w.-]+\/)[^\s<>)]*|(?:[\w.-]+\/[\w.-]+)?#\d+/gi;
 const HASH = /(?:([\w.-]+\/[\w.-]+))?#(\d+)/g;
 
 function closingDelimiter(text, start, open, close) {
@@ -35,13 +35,23 @@ function inlineDestination(text, opening) {
 }
 
 function linkRepository(destination, repo, issue) {
+  destination = destination.replace(/\\([!-\/:-@\[-`{-~])/g, "$1")
+    .replace(/&(?:#(\d+)|#x([\da-f]+)|(colon|sol|period|num|quest|amp));/gi, (entity, decimal, hex, name) => {
+      if (name) return { colon: ":", sol: "/", period: ".", num: "#", quest: "?", amp: "&" }[name.toLowerCase()];
+      const code = decimal ? Number(decimal) : Number.parseInt(hex, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+    });
   const url = URL.parse(destination, `https://github.com/${repo}/issues/${issue || ""}`);
   return url?.hostname === "github.com" && ["http:", "https:"].includes(url.protocol)
     ? /^\/([\w.-]+\/[\w.-]+)(?:\/|$)/.exec(url.pathname)?.[1]?.toLowerCase()
     : undefined;
 }
 
-function rewriteReferences(text, repo, self, peers, moved, inLabel = false) {
+const referenceKey = text => text.trim().replace(/\s+/g, " ").toLowerCase();
+
+function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 0) {
+  if (depth >= 8) return text;
+  const inLabel = depth > 0;
   const tokens = new RegExp(TOKEN);
   const move = (ref, qualified, number, linked) => {
     const n = Number(number);
@@ -53,32 +63,53 @@ function rewriteReferences(text, repo, self, peers, moved, inLabel = false) {
   let output = "", cursor = 0;
   for (let match; (match = tokens.exec(text));) {
     const token = match[0];
-    let end = tokens.lastIndex, link, labelEnd;
+    let end = tokens.lastIndex, link, labelEnd, referenceName;
     const bracketed = token.endsWith("[");
     if (bracketed) {
       labelEnd = closingDelimiter(text, end - 1, "[", "]");
       if (labelEnd < 0) continue;
       end = labelEnd + 1;
+      const label = text.slice(match.index + token.length, labelEnd);
       if (text[end] === "(") {
         link = inlineDestination(text, end);
         if (link) end = link.end;
       } else if (text[end] === "[") {
         const reference = closingDelimiter(text, end, "[", "]");
-        if (reference >= 0) end = reference + 1;
+        if (reference >= 0) {
+          referenceName = text.slice(end + 1, reference) || label;
+          end = reference + 1;
+        }
+      } else {
+        referenceName = label;
+        // Bracketed lists in declarations and literal brackets in a local label have no destination.
+        if (!definitions.has(referenceKey(label)) &&
+            (inLabel || /[,;]|\band\b/i.test(label) || text[match.index - 1] === "\\")) {
+          link = { destination: `https://github.com/${repo}/issues/${self}` };
+        }
+      }
+      if (!link && referenceName !== undefined) {
+        const destination = definitions.get(referenceKey(referenceName));
+        if (destination) link = { destination };
       }
     } else if (!token.match(/^(?:[\w.-]+\/[\w.-]+)?#/)) {
-      link = { start: match.index, stop: end, destination: token };
+      link = { start: match.index, stop: end, destination: token.replace(/^<|>$/g, "") };
     }
     output += text.slice(cursor, match.index);
     if (link && linkRepository(link.destination, repo, self) === repo) {
       if (bracketed) {
-        output += token + rewriteReferences(text.slice(match.index + token.length, labelEnd), repo, self, peers, moved, true);
+        const label = rewriteReferences(text.slice(match.index + token.length, labelEnd), repo, self, peers, moved, definitions, depth + 1);
+        output += token + label;
+        if (link.start === undefined) {
+          output += text.slice(labelEnd, end);
+          tokens.lastIndex = cursor = end;
+          continue;
+        }
         output += text.slice(labelEnd, link.start);
       }
       const destination = text.slice(link.start, link.stop);
       const fragment = destination.indexOf("#");
       output += fragment < 0 ? destination : destination.slice(0, fragment) + rewrite(destination.slice(fragment), true);
-      output += rewrite(text.slice(link.stop, end), true);
+      output += rewriteReferences(text.slice(link.stop, end), repo, self, peers, moved, definitions, depth + 1);
     } else {
       const span = text.slice(match.index, end);
       output += link || bracketed ? span : rewrite(span, inLabel);
@@ -92,22 +123,34 @@ export const mergeNote = ref => `Merges after: ${ref} (same release, builds now)
 // Only a note from a picker-visible declaration can restore a build prerequisite.
 const ORIGIN = "<!-- forge:release-dependency";
 const originMarker = n => `${ORIGIN}:#${n} -->`;
-const MARKED_ISSUE = new RegExp(originMarker("(\\d+)"));
-const LEGACY_ORIGIN = `${ORIGIN} -->`;
+const MARKED_ISSUE = new RegExp(`${originMarker("(\\d+)")}|${ORIGIN} -->`, "g");
 const NOTE_SLOT = new RegExp(mergeNote("#ISSUE").replace(/[()]/g, "\\$&").replace("ISSUE", "(\\d+)"), "g");
 
-function markedNote(line) {
-  const numbered = MARKED_ISSUE.exec(line);
-  if (numbered) return { issue: Number(numbered[1]), marker: numbered[0] };
-  const markerAt = line.indexOf(LEGACY_ORIGIN);
-  if (markerAt < 0) return null;
-  const notes = [...line.slice(0, markerAt).matchAll(NOTE_SLOT)];
-  return notes.length === 1 ? { issue: Number(notes[0][1]), marker: LEGACY_ORIGIN } : null;
+function markedNotes(line) {
+  let start = 0;
+  return [...line.matchAll(MARKED_ISSUE)].flatMap(marker => {
+    const span = line.slice(start, marker.index);
+    const notes = [...span.matchAll(NOTE_SLOT)];
+    const preceding = notes.at(-1);
+    const paired = preceding && !span.slice(preceding.index + preceding[0].length).trim()
+      && (!marker[1] || marker[1] === preceding[1]);
+    const noteAt = paired ? start + preceding.index : undefined;
+    start = marker.index + marker[0].length;
+    const issue = marker[1] ?? (notes.length === 1 ? notes[0][1] : undefined);
+    return issue === undefined ? [] : [{ issue: Number(issue), marker: marker[0], at: marker.index, noteAt }];
+  });
 }
 
 export function rewriteReleaseDependencies(body, peers, repo, self, members) {
   const lines = body.split(/(\r?\n)/);
-  const origins = new Set(lines.map(line => markedNote(line)?.issue).filter(n => n !== undefined));
+  const origins = new Set(lines.flatMap(line => markedNotes(line).map(note => note.issue)));
+  const definitions = new Map();
+  for (const line of lines) {
+    const definition = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/.exec(line);
+    if (!definition) continue;
+    const key = referenceKey(definition[1]);
+    if (!definitions.has(key)) definitions.set(key, definition[2] || definition[3]);
+  }
   const local = repo.toLowerCase();
   const restored = new Set();
   const moves = new Set();
@@ -116,24 +159,28 @@ export function rewriteReleaseDependencies(body, peers, repo, self, members) {
 
   for (let i = 0; i < lines.length; i += 2) {
     const line = lines[i];
-    const marked = markedNote(line);
-    const note = marked?.issue;
-    if (note !== undefined && note !== self && members && !members.has(note)) {
-      const declaration = `Depends on: #${note}`;
+    const notes = markedNotes(line);
+    const departed = notes.filter(({ issue }) => issue !== self && members && !members.has(issue));
+    if (departed.length) {
       const replacement = [];
-      if (line !== `${mergeNote(`#${note}`)} ${marked.marker}`) {
-        const markerAt = line.indexOf(marked.marker);
-        const start = line[markerAt - 1] === " " ? markerAt - 1 : markerAt;
-        replacement.push(line.slice(0, start) + line.slice(markerAt + marked.marker.length));
+      let context = line;
+      const joined = notes.length > 1;
+      for (const { marker, at, noteAt } of departed.toReversed()) {
+        const start = (joined ? noteAt : undefined) ?? (line[at - 1] === " " ? at - 1 : at);
+        context = context.slice(0, start) + context.slice(at + marker.length);
       }
-      if (!restored.has(note) && !lines.includes(declaration)) replacement.push(declaration);
+      if (context.trim() && (joined || context !== mergeNote(`#${departed[0].issue}`))) replacement.push(context);
+      for (const { issue } of departed) {
+        const declaration = `Depends on: #${issue}`;
+        if (!restored.has(issue) && !lines.includes(declaration)) replacement.push(declaration);
+        restored.add(issue);
+      }
       if (replacement.length) result.push(replacement.join(lines[i + 1] || eol), lines[i + 1]);
-      restored.add(note);
       continue;
     }
     const match = DEPENDENCY.exec(line);
     const moved = new Set();
-    const residual = match && rewriteReferences(match[2], local, self, peers, moved);
+    const residual = match && rewriteReferences(match[2], local, self, peers, moved, definitions);
     if (!moved.size) {
       result.push(line, lines[i + 1]);
       continue;

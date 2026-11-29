@@ -158,17 +158,13 @@ testCase("the installed trust step reconciles approved release issues after trus
     const issue = /\/issues\/(\d+)$/.exec(endpoint);
     if (issue) {
       reads.push(Number(issue[1]));
-      if (denyRead && issue[1] === "40") throw new Error("read refused");
-      const target = endpoint.startsWith("repos/acme/side/") ? sideBodies : bodies;
-      return { number: Number(issue[1]), state: "open", body: target[issue[1]] };
-    }
-    if (endpoint.endsWith("/20/comments?per_page=100&page=1")) {
-      const snapshot = writes.filter(w => w.method === "POST").map(w => ({ body: w.body, user: { login: "acme-builder[bot]" } }));
       if (overlap && !competing) {
         overlap = false;
         competing = look();
       }
-      return snapshot;
+      if (denyRead && issue[1] === "40") throw new Error("read refused");
+      const target = endpoint.startsWith("repos/acme/side/") ? sideBodies : bodies;
+      return { number: Number(issue[1]), state: "open", body: target[issue[1]] };
     }
     if (endpoint.includes("/issues/comments?") && !trusted) throw new Error("trust unavailable");
     return [];
@@ -193,7 +189,7 @@ testCase("the installed trust step reconciles approved release issues after trus
   assert.ok(log.some(line => line.includes("one is going already")));
   assert.ok(log.some(line => line.includes("could not read plan for acme-1.2.4-next")));
   assert.equal((await look()).ok, true);
-  assert.deepEqual(writes.map(w => [w.method, w.where]), [["POST", "repos/acme/app/issues/20/comments"], ["PATCH", "repos/acme/app/issues/20"]]);
+  assert.deepEqual(writes.map(w => [w.method, w.where]), [["PATCH", "repos/acme/app/issues/20"]]);
   assert.deepEqual(pickerDependencies(bodies[20]), [30]);
   assert.match(bodies[20], /Merges after: #10 /);
   assert.ok(!reads.includes(30));
@@ -202,7 +198,7 @@ testCase("the installed trust step reconciles approved release issues after trus
   fs.mkdirSync(path.join(side, "plan.md"));
   bodies[20] = "Depends on: #10, #30";
   await look();
-  assert.equal(writes.length, 3, "an unreadable foreign plan permits the local PATCH");
+  assert.equal(writes.length, 2, "an unreadable foreign plan permits the local PATCH");
   assert.equal(writes.at(-1).where, "repos/acme/app/issues/20");
   assert.deepEqual(pickerDependencies(writes.at(-1).body), [30]);
   writes.pop();
@@ -230,28 +226,37 @@ testCase("the installed trust step reconciles approved release issues after trus
   fs.renameSync(path.join(dir, "tickets"), path.join(dir, "tickets-hold"));
   await look();
   fs.renameSync(path.join(dir, "tickets-hold"), path.join(dir, "tickets"));
-  assert.equal(writes.length, 2, "unreadable or invalid scope cannot authorize changes");
+  assert.equal(writes.length, 1, "unreadable or invalid scope cannot authorize changes");
+
+  const tickets = path.join(dir, "tickets");
+  fs.renameSync(tickets, tickets + "-actual");
+  fs.symlinkSync(tickets + "-actual", tickets);
+  fs.writeFileSync(scope, JSON.stringify(deferral(["01peer.md", "03-deferred.md"])));
+  await look();
+  fs.unlinkSync(tickets);
+  fs.renameSync(tickets + "-actual", tickets);
+  assert.equal(writes.length, 1, "a symlinked ticket directory cannot authorize a scope change");
 
   fs.rmdirSync(path.join(newer, "plan.md"));
   fs.writeFileSync(path.join(newer, "plan.md"), "Repository: acme/app\nStatus: approved\nIssues: item 1 #50, 2 #60\n");
   const staging = path.join(newer, "staging.json");
   fs.writeFileSync(staging, JSON.stringify({ status: "installed", scenarios: { result: "failed" } }));
   await look();
-  assert.equal(writes.length, 2, "an installed version supersedes a previous release even with failed scenarios");
+  assert.equal(writes.length, 1, "an installed version supersedes a previous release even with failed scenarios");
   fs.writeFileSync(path.join(newer, "plan.md"), "Repository: damaged/value/extra\n");
   for (const status of ["installed", "running", "passed", "failed"]) {
     fs.writeFileSync(staging, JSON.stringify({ status, repository: "acme/app", installedAt: "2026-11-22" }));
     await look();
-    assert.equal(writes.length, 2, `${status} installation uses the durable repo despite a malformed plan`);
+    assert.equal(writes.length, 1, `${status} installation uses the durable repo despite a malformed plan`);
   }
   fs.rmSync(path.join(newer, "plan.md"));
   fs.mkdirSync(path.join(newer, "plan.md"));
   fs.writeFileSync(staging, JSON.stringify({ status: "installed", repository: "acme/app" }));
   await look();
-  assert.equal(writes.length, 2, "durable repository identity preserves the cutoff when the plan cannot be read");
+  assert.equal(writes.length, 1, "durable repository identity preserves the cutoff when the plan cannot be read");
   fs.rmdirSync(path.join(newer, "plan.md"));
   await look();
-  assert.equal(writes.length, 2, "a staging record also supersedes a missing plan");
+  assert.equal(writes.length, 1, "a staging record also supersedes a missing plan");
   fs.writeFileSync(path.join(newer, "plan.md"), "Repository: acme/app\nStatus: approved\nIssues: item 1 #50, 2 #60\n");
   fs.rmSync(staging);
   fs.mkdirSync(staging);
@@ -261,13 +266,34 @@ testCase("the installed trust step reconciles approved release issues after trus
   await look();
   fs.rmSync(path.join(newer, "plan.md"));
   await look();
-  assert.equal(writes.length, 2, "ambiguous installations withhold older edits");
+  assert.equal(writes.length, 1, "ambiguous installations withhold older edits");
   assert.ok(log.some(line => line.includes("could not confirm installation for acme-1.2.4-next")));
+  for (const evidence of [
+    { foundRunning: { since: null } },
+    { installCompleted: true },
+    { installPending: true },
+    { healthAfter: { version: "1.2.4" } },
+    { failures: ["The stage file of 1.2.4 could not be written"] },
+    { failures: ["The installer of 1.2.4 had not finished"] },
+  ]) {
+    fs.writeFileSync(staging, JSON.stringify({ status: "failed", repository: "acme/app", version: "1.2.4", ...evidence }));
+    await look();
+    assert.equal(writes.length, 1, JSON.stringify(evidence));
+  }
+  const earlier = path.join(releases, "acme-1.2.2-earlier");
+  fs.mkdirSync(earlier);
+  fs.writeFileSync(path.join(earlier, "plan.md"), "Repository: acme/side\n");
+  fs.writeFileSync(path.join(earlier, "staging.json"),
+    JSON.stringify({ status: "installed", repository: "acme/app", version: "1.2.4" }));
+  fs.unlinkSync(staging);
+  await look();
+  assert.equal(writes.length, 1, "the staged version and repository take precedence over the folder and plan");
+  fs.rmSync(earlier, { recursive: true });
   fs.writeFileSync(staging, JSON.stringify({ status: "failed", repository: "acme/app", failedAt: "2026-11-22" }));
   bodies[20] = beforeCut.replace(/Merges after: .*$/, "Depends on: #777 <!-- forge:release-dependency:#10 -->");
   await look();
   assert.deepEqual(pickerDependencies(writes.at(-1).body), [30, 777, 10], "a pre-install failure permits the PATCH and preserves the edited wait");
-  assert.equal(writes.length, 3, "restoration needs just a body update");
+  assert.equal(writes.length, 2, "restoration needs just a body update");
 
   fs.writeFileSync(staging, JSON.stringify({ status: "installed", repository: "acme/app" }));
   fs.writeFileSync(path.join(dir, "tickets", "02-carried.md"), "Ticket");
@@ -283,7 +309,7 @@ testCase("the installed trust step reconciles approved release issues after trus
   carry("item 1 #20");
   await look();
   assert.deepEqual(pickerDependencies(bodies[20]), [30, 10], "carrying just the dependent restores its old wait");
-  assert.equal(writes.length, 4);
+  assert.equal(writes.length, 3);
   fs.rmSync(staging);
   fs.rmSync(carriedPlan, { recursive: true });
   fs.rmSync(scope);

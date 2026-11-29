@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { GODSPEED_RELEASE } from "./journal.mjs";
-import { readReleases, latestInstalledRelease, pickPlans, itemIssues, releaseLabel, planRepository, excludedIssues, requiredState, compareVersions, releaseVersion } from "./release-driver/release-driver.mjs";
+import { readReleases, pickPlans, itemIssues, releaseLabel, planRepository, excludedIssues, requiredState, compareVersions, releaseVersion } from "./release-driver/release-driver.mjs";
 import { deliveryClaims, alreadyQuery, claimMerges, onMain } from "./delivery.mjs";
 
 // a unit this driver replaced (settings legacy_units, with or without .service/.timer) belongs to the old program, not to the factory
@@ -456,7 +456,8 @@ export async function readWorld(env0 = {}, deps0 = {}) {
     // beta.27 stayed approved and unfinished after beta.28 was installed): never driven, named once.
     // The installed one itself is done (Michael, 2026-11-18 evening: "a release is done once it is
     // installed on my server; nobody works on it afterwards"), whatever its scenarios said.
-    const inst = latestInstalledRelease(all);
+    const inst = all.filter(r => GODSPEED_RELEASE.test(r.id) && r.staging && r.staging.status === "installed" && releaseVersion(r.id))
+      .sort((a, b) => compareVersions(releaseVersion(a.id), releaseVersion(b.id))).at(-1);
     const installed = inst ? releaseVersion(inst.id) : null;
     if (installed) {
       world.installed = { id: inst.id, version: installed, staging: inst.staging || null, issues: Object.values(itemIssues(inst.plan || "")) };

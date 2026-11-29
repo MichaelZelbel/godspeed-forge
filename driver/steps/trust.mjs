@@ -72,7 +72,7 @@ function reconcileApprovedReleases(ctx, env, gh, log, record) {
   const project = releases.filter(belongs);
   const validRepo = value => typeof value === "string" && /^[\w.-]+\/[\w.-]+$/.test(value) ? value.toLowerCase() : null;
   const cutoffs = releases.flatMap(plan => {
-    const version = releaseVersion(plan.id);
+    const version = releaseVersion(plan.staging?.version) || releaseVersion(plan.id);
     const evidence = installationEvidence(plan.staging);
     const repository = validRepo(plan.staging?.repository) || validRepo(planRepository(plan.plan));
     if (!version || !plan.stagingPresent || evidence === "absent" || (repository && repository !== repo)) return [];

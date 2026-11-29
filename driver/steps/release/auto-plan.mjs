@@ -678,8 +678,8 @@ function headerDependencies(item, issues, repo) {
 
 export function ticketHeader({ version, item, repo, issue, issues = {} }) {
   const deps = headerDependencies(item, issues, repo);
-  const header = `Ticket for ${version} (plan item ${item.number}). Size: ${item.size}. Depends on: ${deps.text || "nothing"}. Repository: ${repo}.${issue ? ` Issue: #${issue}.` : ""}`;
-  return [header, ...deps.notes].join("\n");
+  const header = `Ticket for ${version} (plan item ${item.number}). Size: ${item.size}. Repository: ${repo}.${issue ? ` Issue: #${issue}.` : ""}`;
+  return [header, `Depends on: ${deps.text || "nothing"}`, ...deps.notes].join("\n");
 }
 
 export const DIAGNOSIS_SECTION = `## Diagnosis only
