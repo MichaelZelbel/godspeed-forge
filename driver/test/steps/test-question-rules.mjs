@@ -33,13 +33,13 @@ testCase("the options and the recommendation are read in both forms the manager 
   assert.deepEqual(itemsOf("One land-only lap (#958 / PR #990, #950 / PR #953)"), [958, 990, 950, 953]);
 }
 
-testCase("today's Godspeed issue: 26 questions, and only the one that would spend money pages the owner");
+testCase("today's Godspeed issue: 26 questions, and none pages the owner (2026-11-28); the one that would spend money takes a safe choice or is held");
 {
   assert.equal(godspeed.length, 26);
-  const pages = godspeed.filter(q => severityOf(q).page);
-  assert.deepEqual(pages.map(q => q.heading), ["Raise or replace the scenarios' OpenRouter key (monthly limit reached)"]);
-  assert.equal(severityOf(pages[0]).category, "money");
-  for (const q of godspeed.filter(q => !pages.includes(q))) assert.ok(severityOf(q).pick, `"${q.heading}" has an option to take`);
+  assert.equal(godspeed.filter(q => severityOf(q).page).length, 0);
+  const key = severityOf(find(godspeed, "Raise or replace the scenarios' OpenRouter key"));
+  assert.ok(key.pick && ["safe choice", "held"].includes(key.pick.how), "the money question is never taken as asked");
+  for (const q of godspeed) assert.ok(severityOf(q).pick, `"${q.heading}" has an option to take`);
   // the examples of the standing instruction: minor look and feel, scope and behaviour are decided at once
   const heart = severityOf(find(godspeed, "The empty Recent People card"));
   assert.equal(heart.page, false); assert.equal(heart.pick.how, "recommended"); assert.equal(heart.pick.option.label, "b");
@@ -68,18 +68,20 @@ testCase("a mission change is never taken for him, and with no recommendation th
   assert.equal(pickOption({ heading: "Status", body: "For your information, no decision needed." }), null, "nothing to pick from: the driver's decide helper");
 }
 
-testCase("only money, publishing or sending to others, and deleting people's data page; the word list is one file");
+testCase("nothing pages (2026-11-28): a recommendation that spends, publishes or deletes is never taken, the first harmless option is, or the item is held; the word list is one file");
 {
   assert.deepEqual(CATEGORIES, ["money", "publish", "delete"]);
   for (const c of CATEGORIES) assert.ok(WORDS[c].why && WORDS[c].patterns.length, `${c} says why and has words`);
-  const page = body => severityOf({ heading: "A question", body });
-  assert.equal(page("Options: (a) upgrade to the paid plan; (b) wait. Recommendation: (a).").category, "money");
-  assert.equal(page("Options: (a) publish the release now; (b) wait. Recommendation: (a).").category, "publish");
-  assert.equal(page("Options: (a) email all users about it; (b) say nothing. Recommendation: (a).").category, "publish");
-  assert.equal(page("Options: (a) permanently delete inactive accounts; (b) keep them. Recommendation: (a).").category, "delete");
-  assert.equal(page("Options: (a) wait; (b) publish now. Recommendation: (a).").page, false, "the action taken is what counts, not an option left aside");
-  assert.equal(page("Options: (a) make the button blue; (b) keep it grey. Recommendation: (a).").page, false);
-  assert.equal(severityOf({ heading: "querino.ai is still on an old build: publish what `main` holds (only you can)", body: "It needs your go." }).category, "publish", "with nothing to pick from, a question that asks to publish pages");
+  const sev = body => severityOf({ heading: "A question", body });
+  for (const body of ["Options: (a) upgrade to the paid plan; (b) wait. Recommendation: (a).", "Options: (a) publish the release now; (b) wait. Recommendation: (a).", "Options: (a) email all users about it; (b) say nothing. Recommendation: (a).", "Options: (a) permanently delete inactive accounts; (b) keep them. Recommendation: (a)."]) {
+    const r = sev(body); assert.equal(r.page, false); assert.equal(r.pick.how, "safe choice"); assert.equal(r.pick.label, "b");
+  }
+  assert.equal(sev("Options: (a) wait; (b) publish now. Recommendation: (a).").pick.how, "recommended", "the action taken is what counts, not an option left aside");
+  assert.equal(sev("Options: (a) make the button blue; (b) keep it grey. Recommendation: (a).").pick.how, "recommended");
+  const held = sev("Options: (a) upgrade to the paid plan; (b) publish it now. Recommendation: (a).");
+  assert.equal(held.page, false); assert.equal(held.pick.how, "held"); assert.equal(held.pick.option, null); assert.match(held.pick.text, /^Held:/);
+  const ask = severityOf({ heading: "querino.ai is still on an old build: publish what `main` holds (only you can)", body: "It needs your go." });
+  assert.equal(ask.page, false); assert.equal(ask.pick.how, "held", "with nothing to pick from, a question that asks to publish is held");
   assert.equal(categoryOf("raise the limit").category, "money");
 }
 

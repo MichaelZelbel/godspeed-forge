@@ -50,7 +50,7 @@ test("a failing PR becomes unreadable and the rest is still returned", async () 
   assert.equal(w.items[10].prs[0].number, 110);
   assert.equal(w.items[11].partial, true);
   assert.equal(w.items[10].partial, false);
-  assert.deepEqual(w.board.openNeedsOwner, [10, 11]);
+  assert.deepEqual(w.board.openNeedsOwner, [10, 11, 500], "a parked pull request is on the board; the found list is not");
 });
 
 test("requiredState and requiredSince come from the PR's required check run", async () => {
@@ -173,7 +173,7 @@ test("every factory project is read: its decisions, its runs (through Archon's o
   const [gmc, q] = w.factories;
   assert.equal(gmc.primary, true);
   assert.equal(gmc.repo, "MichaelZelbel/godspeed-mission-control");
-  assert.deepEqual(gmc.board, [10, 11]);
+  assert.deepEqual(gmc.board, [10, 11, 500]);
   assert.equal(gmc.activeRuns.length, 2);
   assert.equal(w.factory.activeRuns.length, 2, "world.factory is still the main project");
   assert.equal(q.repo, "MichaelZelbel/querino");
@@ -188,9 +188,18 @@ test("every factory project is read: its decisions, its runs (through Archon's o
 
 test("found lists are not on the board, for the main project and for a further project", async () => {
   const w = await readWorld(TEST_ENV, projectDeps());
-  assert.deepEqual(w.board.openNeedsOwner, [10, 11]);
-  assert.deepEqual(w.factories[0].board, [10, 11]);
+  assert.deepEqual(w.board.openNeedsOwner, [10, 11, 500]);
+  assert.deepEqual(w.factories[0].board, [10, 11, 500]);
   assert.deepEqual(w.factories[1].board, [7]);
+});
+
+test("a parked pull request is on the board, for the main project and for a further project, so a decision handing it back has somewhere to go", async () => {
+  const d = projectDeps();
+  const gh = d.gh;
+  d.gh = args => /issues\?state=open/.test(args.join(" ")) ? [{ number: 150 }, { number: 186, pull_request: {} }, { number: 187, pull_request: {}, labels: [{ name: "found-list" }] }] : gh(args);
+  const w = await readWorld(TEST_ENV, d);
+  assert.deepEqual(w.board.openNeedsOwner, [150, 186]);
+  assert.deepEqual(w.factories.map(f => f.board), [[150, 186], [150, 186]]);
 });
 
 test("a board whose only needs-owner issues are found lists is empty", async () => {

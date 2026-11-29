@@ -5,7 +5,11 @@
 // at 18:25 UTC, and the step still escalated at 18:50 and kept the urgent issue open until the heading was removed.
 import { testCase } from "../../../test/cases.mjs";
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
-import { run, keyOf, idOf, WORDING_TRIES } from "../../steps/questions/factory-owner-questions.mjs";
+import { run as runReal, keyOf, idOf, WORDING_TRIES } from "../../steps/questions/factory-owner-questions.mjs";
+// The tests of the paging machinery (nothing reaches it since 2026-11-28, see severity.mjs) start a page with the old rule.
+import { pickOption } from "../../steps/questions/choices.mjs"; import { categoryOf, actionText } from "../../steps/questions/severity.mjs";
+const pageSeverity = q => { const pick = pickOption(q); const hit = categoryOf(pick ? actionText(q, pick) : `${q.heading} - ${q.body || ""}`); return hit ? { page: true, ...hit, pick } : { page: false, pick }; };
+const run = (e, n, l, d = {}) => runReal(e, n, l, { severityOf: pageSeverity, ...d });
 import { envFor } from "../../steps/questions.mjs";
 
 const MIN = 60000, T0 = Date.parse("2026-11-24T18:00:00Z");

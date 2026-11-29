@@ -51,13 +51,19 @@ export function parseOptions(body) {
     const parts = splitOr(text);
     if (parts.length >= 2) return parts.map((p, i) => ({ label: String.fromCharCode(97 + i), text: p, unlabelled: true }));
   }
+  // a sentence with the choices inline and no "Options:" ("Should the manager (a) do this, or (b) do that? I recommend (a).")
+  for (const line of lines) {
+    const text = line.replace(/\s+(?:My\s+)?(?:I\s+)?[Rr]ecommend(?:ation|ed|s)?\b.*$/, "").replace(/\?.*$/, "");
+    const marks = [...text.matchAll(/\(([a-eA-E])\)\s*/g)];
+    if (marks.length >= 2 && marks[0][1].toLowerCase() === "a" && marks[1][1].toLowerCase() === "b" && (/\?/.test(line) || /\b[Rr]ecommend|\bor\s+\(b\)/.test(line))) { const found = marks.map((mk, i) => ({ label: mk[1].toLowerCase(), text: clean(text.slice(mk.index + mk[0].length, i + 1 < marks.length ? marks[i + 1].index : text.length)), stem: text.slice(0, marks[0].index).replace(/^.*[.!?]\s+/, "") })).filter(o => o.text); if (found.length >= 2) return found; }
+  }
   return [];
 }
 
 // -> {text, label} | null. The first recommendation line; it ends where the line's default starts.
 export function parseRecommendation(body) {
   for (const line of String(body || "").replace(/\r/g, "").split("\n")) {
-    const m = /(?:^|[\s.])(?<![Nn][Oo][Tt]\s)(?:My\s+)?[Rr]ecommend(?:ation|ed)\s*:\s*(.+?)(?=\s+Default\b|$)/.exec(line) || /\bWhat Mission Control would do:\s*(.+)$/.exec(line); // "Not recommended:" is no recommendation
+    const m = /(?:^|[\s.])(?<![Nn][Oo][Tt]\s)(?:My\s+)?[Rr]ecommend(?:ation|ed)\s*:\s*(.+?)(?=\s+Default\b|$)/.exec(line) || /(?:^|[\s.])I recommend\s+(\(?[A-Ea-e]\)?\b.*?)(?=\s+Default\b|$)/.exec(line) || /\bWhat Mission Control would do:\s*(.+)$/.exec(line); // "Not recommended:" is no recommendation
     if (!m) continue;
     const text = String(m[1]).replace(/\*\*/g, "").trim().replace(/\s+/g, " ");
     if (!text) continue;
@@ -105,6 +111,8 @@ export function pickOption(q) {
   }
   return null;
 }
+
+export const changesMission = t => MISSION.test(t) && CHANGES.test(t);
 
 // The items a question is about: the issue and pull request numbers in its heading ("(#958 / PR #990, #950 / PR #953)").
 export const itemsOf = heading => [...new Set([...String(heading || "").matchAll(/#(\d+)/g)].map(m => Number(m[1])).filter(n => n > 0))].slice(0, 6);

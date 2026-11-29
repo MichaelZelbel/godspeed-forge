@@ -3,8 +3,11 @@
 // What the first independent review of the question work (Codex, 2026-11-24) found, each kept from coming back.
 import { testCase } from "../../../test/cases.mjs";
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
-import { run, parseQuestions, keyOf, idOf, decisionMarker, STATE_VERSION, retireNotices, readOwnerMessages } from "../../steps/questions/factory-owner-questions.mjs";
-import { severityOf, categoryOf } from "../../steps/questions/severity.mjs";
+import { run as runReal, parseQuestions, keyOf, idOf, decisionMarker, STATE_VERSION, retireNotices, readOwnerMessages } from "../../steps/questions/factory-owner-questions.mjs";
+// The tests of the paging machinery (nothing reaches it since 2026-11-28, see severity.mjs) start a page with the old rule.
+const pageSeverity = q => { const pick = pickOption(q); const hit = categoryOf(pick ? actionText(q, pick) : `${q.heading} - ${q.body || ""}`); return hit ? { page: true, ...hit, pick } : { page: false, pick }; };
+const run = (e, n, l, d = {}) => runReal(e, n, l, { severityOf: pageSeverity, ...d });
+import { severityOf, categoryOf, actionText } from "../../steps/questions/severity.mjs";
 import { pickOption } from "../../steps/questions/choices.mjs";
 import { addressOf, mailReplies, openUrgent } from "../../steps/questions/pager.mjs";
 import * as check from "../../steps/question-check.mjs";
@@ -38,9 +41,10 @@ testCase("two questions that differ only in their numbers are two questions, eac
   assert.ok(g.comments[13][0].body.includes("option (b): no") && g.comments[13][0].body.includes(decisionMarker("should it sync items 13")));
 }
 
-testCase("the page rule: dangerous wording without options pages, negated and harmless mentions do not, a purpose change is never taken");
+testCase("the page rule (nothing pages since 2026-11-28): dangerous wording without options is held, negated and harmless mentions do not, a purpose change is never taken");
 {
-  assert.equal(severityOf({ heading: "What should happen next?", body: "Should we publish it for everyone?" }).category, "publish", "with nothing to pick from, the question's own text counts");
+  const held = severityOf({ heading: "What should happen next?", body: "Should we publish it for everyone?" });
+  assert.equal(held.page, false); assert.equal(held.pick.how, "held", "with nothing to pick from, the question's own text counts");
   for (const [t, c] of [["delete user data", "delete"], ["send invitations to customers", "publish"], ["increase the monthly cap", "money"], ["No new key is needed, raise the limit", "money"]]) assert.equal((categoryOf(t) || {}).category, c, t);
   for (const t of ["Do not publish this yet", "show the billing address", "show the payment form", "without spending money", "a closed person can still delete their account"]) assert.equal(categoryOf(t), null, t);
   const p = pickOption({ heading: "h", body: "Options: (a) keep it for couples; (b) change the project's purpose to serve teams. Recommendation: (b)." });
