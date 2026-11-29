@@ -262,6 +262,15 @@ def repository_command(argv):
         die("unsupported repo operation")
 
 
+def used_app_codes(root):
+    path = root / "used-codes.json"
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def app_slug(code):
+    return f"scenario-{code.split('-')[0]}"
+
+
 def api_command(argv):
     """`gh api` for the few reads setup makes: the repository (with its headers), an App by slug, and the user."""
     paths = [item for item in argv if not item.startswith("-") and item not in ("GET", "POST")]
@@ -272,7 +281,10 @@ def api_command(argv):
             print("HTTP/2.0 200 OK\nx-oauth-scopes: repo, workflow\n")
         print(json.dumps({"full_name": path[6:], "default_branch": "main"}))
     elif path.startswith("apps/"):
-        print(json.dumps({"slug": path[5:]}))
+        slug = path[5:]
+        if not any(app_slug(code) == slug for code in used_app_codes(root)):
+            die("Not Found (HTTP 404)", 1)
+        print(json.dumps({"slug": slug}))
     elif path == "user":
         print("scenario-owner 1000" if "--jq" in argv else json.dumps({"login": "scenario-owner", "id": 1000}))
     else:

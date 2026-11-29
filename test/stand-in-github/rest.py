@@ -83,7 +83,7 @@ def app_of(authorization):
 def state_used(root):
     """The codes already exchanged, kept beside the state."""
     path = root / "used-codes.json"
-    used = json.loads(path.read_text()) if path.exists() else []
+    used = github.used_app_codes(root)
     class Used(list):
         def append(self, item):
             super().append(item)
@@ -153,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
             return 404, {"message": "Not Found"}
         state_used(self.root).append(code)
         key = subprocess.run(["openssl", "genrsa", "2048"], capture_output=True, text=True, check=True).stdout
-        return 201, {"id": {"builder": 1, "release": 2}[role], "slug": f"scenario-{role}", "name": f"Forge {role} scenario",
+        return 201, {"id": {"builder": 1, "release": 2}[role], "slug": github.app_slug(code), "name": f"Forge {role} scenario",
                      "pem": key}
 
     def require_app(self):

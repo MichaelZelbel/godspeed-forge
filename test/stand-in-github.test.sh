@@ -133,7 +133,10 @@ export STANDIN_GITHUB_STATE="$root/state-three"
 [ "$(git -C "$root/cloned" remote get-url --push origin)" = "$remote" ]
 [ "$("$gh" api user --jq .login)" = "scenario-owner 1000" ]
 "$gh" api -i repos/scenario/sample | grep -F "x-oauth-scopes: repo, workflow" >/dev/null
-"$gh" api --method GET apps/scenario-builder >/dev/null
+if "$gh" api --method GET apps/scenario-builder 2>"$root/app-missing"; then
+  exit 1
+fi
+grep -F "HTTP 404" "$root/app-missing" >/dev/null
 "$gh" serve >"$root/serve3.log" 2>&1 &
 serve_pid=$!
 for _ in $(seq 100); do [ -f "$STANDIN_GITHUB_STATE/rest.port" ] && break; sleep 0.1; done
@@ -153,6 +156,7 @@ assert convert("builder-1")[0] == 404
 assert convert("stranger-1")[0] == 404
 assert convert("release-1")[1]["id"] == 2
 PY
+[ "$("$gh" api --method GET apps/scenario-builder)" = '{"slug": "scenario-builder"}' ]
 kill "$serve_pid"
 
 echo "stand-in GitHub: pass"
