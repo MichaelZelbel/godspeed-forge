@@ -164,6 +164,19 @@ test("a trusted two-send-back park renews the cap with different notice wording"
     "PR #612 hit the two-send-back limit. Approve one more correction lap under the same acceptance criteria.",
     splitPark));
 
+test("a cap notice reserving the default theme for the owner keeps both holds", () =>
+  look(review(2, ["blocks", "accepted"]), holdRemains,
+    capNotice + " Michael has final say on which default theme ships.", splitPark));
+
+test("an unexplained instruction appended to a cap notice keeps both holds", () =>
+  look(review(2, ["blocks", "accepted"]), holdRemains,
+    capNotice + " Leave the default theme open.", splitPark));
+
+test("an attempt-only park renews the cap with one send-back since the reset", () =>
+  look(review(2, ["blocks", "accepted"]), freshCap,
+    "PR #612 used all three attempts. Approve one more correction lap under the same acceptance criteria.",
+    { ...splitPark, reset: { ...splitPark.reset, createdAt: ago(2.5) } }));
+
 test("a send-back before the latest reset does not count toward the cap", () =>
   look(review(2, ["blocks"]), holdRemains, capNotice,
     { ...splitPark, reset: { ...splitPark.reset, createdAt: ago(2.5) } }));

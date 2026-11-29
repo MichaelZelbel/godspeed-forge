@@ -293,20 +293,31 @@ function reviewBlockers(body) {
 }
 
 const progressMarker = "review-progress:";
-// Keep the existing attempt-cap path. Send-back caps have their own review record.
-const attemptCapPark = [
-  /^PR #([1-9]\d*) reached (?:the loop cap after )?(?:three|3) attempts(?: since the latest Mission Control reset)?\.(?:\s+Authorize another correction lap(?: under the existing requirements)?\.)?$/i,
-  /^The loop has reached its cap of (?:three|3) attempts on PR #([1-9]\d*)\.(?:\s+Authorize another correction lap(?: under the existing requirements)?\.)?$/i,
-];
 const sentBackReview = /^\s*Loop review:\s*sent back\b/i;
 const needsOwnerReview = /^\s*Loop review:\s*needs owner\b/i;
 
-function hasOtherParkReason(body, prNumber) {
-  const references = [...body.matchAll(/\b(?:PR|pull request)\s+#(\d+)\b/gi)];
-  if (references.some(ref => Number(ref[1]) !== prNumber)) return true;
-  // Free text can veto a restart when it raises another matter. It cannot prove the send-back cap.
-  return /\?|\b(?:needs[- ]owner|owner decision|question for|depends on|blocked (?:by|on)|wait(?:ing|s)? (?:for|on)|until|must (?:also |first )?(?:choose|decide|answer)|(?:also|separately) (?:needs?|requires?))\b/i.test(body)
-    || body.split(/(?<=[.!;])\s+|\n+/).some(clause => ownerOnlyReason(clause));
+// The dispatcher writes a short paragraph. Recognize the cap and an optional
+// retry request, consuming the whole notice so any other reason keeps the hold.
+const attemptCount = "(?:three|3) attempts";
+const sendBackCount = "(?:two|2) (?:review )?send-backs";
+const capCount = `(?:${attemptCount}|${sendBackCount})`;
+const prReference = String.raw`(?:PR|pull request) #(?<pr>\d+)`;
+const sinceReset = "(?: since the latest Mission Control reset)?";
+const capReasons = [
+  new RegExp(`^${prReference} (?:reached|hit|used|exhausted) (?:the (?:loop )?cap after |all )?(?<count>${capCount})${sinceReset}$`, "i"),
+  new RegExp(`^${prReference} (?:reached|hit) the (?<count>(?:three|3)-attempt|(?:two|2)-send-back) (?:cap|limit)${sinceReset}$`, "i"),
+  new RegExp(`^The loop (?:has )?(?:reached|hit) its (?:cap|limit) of (?<count>${capCount}) on ${prReference}$`, "i"),
+];
+const retryRequest = /^(?:authorize|approve|allow) (?:another|one more) (?:correction )?lap(?: under the (?:same|existing) (?:requirements|acceptance criteria(?: and checks)?))?$/i;
+
+function parkCap(body, prNumber) {
+  const [reason, retry, ...other] = body.trim().replace(/\.$/, "").split(/\.\s+|\r?\n+/);
+  if (other.length || (retry !== undefined && !retryRequest.test(retry))) return null;
+  for (const pattern of capReasons) {
+    const cap = pattern.exec(reason)?.groups;
+    if (cap && Number(cap.pr) === prNumber) return /attempt/i.test(cap.count) ? "attempts" : "send-backs";
+  }
+  return null;
 }
 
 function progressLap(it, now, productChoices) {
@@ -339,9 +350,8 @@ function progressLap(it, now, productChoices) {
     && !(c.body || "").startsWith(MANAGER_HEADING + ": The last review reduced the blocking findings from "));
   const [note] = notes;
   if (notes.length !== 1 || note.createdAt < parkTimes[0]) return null;
-  const body = (note.body || "").trim();
-  if (!body || hasOtherParkReason(body, pr.number)) return null;
-  if (sendBacks < 2 && !attemptCapPark.some(pattern => Number(pattern.exec(body)?.[1]) === pr.number)) return null;
+  const cap = parkCap(note.body || "", pr.number);
+  if (!cap || (cap === "send-backs" && sendBacks < 2)) return null;
   const from = reviewBlockers(before.body), to = reviewBlockers(latest.body);
   if (from === null || to === null || to >= from) return null;
   const marker = markerOf(progressMarker + sha(JSON.stringify([it.number, pr.number, note.createdAt, latest.createdAt, latest.url])));
