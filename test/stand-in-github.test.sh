@@ -175,6 +175,37 @@ assert convert("stranger-1")[0] == 404
 assert convert("release-1")[1]["id"] == 2
 PY
 [ "$("$gh" api --method GET apps/scenario-builder)" = '{"slug": "scenario-builder"}' ]
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$(dirname "$gh")" python3 - "$gh" <<'PY'
+import pathlib, subprocess, sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import github
+import rest
+
+root = github.state_root()
+ledger = github.app_codes_path(root)
+write_text = pathlib.Path.write_text
+observed = []
+
+def lookup():
+    result = subprocess.run([sys.argv[1], "api", "--method", "GET", "apps/scenario-builder"],
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+def during_write(path, data):
+    if path.name.startswith(ledger.name):
+        with path.open("w") as stream:
+            observed.append(lookup())
+            return stream.write(data)
+    return write_text(path, data)
+
+with patch.object(pathlib.Path, "write_text", during_write):
+    assert rest.Handler.convert(SimpleNamespace(root=root), "builder-2")[0] == 201
+assert observed == ['{"slug": "scenario-builder"}']
+assert "builder-2" in github.used_app_codes(root)
+PY
 kill "$serve_pid"
 wait "$serve_pid" || true
 trap 'test_cases_end; rm -rf "$root"' EXIT

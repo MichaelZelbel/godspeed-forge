@@ -31,9 +31,13 @@ def read_state():
 
 
 def write_state(root, state):
-    temporary = root / "state.json.new"
-    temporary.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
-    temporary.replace(root / "state.json")
+    write_json(root / "state.json", state)
+
+
+def write_json(path, value):
+    temporary = path.with_suffix(path.suffix + ".new")
+    temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    temporary.replace(path)
 
 
 def local_remote(value):

@@ -145,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
             key = subprocess.run(["openssl", "genrsa", "2048"], capture_output=True, text=True, check=True).stdout
         except (OSError, subprocess.CalledProcessError):
             raise Refused(500, "App key generation failed")
-        github.app_codes_path(self.root).write_text(json.dumps([*used, code]))
+        github.write_json(github.app_codes_path(self.root), [*used, code])
         return 201, {"id": {"builder": 1, "release": 2}[role], "slug": github.app_slug(code), "name": f"Forge {role} scenario",
                      "pem": key}
 
