@@ -45,12 +45,35 @@ function openProviderDirectory(home, folder) {
   }
 }
 
-function isLocalCredentialTarget(dir, target, name) {
-  if (!path.isAbsolute(target)) return target === name || target === `./${name}`;
+function openBoundProviderDirectory(home, login, provider, folder, binding) {
+  const external = path.isAbsolute(folder);
+  if (external && provider !== "codex") throw new Error("provider directory is outside the factory home");
+  const dir = external ? openDirectory(folder) : openProviderDirectory(home, folder);
+  try {
+    const identity = directoryIdentity(dir);
+    if (binding && (identity.dev !== binding.dev || identity.ino !== binding.ino)) {
+      throw new Error("provider directory was replaced");
+    }
+    if (external) {
+      const { uid, mode } = fs.fstatSync(dir);
+      if (uid !== login.loginIdentity.uid || (mode & 0o022)) {
+        throw new Error("external Codex directory must be owned by the factory account and deny group and other write access");
+      }
+    }
+    return { dir, identity };
+  } catch (error) {
+    fs.closeSync(dir);
+    throw error;
+  }
+}
+
+function isLocalCredentialTarget(dir, target) {
   if (target.endsWith("/")) return false;
-  // Absolute links may traverse the configured home alias. Only inspect the parent
-  // through that path. Open the credential itself through the verified descriptor.
-  const parent = fs.statSync(path.dirname(target), { bigint: true, throwIfNoEntry: false });
+  // Keep the link's original traversal, including relative '..' and home aliases.
+  // Open the file itself through the verified directory descriptor.
+  const parentPath = path.dirname(target);
+  const parent = fs.statSync(path.isAbsolute(target) ? parentPath : `${fdPath(dir)}/${parentPath}`,
+    { bigint: true, throwIfNoEntry: false });
   const directory = fs.fstatSync(dir, { bigint: true });
   return parent?.dev === directory.dev && parent.ino === directory.ino;
 }
@@ -64,7 +87,7 @@ function withLoginFile(dir, name, visit, credentialUid) {
       const target = fs.readlinkSync(`${fdPath(dir)}/${name}`);
       name = path.basename(target);
       if (!name || name === "." || name === ".." || name === "auth.json.lock" ||
-          !isLocalCredentialTarget(dir, target, name)) {
+          !isLocalCredentialTarget(dir, target)) {
         throw new Error("expected a credential symlink to a file in the same directory");
       }
       let next;
@@ -129,29 +152,29 @@ export function validateLogin(login, provider) {
       const folder = path.dirname(file);
       let dir = home;
       try {
-        const configured = path.join(login.factoryHome, folder);
-        let resolved = configured;
+        let targetFolder = folder;
         if (folder !== ".") {
           const binding = targets.directory;
-          if (binding) resolved = path.join(login.factoryHome, binding.path);
+          if (binding) targetFolder = binding.path;
           else {
-            const configuredEntry = fs.lstatSync(`${fdPath(home)}/${folder}`, { throwIfNoEntry: false });
+            const configured = `${fdPath(home)}/${folder}`;
+            const configuredEntry = fs.lstatSync(configured, { throwIfNoEntry: false });
             if (!configuredEntry) continue;
-            if (configuredEntry.isSymbolicLink()) resolved = fs.realpathSync(configured);
+            if (configuredEntry.isSymbolicLink()) {
+              const resolved = fs.realpathSync.native(configured);
+              const relative = path.relative(login.factoryHome, resolved);
+              targetFolder = relative === ".." || relative.startsWith("../") ? resolved : relative;
+            }
           }
-          const relative = path.relative(login.factoryHome, resolved);
-          dir = openProviderDirectory(home, relative);
-          const identity = directoryIdentity(dir);
-          if (binding && (identity.dev !== binding.dev || identity.ino !== binding.ino)) {
-            throw new Error("provider directory was replaced");
-          }
-          targets.directory = { path: relative, ...identity };
+          const opened = openBoundProviderDirectory(home, login, provider, targetFolder, binding);
+          dir = opened.dir;
+          targets.directory = { path: targetFolder, ...opened.identity };
         }
         const credentialUid = lock ? undefined : login.loginIdentity.uid;
         let name = path.basename(file);
         try { withLoginFile(dir, name, (_entry, _st, target) => { name = target; }, credentialUid); }
         catch (error) { if (error.code !== "ENOENT") throw error; }
-        const target = path.relative(login.factoryHome, path.join(resolved, name));
+        const target = path.join(targetFolder, name);
         if (target !== file) targets[file] = target;
       } catch (error) {
         throw new Error(`Unsafe ${provider} sign-in ${file}: ${error.code || error.message}`);
@@ -194,11 +217,7 @@ export function restoreLogins(login, provider, targets = {}) {
           const target = targets[file] || file;
           const expectedFolder = binding?.path || folder;
           if (path.dirname(target) !== expectedFolder) throw new Error("credential target is outside its directory");
-          if (folder !== ".") dir = openProviderDirectory(home, expectedFolder);
-          if (binding) {
-            const { dev, ino } = directoryIdentity(dir);
-            if (dev !== binding.dev || ino !== binding.ino) throw new Error("provider directory was replaced");
-          }
+          if (folder !== ".") dir = openBoundProviderDirectory(home, login, provider, expectedFolder, binding).dir;
           withLoginFile(dir, path.basename(target), (entry, st) => {
             if (path.basename(target) !== path.basename(file) && st.uid !== 0 && st.uid !== uid) {
               throw new Error("credential target belongs to a different user");

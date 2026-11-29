@@ -616,6 +616,14 @@ test("privileged routes restore replaced sign-ins through an absolute factory-ho
   await checkRecoveryLayout("absolute home alias");
 });
 
+test("privileged routes restore replaced sign-ins through a relative same-directory link", async () => {
+  await checkRecoveryLayout("relative credential link");
+});
+
+test("privileged routes restore replaced sign-ins behind an external Codex directory link", async () => {
+  await checkRecoveryLayout("external directory link");
+});
+
 async function checkRecoveryLayout(layout) {
   const { loginFixture } = await import("./login-fixture.mjs");
   const { prepareLogin, validateLogin } = await import("../login-files.mjs");
@@ -640,9 +648,12 @@ async function checkRecoveryLayout(layout) {
       await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
         if (!privileged) return;
         const dotCodex = path.join(home, ".codex");
-        const directoryLink = layout === "directory link";
+        const externalDirectory = layout === "external directory link";
+        const directoryLink = layout === "directory link" || externalDirectory;
         const absoluteAlias = layout === "absolute home alias";
-        const directory = directoryLink ? path.join(home, "credentials", "codex") : dotCodex;
+        const relativeLink = layout === "relative credential link";
+        const directory = externalDirectory ? path.join(root, "codex storage")
+          : directoryLink ? path.join(home, "credentials", "codex") : dotCodex;
         fs.mkdirSync(directory, { recursive: true, mode: 0o755 });
         const target = path.join(directory, directoryLink ? "auth.json" : "shared.json");
         const lock = path.join(directory, "auth.json.lock");
@@ -656,15 +667,13 @@ async function checkRecoveryLayout(layout) {
         fs.writeFileSync(target, "before", { mode: 0o600 });
         if (directoryLink) {
           fs.chownSync(target, uid, gid);
-          fs.symlinkSync(alternate, dotCodex);
-          assert.throws(() => validateLogin(prepareLogin({ factoryHome: alias, factoryUser: user }), "codex"),
-            /provider directory is outside the factory home/);
-          fs.unlinkSync(dotCodex);
-          fs.symlinkSync("credentials/codex", dotCodex);
+          fs.symlinkSync(externalDirectory ? directory : "credentials/codex", dotCodex);
         } else {
           const credential = path.join(dotCodex, "auth.json");
-          if (absoluteAlias) {
+          if (absoluteAlias || relativeLink) {
             fs.chownSync(target, uid, gid);
+          }
+          if (absoluteAlias) {
             fs.mkdirSync(path.join(alternate, ".codex"));
             const outsideTarget = path.join(alternate, ".codex", "shared.json");
             fs.writeFileSync(outsideTarget, "outside", { mode: 0o644 });
@@ -674,14 +683,23 @@ async function checkRecoveryLayout(layout) {
               /expected a credential symlink to a file in the same directory/);
             assert.deepEqual(metadata(outsideTarget), outsideBefore);
             fs.unlinkSync(credential);
-          } else {
+          } else if (!relativeLink) {
             assert.equal(fs.statSync(target).uid, 0);
           }
-          fs.symlinkSync(absoluteAlias ? path.join(alias, ".codex", "shared.json") : target, credential);
+          const link = absoluteAlias ? path.join(alias, ".codex", "shared.json")
+            : relativeLink ? "../.codex/shared.json" : target;
+          fs.symlinkSync(link, credential);
         }
         const before = [metadata(unrelated), metadata(outsideCredential)];
         const lockInode = fs.statSync(lock).ino;
         const originalInode = fs.statSync(target).ino;
+        const factoryRead = () => spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))",
+          path.join(dotCodex, "auth.json")], { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+        if (externalDirectory || relativeLink) {
+          const read = factoryRead();
+          assert.equal(read.status, 0, read.stderr);
+          assert.equal(read.stdout, "before");
+        }
         let hook, invoked = false;
         const launch = (_cmd, args) => {
           hook = args.find(arg => arg.startsWith("ExecStopPost="))
@@ -694,6 +712,8 @@ async function checkRecoveryLayout(layout) {
             fs.unlinkSync(dotCodex);
             fs.symlinkSync(alternate, dotCodex);
           }
+          const link = path.join(env.CODEX_HOME, "auth.json");
+          assert.equal(fs.readlinkSync(link), target);
           const result = spawnSync(process.execPath, ["-e", standIn, target, String(status)],
             { env, cwd: "/", encoding: "utf8", timeout: 5000 });
           assert.equal(result.status, status, result.stderr);
@@ -703,6 +723,25 @@ async function checkRecoveryLayout(layout) {
         };
         const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_HOME: alias, FACTORY_USER: user };
         const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(root, "repair"), FACTORY_HOME: alias, FACTORY_USER: user };
+        if (externalDirectory) {
+          const check = async () => {
+            const world = { actLogins: { codex: {} } };
+            await housekeep({ ACT: a }, world, {
+              root: false,
+              signinCheck: (act, provider, _, login, targets) => signinCheck(act, provider, refresh, login, targets),
+            });
+            assert.equal(world.actLoginsRepaired?.includes("codex") ?? false, false);
+            assert.equal(invoked, false);
+            assert.equal(fs.statSync(target).ino, originalInode);
+          };
+          await check(); // The external directory is still owned by root.
+          fs.chownSync(directory, uid, gid);
+          for (const mode of [0o775, 0o757]) {
+            fs.chmodSync(directory, mode);
+            await check();
+          }
+          fs.chmodSync(directory, 0o755);
+        }
         if (route === "repair") {
           const unit = "factory-repair-layout-1";
           assert.ok(repair.launchRepair(cfg, unit, "codex", "why", "", launch));
@@ -727,6 +766,14 @@ async function checkRecoveryLayout(layout) {
         if (hook && directoryLink) {
           fs.chownSync(target, 0, 0);
           const [node, ...args] = hook;
+          if (externalDirectory) {
+            fs.chmodSync(directory, 0o775);
+            const refused = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+            assert.equal(refused.status, 1);
+            assert.match(refused.stderr, /external Codex directory must be owned by the factory account/);
+            assert.equal(fs.statSync(target).uid, 0);
+            fs.chmodSync(directory, 0o755);
+          }
           const stopped = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
           assert.equal(stopped.status, 0, stopped.stderr);
           assert.equal(fs.statSync(target).uid, uid);
@@ -745,8 +792,7 @@ async function checkRecoveryLayout(layout) {
           fs.unlinkSync(dotCodex);
           fs.symlinkSync(directory, dotCodex);
         }
-        const read = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))",
-          path.join(dotCodex, "auth.json")], { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+        const read = factoryRead();
         assert.equal(read.status, 0, read.stderr);
         assert.equal(read.stdout, "refreshed");
         assert.deepEqual([metadata(unrelated), metadata(outsideCredential)], before);

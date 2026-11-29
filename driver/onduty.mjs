@@ -272,7 +272,8 @@ export function linkLogins(factoryHome, actDir, provider, now = Date.now(), targ
   const home = loginHome(actDir, provider); fs.mkdirSync(home, { recursive: true });
   const out = [];
   for (const [from, to] of LOGIN_FILES[provider] || []) {
-    const target = path.posix.join(factoryHome, targets[from] || from), link = path.join(home, to);
+    const file = targets[from] || from;
+    const target = path.isAbsolute(file) ? file : path.join(factoryHome, file), link = path.join(home, to);
     let st = null; try { st = fs.lstatSync(link); } catch { /* not there */ }
     if (st && st.isSymbolicLink() && path.resolve(fs.readlinkSync(link)) === path.resolve(target)) { out.push({ file: to, did: "kept" }); continue; }
     let aside = null;

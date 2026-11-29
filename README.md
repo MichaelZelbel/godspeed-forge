@@ -132,13 +132,16 @@ no AI runs of its own, and its notices go to the owner's Godspeed. A `driver.jso
 written over.
 
 For privileged acting runs, repair runs and automatic sign-in checks, `server.factory_home` must be an absolute
-path. It may point through a symlink to a directory owned by the factory account. Keep that resolved directory in place while runs are active.
-The `.codex` and `.claude` directories may link to directories inside the resolved factory home. Keep the
-resolved provider directory in place while runs are active. A sign-in file may link to a regular file
-with a single hard link in that same directory, owned by the factory account or by root. An absolute
-link may go through the configured factory-home alias when it resolves to that same directory. The Codex
-refresh lock must be a regular file with a single link when present. The driver links to the shared
-sign-in and restores factory ownership and mode 0600 after the run.
+path. It may point through a symlink to a directory owned by the factory account or root. Keep that
+resolved directory in place while runs are active.
+The `.codex` and `.claude` directories may link to directories inside the resolved factory home. A `.codex`
+link may also go outside the home if the resolved directory belongs to the factory account and grants no
+group or other write access. Keep the resolved provider directory in place while runs are active.
+A sign-in file may link to a regular file with a single hard link in that same directory, owned by the
+factory account or by root. Relative links and absolute links through the configured factory-home alias
+are supported when the target is in that same directory. The Codex refresh lock must be a regular file
+with a single link when present. The driver links to the shared sign-in and restores factory ownership
+and mode 0600 after the run.
 
 ## Watching the factory
 
