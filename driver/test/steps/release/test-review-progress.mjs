@@ -28,7 +28,7 @@ async function look(latest, verify, parkNote = "PR #612 reached two review send-
   const pr = { number: 612, url: `${url}/pull/612`, state: "OPEN", labels: ["needs-owner"], parkedAt: ago(1),
     comments: [review(3, ["blocks", "blocks"]), latest] };
   const it = { number: 609, url: `${url}/issues/609`, title: "Release item", state: "OPEN", labels: ["beta.25", "needs-owner"],
-    parkedAt: ago(1), comments: [comment(ago(1), parkNote)], prs: [pr] };
+    parkedAt: ago(1), comments: parkNote ? [comment(ago(1), parkNote)] : [], prs: [pr] };
   const writes = [];
   let amendment;
   const saved = process.env.FD_TRUSTED_LOGINS;
@@ -105,5 +105,37 @@ test("an unreadable newest review leaves the item to the existing dead-end cut",
   look(comment(ago(2), "Loop review: sent back (route: continue)\n\nNo disposition table."), existingCut));
 test("a product park stays on the existing path even when blockers fell", () =>
   look(review(2, ["blocks"]), existingCut, "Needs an owner decision on whether to change the product's layout."));
+
+function holdRemains(result) {
+  assert.equal(result.writes.filter(write => /^Manager decision/.test(write.body || "")).length, 0);
+  assert.equal(result.writes.filter(write => write.target.endsWith("/labels/needs-owner")).length, 0);
+  assert.ok(result.decisions.every(d => !d.reviewProgress));
+  assert.ok(result.it.labels.includes("needs-owner"));
+  assert.ok(result.pr.labels.includes("needs-owner"));
+}
+
+const mixedReview = comment(ago(1), review(1, ["blocks", "accepted"]).body.replace(
+  "Loop review: sent back (route: continue)",
+  "Loop review: needs owner (route: continue)\n\nPR #612 reached two review send-backs. Michael must decide whether to change the product layout.",
+));
+
+test("a review that parks for both the cap and a product decision keeps both holds", () =>
+  look(mixedReview, holdRemains, null));
+
+test("a standalone cap note does not override a product hold in the review", () =>
+  look(mixedReview, holdRemains));
+
+test("a cap-only attempt park authorizes another lap", () =>
+  look(review(2, ["blocks", "accepted"]), freshCap, "PR #612 reached the loop cap after three attempts."));
+
+test("a cap note for another pull request keeps both holds", () =>
+  look(review(2, ["blocks", "accepted"]), holdRemains, "PR #613 reached two review send-backs."));
+
+test("a falling blocker count without a park reason keeps both holds", () =>
+  look(review(2, ["blocks", "accepted"]), holdRemains, null));
+
+test("a park note naming the cap and another reason keeps both holds", () =>
+  look(review(2, ["blocks", "accepted"]), holdRemains,
+    "PR #612 reached two review send-backs. Michael must decide whether to change the product layout."));
 
 await runCases();

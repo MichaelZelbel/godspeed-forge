@@ -293,7 +293,9 @@ function reviewBlockers(body) {
 }
 
 const progressMarker = "review-progress:";
-const capNote = /\b(?:hit|reached|exhausted|at)\b[^.\n]{0,50}\b(?:(?:send[- ]backs?|attempts?|retries|retry)\s+(?:cap|limit)|(?:\d+|two|three)\s+(?:review\s+)?(?:send[- ]backs?|attempts?))\b/i;
+// A standalone park note can establish the reason. Arbitrary prose that mentions
+// the cap can also carry a question or another hold and must stay on the normal path.
+const capOnlyPark = /^PR #([1-9]\d*) reached (?:the loop cap after )?(?:two review send-backs|2 review send-backs|three attempts|3 attempts)\.(?:\s+Authorize another correction lap\.)?$/i;
 
 function progressLap(it, now, productChoices) {
   if (it.state !== "OPEN" || productChoices[it.number]) return null;
@@ -310,19 +312,20 @@ function progressLap(it, now, productChoices) {
   const reviews = comments.filter(c => /^\s*Loop review:/i.test(c.body || ""));
   const [before, latest] = reviews.slice(-2);
   if (!before || !latest || ![before, latest].every(c => (pr.comments || []).includes(c))) return null;
-  const park = parked.map(target => target.parkedAt).sort()[0];
-  const note = comments.filter(c => c.createdAt >= park && !/^\s*Loop claim\b/i.test(c.body || "")
-    && (!reviews.includes(c) || /^\s*Loop review:\s*needs owner\b/i.test(c.body || ""))
-    && !String(c.body || "").includes(MARKER_PREFIX + progressMarker)).at(-1);
-  if (!note || note.createdAt < latest.createdAt || !capNote.test(note.body || "")) return null;
-  if (/^\s*(?:Owner|Manager) (?:decision|question)\b/i.test(note.body || "")) return null;
-  if (reviews.some(c => c.createdAt >= before.createdAt && /^\s*Loop review:\s*needs owner\b/i.test(c.body || "") && c !== note)) return null;
+  // A needs-owner review is a standing hold even if a separate note mentions the cap.
+  if (reviews.some(c => c.createdAt >= before.createdAt && /^\s*Loop review:\s*needs owner\b/i.test(c.body || ""))) return null;
+  const park = parked.map(target => target.parkedAt).sort().at(-1);
+  const notes = comments.filter(c => c.createdAt >= latest.createdAt && !reviews.includes(c)
+    && !/^\s*Loop claim\b/i.test(c.body || "")
+    && !(c.body || "").startsWith(MANAGER_HEADING + ": The last review reduced the blocking findings from "));
+  const [note] = notes;
+  if (notes.length !== 1 || note.createdAt < park || Number(capOnlyPark.exec((note.body || "").trim())?.[1]) !== pr.number) return null;
   const from = reviewBlockers(before.body), to = reviewBlockers(latest.body);
   if (from === null || to === null || to >= from) return null;
   const marker = markerOf(progressMarker + sha(JSON.stringify([it.number, pr.number, note.createdAt, latest.createdAt, latest.url])));
   // A later park must bring new review evidence. Copies of this decision can only finish the same park.
   if (comments.some(c => /^\s*(?:Owner|Manager) decision\b/i.test(c.body || "") && c.createdAt >= latest.createdAt &&
-    (!c.body.includes(marker) || c.createdAt < parked.map(target => target.parkedAt).sort().at(-1)))) return null;
+    (!c.body.includes(marker) || c.createdAt < park))) return null;
   return { it, pr, targets, parked, from, to, marker };
 }
 
