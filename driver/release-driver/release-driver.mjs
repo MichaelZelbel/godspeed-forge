@@ -66,7 +66,7 @@ import { fileURLToPath } from "node:url";
 import { ownerLogin, isTrusted, blockerRefs, loopWords, capState, codexTrouble, TROUBLE_WORDS, secondCheck, codexJson, forgeArgv, tell, askMichael, pruneQuestions, trustLook, landingLook, genuineRelay, firstWithMarker, asManagerDecision, asQuestion, ownerHeaded, ownerOnlyReason, MANAGER_HEADING, KEEP_CHECKS_DECISION, technicalWords } from "./release-driver-owner-steps.mjs";
 import { isProtected as guardIsProtected, DECISION_BODY } from "./release-driver-guard.mjs";
 import { readDeferrals } from "../steps/release/scope-amendment.mjs";
-import { cutLook, routedToDeadEnd, factoryFacts, recordsToken } from "./release-driver-cut.mjs";
+import { cutLook, routedToDeadEnd, factoryFacts, recordsToken, ticketItem } from "./release-driver-cut.mjs";
 import { rewriteReleaseDependencies } from "./release-dependencies.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -833,13 +833,13 @@ export function releaseDependencyMembers(plan, { text, ticketNames }) {
       amendment.amendments.some(entry => !Array.isArray(entry?.deferredTickets))))) {
     throw new Error("scope-amendment.json has no valid ticket list");
   }
-  const files = ticketNames().map(file => path.basename(file));
+  const files = ticketNames().map(file => path.basename(file)).filter(file => file.endsWith(".md"));
   const { deferred, problems } = readDeferrals(amendment, { ...plan, ticketNames: files });
   if (problems.length) throw new Error(problems.join(". "));
   for (const file of deferred) {
-    const item = /^(\d+)[-_]/.exec(file)?.[1];
-    if (!files.includes(file) || !mapping[Number(item)]) throw new Error(`scope amendment names an unmapped ticket: ${file}`);
-    members.delete(mapping[Number(item)]);
+    const issue = files.includes(file) ? mapping[ticketItem(file)] : null;
+    if (!issue) throw new Error(`scope amendment names an unmapped ticket: ${file}`);
+    members.delete(issue);
   }
   return members;
 }

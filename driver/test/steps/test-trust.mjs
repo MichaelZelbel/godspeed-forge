@@ -131,7 +131,7 @@ testCase("the installed trust step reconciles approved release issues after trus
   const deferral = deferredTickets => ({ release: id, version: "1.2.3", approvedBy: "the owner",
     words: "Move these tickets to the next release.", approvedAt: "2026-11-22", approvalRef: "owner approval", deferredTickets });
   fs.writeFileSync(path.join(dir, "tickets", "03-deferred.md"), "Ticket");
-  fs.writeFileSync(path.join(dir, "tickets", "01-peer.md"), "Ticket");
+  fs.writeFileSync(path.join(dir, "tickets", "01peer.md"), "Ticket");
   fs.writeFileSync(scope, JSON.stringify(deferral(["03-deferred.md"])));
   const newer = path.join(releases, "acme-1.2.4-next");
   fs.mkdirSync(path.join(newer, "plan.md"), { recursive: true });
@@ -200,9 +200,12 @@ testCase("the installed trust step reconciles approved release issues after trus
   fs.mkdirSync(scope);
   await look();
   fs.rmdirSync(scope);
-  fs.writeFileSync(scope, JSON.stringify({ amendments: [{ deferredTickets: ["01-peer.md"] }] }));
+  fs.writeFileSync(scope, JSON.stringify({ amendments: [{ deferredTickets: ["01peer.md"] }] }));
   await look();
-  fs.writeFileSync(scope, JSON.stringify({ amendments: [deferral(["01-peer.md", "03-deferred.md"])] }));
+  fs.writeFileSync(path.join(dir, "tickets", "01peer.txt"), "An unrelated file");
+  fs.writeFileSync(scope, JSON.stringify(deferral(["01peer.txt"])));
+  await look();
+  fs.writeFileSync(scope, JSON.stringify({ amendments: [deferral(["01peer.md", "03-deferred.md"])] }));
   fs.renameSync(path.join(dir, "tickets"), path.join(dir, "tickets-hold"));
   await look();
   fs.renameSync(path.join(dir, "tickets-hold"), path.join(dir, "tickets"));
