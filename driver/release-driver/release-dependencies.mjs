@@ -41,7 +41,7 @@ function linkRepository(destination, repo, issue) {
     : undefined;
 }
 
-function rewriteReferences(text, repo, self, peers, moved) {
+function rewriteReferences(text, repo, self, peers, moved, inLabel = false) {
   const tokens = new RegExp(TOKEN);
   const move = (ref, qualified, number, linked) => {
     const n = Number(number);
@@ -49,15 +49,16 @@ function rewriteReferences(text, repo, self, peers, moved) {
     moved.add(n);
     return linked ? ref.replace("#", "&num;") : "";
   };
+  const rewrite = (span, linked) => span.replace(HASH, (ref, qualifier, number) => move(ref, qualifier, number, linked));
   let output = "", cursor = 0;
   for (let match; (match = tokens.exec(text));) {
     const token = match[0];
-    let end = tokens.lastIndex, link;
+    let end = tokens.lastIndex, link, labelEnd;
     const bracketed = token.endsWith("[");
     if (bracketed) {
-      const close = closingDelimiter(text, end - 1, "[", "]");
-      if (close < 0) continue;
-      end = close + 1;
+      labelEnd = closingDelimiter(text, end - 1, "[", "]");
+      if (labelEnd < 0) continue;
+      end = labelEnd + 1;
       if (text[end] === "(") {
         link = inlineDestination(text, end);
         if (link) end = link.end;
@@ -68,15 +69,19 @@ function rewriteReferences(text, repo, self, peers, moved) {
     } else if (!token.match(/^(?:[\w.-]+\/[\w.-]+)?#/)) {
       link = { start: match.index, stop: end, destination: token };
     }
-    const rewrite = (span, linked) => span.replace(HASH, (ref, qualifier, number) => move(ref, qualifier, number, linked));
     output += text.slice(cursor, match.index);
     if (link && linkRepository(link.destination, repo, self) === repo) {
-      output += rewrite(text.slice(match.index, link.start), true);
-      output += text.slice(link.start, link.stop).replace(/#(\d+)/g, (ref, number) => move(ref, undefined, number, true));
+      if (bracketed) {
+        output += token + rewriteReferences(text.slice(match.index + token.length, labelEnd), repo, self, peers, moved, true);
+        output += text.slice(labelEnd, link.start);
+      }
+      const destination = text.slice(link.start, link.stop);
+      const fragment = destination.indexOf("#");
+      output += fragment < 0 ? destination : destination.slice(0, fragment) + rewrite(destination.slice(fragment), true);
       output += rewrite(text.slice(link.stop, end), true);
     } else {
       const span = text.slice(match.index, end);
-      output += link || bracketed ? span : rewrite(span, false);
+      output += link || bracketed ? span : rewrite(span, inLabel);
     }
     tokens.lastIndex = cursor = end;
   }

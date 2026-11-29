@@ -545,6 +545,9 @@ test("same-release dependencies become merge notes during filing and outside blo
   const localWithOutsideTitle = rewrite(`Depends on: [#679](https://github.com/${REPO}/issues/679 "other/repo#679"), #777`);
   assert.deepEqual(localWithOutsideTitle.moved, [679]);
   assert.deepEqual(pickerDependencies(localWithOutsideTitle.body), [679, 777]);
+  const localWithOutsideImage = rewrite(`Depends on: [#679 ![#679](https://github.com/other/repo/issues/679)](/${REPO}/issues/679), #777`);
+  assert.deepEqual(localWithOutsideImage.moved, [679]);
+  assert.deepEqual(pickerDependencies(localWithOutsideImage.body), [679, 777]);
   for (const saved of [
     "Merges after: #679 (same release, builds now) <!-- forge:release-dependency -->",
     "Build order guidance <!-- forge:release-dependency:#679 -->",
