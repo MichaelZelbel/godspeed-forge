@@ -90,9 +90,9 @@ function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 
           }
         }
         // Annotated references, bracketed lists, and literal brackets may have no destination.
-        const annotated = token === "[" && /^(?:[\w.-]+\/[\w.-]+)?#\d+\s+\(/.test(label.trim());
+        const issueReference = token === "[" && /#\d+/.test(label);
         if (!definitions.has(referenceKey(label)) &&
-            (annotated || inLabel || /[,;]|\band\b/i.test(label) || text[match.index - 1] === "\\")) {
+            (issueReference || inLabel || /[,;]|\band\b/i.test(label) || text[match.index - 1] === "\\")) {
           link = { destination: `https://github.com/${repo}/issues/${self}` };
         }
       }
