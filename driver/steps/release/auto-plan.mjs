@@ -557,7 +557,7 @@ export function ticketPointsIntoPlans(body, recordsRepo = null) {
 export function recordsRepoName(root) {
   if (!root) return null;
   const r = gitIn(root, ["remote", "get-url", "origin"]);
-  const m = r.code === 0 ? r.out.trim().match(/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?$/i) : null;
+  const m = r.code === 0 ? r.out.trim().match(/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/*$/i) : null;
   return m ? m[1] : null;
 }
 
