@@ -63,7 +63,7 @@ async function look(latest, verify, parkNote = "PR #612 reached two review send-
   }
 }
 
-test("fewer blockers authorize another lap before the cut", () => look(review(2, ["blocks", "rechecked"]), ({ writes, amendment, decisions, it, pr }) => {
+function freshCap({ writes, amendment, decisions, it, pr }) {
   assert.equal(amendment, undefined);
   assert.deepEqual(writes.map(write => [write.method, write.target.split("/issues/")[1]]), [
     ["POST", "609/comments"], ["POST", "612/comments"],
@@ -75,7 +75,20 @@ test("fewer blockers authorize another lap before the cut", () => look(review(2,
   assert.deepEqual(it.labels, ["beta.25"]);
   assert.deepEqual(pr.labels, []);
   assert.equal(decisions.filter(d => d.kind === "decided" && d.handled && d.reviewProgress).length, 1);
-}));
+}
+
+test("fewer blockers authorize another lap before the cut", () =>
+  look(review(2, ["blocks", "rechecked"]), freshCap));
+
+test("a published issue reference still allows a drop from two blockers to one to authorize another lap", () =>
+  look(comment(ago(2), [
+    "Loop review: sent back (route: continue)", "",
+    "## Dispositions",
+    "| Line | Action | Note |",
+    "|---|---|---|",
+    "| H1 | issue #108 | INCOMPLETE as on main |",
+    "| D1 | blocks | Evidence for the remaining blocker |",
+  ].join("\n")), freshCap));
 
 function existingCut({ writes, amendment, decisions }) {
   assert.deepEqual(amendment.deferredTickets, ["02-item.md"]);

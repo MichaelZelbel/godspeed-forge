@@ -286,7 +286,7 @@ function reviewBlockers(body) {
     while (i + 1 < lines.length && lines[i + 1].includes("|")) rows.push(cells(lines[++i]));
     if (!rows.length || rows.some(row => row.length !== header.length)) return null;
     const actions = rows.map(row => row[action].replace(/[*`]/g, "").toLowerCase());
-    if (actions.some(value => !["blocks", "rechecked", "pre-existing", "issue"].includes(value))) return null;
+    if (actions.some(value => !/^(?:blocks|rechecked|pre-existing|issue(?:\s+#[1-9]\d*)?)$/.test(value))) return null;
     counts.push(actions.filter(value => value === "blocks").length);
   }
   return counts.length === 1 ? counts[0] : null;
