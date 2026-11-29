@@ -89,6 +89,7 @@ export function findDeadEnds({ planId, world, decisions, prereqs = {}, now, rele
   const mergedAfter = (it, t) => prsOf(it).some(p => p.merged && p.mergedAt && Date.parse(p.mergedAt) > t);
   const newSince = (it, t) => {
     if (mergedAfter(it, t)) return "a merge";
+    if (entries(it.number).some(d => d.reviewProgress && d.handled && Date.parse(d.at) > t)) return "a new lap";
     if (prsOf(it).some(p => p.state === "OPEN" && p.lastCommitAt && Date.parse(p.lastCommitAt) > t)) return "a commit";
     const reviews = [...(it.comments || []), ...prsOf(it).flatMap(p => p.comments || [])].filter(c => isTrusted(c.author) && /^\s*Loop review:/i.test(c.body || "") && Date.parse(c.createdAt) > t);
     return reviews.length ? "a loop review" : "";
