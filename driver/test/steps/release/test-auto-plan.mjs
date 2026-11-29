@@ -556,9 +556,11 @@ test("same-release dependencies become merge notes during filing and outside blo
   const bracketedLocal = rewrite(bracketed);
   assert.deepEqual(bracketedLocal.moved, [679]);
   assert.equal(canBuild(bracketedLocal.body, new Set([679])), true);
-  const bracketedForeign = `${bracketed}\n\n[#679]: https://github.com/other/repo/issues/679`;
-  assert.equal(rewrite(bracketedForeign).body, bracketedForeign);
-  assert.equal(canBuild(bracketedForeign, new Set([679])), false);
+  for (const space of [" ", "\n  "]) {
+    const bracketedForeign = `${bracketed}\n\n[#679]:${space}https://github.com/other/repo/issues/679`;
+    assert.equal(rewrite(bracketedForeign).body, bracketedForeign);
+    assert.equal(canBuild(bracketedForeign, new Set([679])), false);
+  }
   for (const [ref, definition, keepsWait] of [
     ["[peer #679][local]", `[local]: ${local}`, false],
     ["[peer #679][]", `[peer #679]: ${local}`, false],

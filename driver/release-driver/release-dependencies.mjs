@@ -153,9 +153,7 @@ export function rewriteReleaseDependencies(body, peers, repo, self, members) {
   const lines = body.split(/(\r?\n)/);
   const origins = new Set(lines.flatMap(line => markedNotes(line).map(note => note.issue)));
   const definitions = new Map();
-  for (const line of lines) {
-    const definition = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/.exec(line);
-    if (!definition) continue;
+  for (const definition of body.matchAll(/^ {0,3}\[([^\]\r\n]+)\]:[ \t]*(?:\r?\n[ \t]*(?!\[))?(?:<([^>\r\n]+)>|(\S+))/gm)) {
     const key = referenceKey(definition[1]);
     if (!definitions.has(key)) definitions.set(key, definition[2] || definition[3]);
   }
