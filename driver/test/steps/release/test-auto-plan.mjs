@@ -1,4 +1,4 @@
-// test cases: 35
+// test cases: 36
 import "./settings-fixture.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,6 +9,9 @@ import { spawnSync } from "node:child_process";
 import * as P from "../../../steps/release/auto-plan.mjs";
 import * as A from "../../../steps/release/auto-stage.mjs";
 import { PRODUCT_REPO } from "../../../steps/release/staging.mjs";
+
+import { canBuild, pickerDependencies } from "../../release-dependencies-fixture.mjs";
+import { rewriteReleaseDependencies } from "../../../release-driver/release-dependencies.mjs";
 
 const REPO = PRODUCT_REPO;
 const plan = ({ version = "2.0.0-beta.26", status = "approved by Michael on 2026-11-16", issues = "item 1 #679, 2 #590, 3 #667", notDo = "- Contract switching (#379), one home (#90): each still needs Michael's answer.\n- The factory's Telegram questions (#600).", repo = REPO } = {}) =>
@@ -309,13 +312,17 @@ function world({ staged = ready("2.0.0-beta.26"), codexOut = GOOD(), proposed = 
         issues.push(made);
         return { number: made.number };
       }
+      const n = /\/issues\/(\d+)$/.exec(p)?.[1];
+      const current = issues.find(i => i.number === Number(n));
+      if (method === "GET" && current) return { ...current };
+      if (method === "PATCH" && current) Object.assign(current, body);
       return {};
     },
     comments: async () => [],
     ensureLabel: async (name) => calls.labels.push(name),
     notify: (n) => calls.notices.push(n),
   };
-  return { ctx, files, calls, log, state, tick: (ms) => (now += ms) };
+  return { ctx, files, calls, log, state, issues, tick: (ms) => (now += ms) };
 }
 
 test("the full look: it adopts the proposed beta.27, files it in place, and tells him once", async () => {
@@ -438,6 +445,64 @@ test("a new issue is opened for an item without one, and a crash in the filing r
   assert.equal(w.calls.codex.length, 1);
   assert.equal(w.calls.gh.filter((c) => c.method === "POST" && /\/issues$/.test(c.p)).length, 1);
   assert.match(w.calls.commits[0].changes["releases/godspeed-2.0.0-beta.27-sees-it-through/plan.md"], /Issues: item 1 #679, 2 #590, 3 #9\d\d/);
+});
+
+test("same-release dependencies become merge notes during filing and outside blockers remain effective", async () => {
+  const out = GOOD();
+  out.items = [
+    item(1, { issue: "new", depends_on: "item 2 and #888 (context #679)", body: BODY("- **Depends on:** #679\n\n") }),
+    item(2, { issue: "new", sources: ["#697"] }),
+    item(3, { issue: "new", sources: ["deferred:02-chat-says-refused-key.md"], depends_on: "#679, #888", body: BODY("- **Depends on:** #679, #777\n\n") }),
+    item(4),
+  ];
+  const w = world({ codexOut: out });
+  const originalGh = w.ctx.gh;
+  let failPatch = true;
+  w.ctx.gh = (method, url, body) => {
+    if (method === "PATCH" && failPatch) {
+      failPatch = false;
+      throw new Error("patch refused");
+    }
+    const result = originalGh(method, url, body);
+    if (method === "POST" && url.endsWith("/issues") && result.number === 901) {
+      w.issues.find(i => i.number === 901).body += "Owner edit.\n";
+    }
+    return result;
+  };
+  await assert.rejects(P.autoPlan(w.ctx), /patch refused/);
+  assert.equal(w.calls.gh.filter(c => c.p.endsWith("/labels")).length, 0);
+  const [trigger] = Object.values(w.state.triggers);
+  trigger.opened = {};
+  assert.equal((await P.autoPlan(w.ctx)).outcome, "started", w.log.join("\n"));
+  const creates = w.calls.gh.filter(c => c.method === "POST" && c.p.endsWith("/issues"));
+  assert.equal(creates.length, 3);
+  const [first, second, third] = creates.map(c => c.body.body);
+  assert.match(first, /Merges after: plan item 2 /);
+  assert.match(first, /Depends on: #888 \(context #679\)\. Repository:/);
+  assert.match(first, /Merges after: #679 /);
+  assert.deepEqual(pickerDependencies(third), [777]);
+  assert.equal(third.match(/Merges after: #679 /g).length, 1);
+  const patch = w.calls.gh.find(c => c.method === "PATCH");
+  assert.ok(patch && w.calls.gh.indexOf(patch) < w.calls.gh.findIndex(c => c.p.endsWith("/labels")));
+  assert.match(patch.body.body, /Merges after: #902 /);
+  assert.match(patch.body.body, /<!-- auto-plan:.*:item-1 -->\nOwner edit\./);
+  const open = new Set([679, 901, 902, 903, 777, 888]);
+  assert.deepEqual([patch.body.body, second, third].map(body => canBuild(body, open)), [true, true, false]);
+  const final = Object.values(w.calls.commits[0].changes).find(body => body?.includes("plan item 1). Size:"));
+  assert.match(final, /Merges after: #902 /);
+  assert.deepEqual(pickerDependencies(final), []);
+
+  const source = "Before\r\n- **Depends on:** #679, other/repo#679, #777 (owner context)\r\nMerges after: #679 (same release, builds now)\r\nAfter";
+  const rewrite = body => rewriteReleaseDependencies(body, new Set([679, 901]), REPO, 901);
+  const changed = rewrite(source);
+  assert.equal(changed.body, source.replace("** #679, ", "** "));
+  assert.deepEqual(pickerDependencies(changed.body), [679, 777]);
+  assert.deepEqual(rewrite(changed.body), { body: changed.body, moved: [] });
+  const linked = rewrite(`Depends on: [#679](https://github.com/${REPO}/issues/679), [#679](https://github.com/other/repo/issues/679)`);
+  assert.equal(linked.body, "Depends on: [#679](https://github.com/other/repo/issues/679)\nMerges after: #679 (same release, builds now)");
+  const advisory = P.ticketHeader({ version: "0.3.6", item: item(1, { depends_on: "see the rollout (item 2, #679)" }), repo: REPO, issues: { 1: 901, 2: 679 } });
+  assert.match(advisory, /see the rollout \(item 2, #679\)/);
+  assert.doesNotMatch(advisory, /Merges after/);
 });
 
 // ---------- the record commit ----------

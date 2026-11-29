@@ -4,14 +4,15 @@
 // driver. The runner starts it every two minutes at most as often as the round allows (the round is
 // five minutes), so one run repeats the pass every two minutes until nine minutes have passed, and the
 // two-minute cadence survives without a timer of its own. The pass itself is release-driver.mjs's
-// trustPass (trustLook in release-driver-owner-steps.mjs), unchanged; this file only builds its
-// configuration from the settings, one pass for every project the driver looks after.
+// trustPass (trustLook in release-driver-owner-steps.mjs). Approved release dependencies are reconciled
+// after a successful pass, under the same lock.
 //
 // Who may decide, per project: the owner (settings owner.github_login) and the project's own two Apps
 // (project apps.builder, apps.release); the pass receives it as env.TRUSTED_LOGINS.
 import fs from "node:fs";
 import path from "node:path";
-import { defaults, trustPass } from "../release-driver/release-driver.mjs";
+import { defaults, itemIssues, pickPlans, readReleases, reconcileReleaseDependencies, trustPass } from "../release-driver/release-driver.mjs";
+import { readTickets } from "../world.mjs";
 
 export const STEP = { name: "trust", everyMinutes: 2, maxMinutes: 9, inRound: false };
 export const SETTINGS = [
@@ -54,6 +55,28 @@ export function envFor(ctx, project, first) { // first: the main project, which 
   return env;
 }
 
+function reconcileApprovedReleases(ctx, env, gh, log, record) {
+  const dir = ctx.env?.FD_RELEASES_DIR;
+  if (!dir || (ctx.env.HOLD_FILE && fs.existsSync(ctx.env.HOLD_FILE))) return;
+  const pattern = ctx.env.FD_PLAN_PATTERN;
+  const { picks } = pickPlans(readReleases(dir, {}, pattern ? new RegExp(pattern) : null), env.REPO);
+  for (const plan of picks) {
+    const tickets = readTickets(plan, { readFile: p => fs.readFileSync(p, "utf8"), readDir: p => fs.readdirSync(p) });
+    const deferred = new Set(tickets.filter(t => t.deferred).map(t => t.issue));
+    const planned = new Set(Object.values(itemIssues(plan.plan)).filter(n => !deferred.has(n)));
+    if (planned.size < 2) continue;
+    const items = [];
+    for (const n of planned) {
+      try { items.push(gh([`repos/${env.REPO}/issues/${n}`])); }
+      catch (e) {
+        record({ kind: "release issue read failed", release: plan.id, item: n, why: String(e.message).slice(0, 200) });
+        log(`could not read release issue #${n}: ${e.message}`);
+      }
+    }
+    reconcileReleaseDependencies(env, plan, items, planned, { gh, log, record });
+  }
+}
+
 const realSleep = ms => new Promise(r => setTimeout(r, ms));
 const realNow = () => Date.now();
 
@@ -74,9 +97,9 @@ export async function run(ctx) {
     for (const project of projects) {
       const env = envFor(ctx, project, project.repository === main.repository);
       // the log the old timer wrote: decisions.jsonl in the pass's own folder
-      const record = e => { fs.mkdirSync(env.STATE_DIR, { recursive: true }); fs.appendFileSync(path.join(env.STATE_DIR, "decisions.jsonl"), JSON.stringify({ at: new Date().toISOString(), ...e }) + "\n"); };
+      const record = e => { if (ctx.dry) return; fs.mkdirSync(env.STATE_DIR, { recursive: true }); fs.appendFileSync(path.join(env.STATE_DIR, "decisions.jsonl"), JSON.stringify({ at: new Date().toISOString(), ...e }) + "\n"); };
       try {
-        const r = trustPass(env, ctx.deps || {}, nowMs(), record);
+        const r = trustPass(env, { ...ctx.deps, afterTrust: gh => reconcileApprovedReleases(ctx, env, gh, log, record) }, nowMs(), record);
         handled += r.handled || 0;
         if (r.busy) log(`trust pass on ${project.repository}: one is going already`);
       } catch (e) { try { record({ kind: "trust look failed", why: String(e.message).slice(0, 200) }); } catch {} failures.push(`${project.repository}: ${String(e.message).slice(0, 200)}`); log(`trust pass on ${project.repository} failed: ${e.message}`); }

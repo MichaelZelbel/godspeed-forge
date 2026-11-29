@@ -6,6 +6,8 @@ import { compareVersions, pickPlan, itemIssues, releaseLabel, parseQuestions, st
   refsIssue, markerOf, pickPlans, excludedIssues, validReport, ownerNote, addHeading, liveClaim, driverTrail, planRelifts, reliftBody, run } from "../release-driver/release-driver.mjs";
 import { checkGh, checkPush, isProtected, GIT_SETTINGS, gitCommand } from "../release-driver/release-driver-guard.mjs";
 
+import { pickerDependencies } from "./release-dependencies-fixture.mjs";
+
 const HOUR = 3600 * 1000;
 const NOW = Date.parse("2026-11-15T14:00:00Z");
 const ago = h => new Date(NOW - h * HOUR).toISOString();
@@ -350,6 +352,75 @@ const report = {
   ],
 };
 const ai = async (e, c) => { aiCalls++; assert.ok(c.brief.includes(markerOf(c.runId))); return { code: 0, report, events: ev("/bin/bash -lc 'gh pr view 605'"), guard: JSON.stringify({ tool: "gh", args: "pr merge 605", why: "no merge" }) + "\n", runDir: "/w" }; };
+
+{
+  const re = { ...env, STATE_DIR: path.join(tmp, "dependencies") };
+  const id = "godspeed-2.0.0-beta.25-says-what-is-true";
+  const body = "Owner context\r\n* **Depends on:** #609, #750\r\n";
+  const issues = [609, 583, 900, 573, 596].map(number => ({
+    number, state: number === 596 ? "closed" : "open", body: number === 609 ? "" : body,
+    ...(number === 573 ? { pull_request: {} } : {}),
+  }));
+  const dep = issues[1];
+  const marker = markerOf(`release-dependencies:${id}:583`);
+  const untrusted = { user: { login: "stranger" }, body: marker };
+  const announcements = [], attempted = [];
+  let failComment = true, failPatch = true;
+  const adapter = (args, input) => {
+    const [first, method, url] = args;
+    if (first !== "-X") {
+      const n = /\/issues\/(\d+)$/.exec(first)?.[1];
+      if (n) return { ...issues.find(i => i.number === Number(n)) };
+      if (first.endsWith("/583/comments?per_page=100&page=1")) return Array(100).fill(untrusted);
+      if (first.endsWith("/583/comments?per_page=100&page=2")) return announcements;
+      return [];
+    }
+    const payload = JSON.parse(input);
+    if (method === "POST" && url.endsWith("/583/comments")) {
+      if (failComment) { failComment = false; throw new Error("comment refused"); }
+      announcements.push({ user: { login: "builder[bot]" }, body: payload.body });
+      dep.body += "Intervening owner edit.\r\n";
+    } else {
+      assert.equal(method, "PATCH");
+      assert.match(url, /\/583$/);
+      assert.deepEqual(Object.keys(payload), ["body"]);
+      attempted.push(payload.body);
+      if (failPatch) { failPatch = false; throw new Error("patch refused"); }
+      dep.body = payload.body;
+    }
+    return {};
+  };
+  const deps = {
+    ...base, gh: adapter, deadEnds: () => [], ai: async () => assert.fail("no AI needed"),
+    world: () => world({ items: issues.map(i => ({ ...i, state: i.state.toUpperCase(), title: `#${i.number}`,
+      updatedAt: ago(0), labels: i.number === 900 ? ["priority", "beta.25"] : [], prOnly: !!i.pull_request, prs: [] })) }),
+  };
+  const look = (extra = {}, overrides = {}) => run({ ...re, TRUSTED_LOGINS: ["builder[bot]"], ...extra }, { ...deps, ...overrides });
+  await look({ DRY: true });
+  assert.ok(logs.some(line => /would record same-release merge order on #583/.test(line)));
+  await look({}, { trustGh: () => { throw new Error("trust unavailable"); } });
+  const stateFile = path.join(re.STATE_DIR, "state.json");
+  const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  writeJ(stateFile, { ...state, halted: { why: "test halt" } });
+  await look();
+  writeJ(stateFile, state);
+  assert.equal(announcements.length, 0);
+  assert.equal(attempted.length, 0);
+  await look();
+  assert.equal(attempted.length, 0, "a failed comment prevents the edit");
+  assert.equal(dep.body, body);
+  await look();
+  assert.equal(announcements.length, 1);
+  assert.equal(attempted.length, 1);
+  assert.match(dep.body, /Depends on:\*\* #609/);
+  await look();
+  await look();
+  assert.equal(announcements.length, 1, "the trusted marker on page two prevents a second comment");
+  assert.equal(attempted.length, 2, "one failed patch and one effective patch");
+  assert.equal(dep.body, "Owner context\r\n* **Depends on:** #750\r\nMerges after: #609 (same release, builds now)\r\nIntervening owner edit.\r\n");
+  assert.deepEqual(pickerDependencies(dep.body), [750]);
+  assert.ok(issues.slice(2).every(i => i.body === body), "unmapped issues, PR-only entries, and closed issues are untouched");
+}
 
 // dry run: prints the brief, changes nothing
 let r = await run({ ...env, DRY: true }, { ...base, ai });

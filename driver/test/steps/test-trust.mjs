@@ -1,5 +1,5 @@
 // node driver/test/steps/test-trust.mjs   (no network, no AI)
-// test cases: 7
+// test cases: 8
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { testCase } from "../../../test/cases.mjs";
@@ -117,4 +117,53 @@ testCase("without keys.env_file the keys file is keys.env in the settings folder
   assert.equal(e.KEYS_FILE, path.join(tmp, "cfg", "keys.env"));
   const e2 = envFor({ settings: { ...settings, keys: { ...settings.keys, env_file: "/k/own.env" } }, env: {}, settingsDir: "/cfg" }, main, true);
   assert.equal(e2.KEYS_FILE, "/k/own.env");
+}
+
+testCase("the installed trust step reconciles approved release issues after trust succeeds");
+{
+  const releases = path.join(tmp, "releases");
+  const id = "acme-1.2.3-together";
+  const dir = path.join(releases, id);
+  fs.mkdirSync(path.join(dir, "tickets"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "plan.md"), "Repository: acme/app\nStatus: approved\nIssues: item 1 #10, 2 #20, 3 #30\n");
+  fs.writeFileSync(path.join(dir, "tickets", "03-deferred.md"), "Ticket");
+  fs.writeFileSync(path.join(dir, "scope-amendment.json"), JSON.stringify({ deferredTickets: ["03-deferred.md"] }));
+  const bodies = { 10: "", 20: "Depends on: #10, #30", 30: "Depends on: #10" };
+  const writes = [], reads = [], log = [];
+  let trusted = false;
+  const gh = (args, input) => {
+    const [endpoint, method, where] = args;
+    if (endpoint === "-X") {
+      const { body } = JSON.parse(input);
+      writes.push({ method, where, body });
+      if (method === "PATCH") bodies[20] = body;
+      return {};
+    }
+    const issue = /\/issues\/(\d+)$/.exec(endpoint);
+    if (issue) {
+      reads.push(Number(issue[1]));
+      return { number: Number(issue[1]), state: "open", body: bodies[issue[1]] };
+    }
+    if (endpoint.includes("/issues/comments?") && !trusted) throw new Error("trust unavailable");
+    return [];
+  };
+  const c = clock(), hold = path.join(tmp, "HOLD");
+  const look = extra => run({
+    settings, main, env: { FD_RELEASES_DIR: releases, FD_PLAN_PATTERN: "^acme-", HOLD_FILE: hold }, ...c, maxMinutes: 1, deps: { trustGh: gh }, log: line => log.push(line), ...extra,
+  });
+  assert.equal((await look()).ok, false);
+  assert.deepEqual(reads, []);
+  trusted = true;
+  fs.writeFileSync(hold, "held\n");
+  assert.equal((await look()).ok, true);
+  assert.deepEqual(reads, []);
+  fs.unlinkSync(hold);
+  assert.equal((await look({ dry: true })).ok, true);
+  assert.equal(writes.length, 0);
+  assert.ok(log.some(line => line.includes("would record same-release merge order on #20")));
+  assert.equal((await look()).ok, true);
+  assert.equal((await look()).ok, true);
+  assert.deepEqual(writes.map(w => [w.method, w.where]), [["POST", "repos/acme/app/issues/20/comments"], ["PATCH", "repos/acme/app/issues/20"]]);
+  assert.equal(bodies[20], "Depends on: #30\nMerges after: #10 (same release, builds now)");
+  assert.ok(!reads.includes(30));
 }

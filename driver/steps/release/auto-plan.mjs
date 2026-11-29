@@ -56,6 +56,7 @@
 // checked against GitHub before it is repeated, so a crash resumes where it stopped.
 //
 // Node's own modules only. Settings: CONFIG_DEFAULTS, each overridable with an AUTO_PLAN_* variable.
+import { mergeNote, rewriteReleaseDependencies } from "../../release-driver/release-dependencies.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -646,15 +647,49 @@ export function withBlocksLine(body) {
   return lines.join("\n");
 }
 
-export function ticketHeader({ version, item, repo, issue }) {
-  return `Ticket for ${version} (plan item ${item.number}). Size: ${item.size}. Depends on: ${String(item.depends_on || "nothing").replace(/\s+/g, " ").replace(/\.+$/, "") || "nothing"}. Repository: ${repo}.${issue ? ` Issue: #${issue}.` : ""}`;
+const HEADER_REF = /(?:[\w.-]+\/[\w.-]+)?#\d+|(?:plan )?item \d+/i;
+const HEADER_LIST = new RegExp(`^(?:${HEADER_REF.source})(?:\\s*(?:[,;]\\s*(?:and\\s+)?|\\band\\s+)(?:${HEADER_REF.source}))*?(?=\\s*\\(|$)`, "i");
+
+function headerDependencies(item, issues, repo) {
+  const text = String(item.depends_on || "nothing").replace(/\s+/g, " ").trim().replace(/\.+$/, "");
+  const list = HEADER_LIST.exec(text);
+  const notes = new Set(), unresolved = new Set();
+  if (!list) return { text, notes, unresolved };
+  const peers = new Set(Object.entries(issues).filter(([n]) => Number(n) !== item.number).map(([, issue]) => issue));
+  const remaining = [];
+  for (const ref of list[0].match(new RegExp(HEADER_REF.source, "gi"))) {
+    const [, qualified, number] = /^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/.exec(ref) || [];
+    const issue = Number(number);
+    const planItem = Number(/^(?:plan )?item (\d+)$/i.exec(ref)?.[1]);
+    if (peers.has(issue) && issue !== issues[item.number] && (!qualified || qualified.toLowerCase() === repo.toLowerCase())) {
+      notes.add(mergeNote(`#${issue}`));
+    } else if (planItem !== item.number && Object.hasOwn(issues, planItem)) {
+      const n = issues[planItem];
+      notes.add(mergeNote(n ? `#${n}` : `plan item ${planItem}`));
+      if (!n) unresolved.add(planItem);
+    } else {
+      remaining.push(ref);
+    }
+  }
+  if (!notes.size) return { text, notes, unresolved };
+  return { text: [remaining.join(", "), text.slice(list[0].length).trim()].filter(Boolean).join(" "), notes, unresolved };
+}
+
+export function ticketHeader({ version, item, repo, issue, issues = {} }) {
+  const deps = headerDependencies(item, issues, repo);
+  const header = `Ticket for ${version} (plan item ${item.number}). Size: ${item.size}. Depends on: ${deps.text || "nothing"}. Repository: ${repo}.${issue ? ` Issue: #${issue}.` : ""}`;
+  return [header, ...deps.notes].join("\n");
 }
 
 export const DIAGNOSIS_SECTION = `## Diagnosis only
 
 This item was left undone by two releases in a row, so it is not built a third time. Its outcome is a written cause, posted as a comment on its issue: what exactly fails, where, whether the cause is the product, the test or the test machine, and the smallest fix that would work. It may not change product code or any check, test or scenario that judges. Done means the cause is written in the issue and backed by evidence (the command run and what it printed, or the log lines).`;
 const isDiagnosis = (item) => (item.sources || []).some((s) => String(s).startsWith("diagnose:"));
-export const ticketText = ({ version, item, repo, issue }) => `${ticketHeader({ version, item, repo, issue })}\n\n${withBlocksLine(item.body)}${isDiagnosis(item) ? `\n\n${DIAGNOSIS_SECTION}` : ""}\n`;
+export function ticketText({ version, item, repo, issue, issues = {} }) {
+  const text = `${ticketHeader({ version, item, repo, issue, issues })}\n\n${withBlocksLine(item.body)}`;
+  const { body } = rewriteReleaseDependencies(text, new Set(Object.values(issues)), repo, issues[item.number] ?? issue);
+  return `${body}${isDiagnosis(item) ? `\n\n${DIAGNOSIS_SECTION}` : ""}\n`;
+}
 
 export const ticketPath = (releaseId, item) => `releases/${releaseId}/tickets/${String(item.number).padStart(2, "0")}-${slugify(item.ticket_slug || item.title) || "item"}.md`;
 
@@ -983,6 +1018,36 @@ function sayOnceFor(ctx, t, version, k, text, about) {
 
 const marker = (version, n) => `<!-- auto-plan:${version}:item-${n} -->`;
 
+function finalizeMergeNotes(ctx, version, items, issues) {
+  const unknown = Object.fromEntries(Object.keys(issues).map(n => [n, null]));
+  for (const it of items) {
+    if (String(it.issue).trim() !== "new") continue;
+    const { unresolved } = headerDependencies(it, unknown, ctx.cfg.repo);
+    if (!unresolved.size) continue;
+    const replacements = new Map([...unresolved].map(n => [mergeNote(`plan item ${n}`), mergeNote(`#${issues[n]}`)]));
+    const url = `/repos/${ctx.cfg.repo}/issues/${issues[it.number]}`;
+    const current = ctx.gh("GET", url)?.body;
+    if (typeof current !== "string") throw new R.Refused(`GitHub returned no body for #${issues[it.number]}; the next look tries again.`);
+    if (!current.includes(marker(version, it.number))) continue;
+
+    const lines = current.split(/(\r?\n)/);
+    const seen = new Set(lines);
+    for (let i = 0; i < lines.length; i += 2) {
+      const replacement = replacements.get(lines[i]);
+      if (!replacement) continue;
+      if (seen.has(replacement)) {
+        lines[i] = "";
+        lines[i + 1] = "";
+      } else {
+        lines[i] = replacement;
+        seen.add(replacement);
+      }
+    }
+    const body = lines.join("");
+    if (body !== current) ctx.gh("PATCH", url, { body });
+  }
+}
+
 // Planner.md steps 4 and 5: new issues, the commit, the owner decisions, the labels, the message.
 async function file(ctx, key, t) {
   const { cfg, log } = ctx;
@@ -998,7 +1063,7 @@ async function file(ctx, key, t) {
   t.labelled ||= {};
   const issues = {};
   for (const it of out.items) {
-    const m = String(it.issue).match(/^#(\d+)$/);
+    const m = String(it.issue).trim().match(/^#(\d+)$/);
     issues[it.number] = m ? Number(m[1]) : t.opened[it.number] || null;
   }
 
@@ -1008,13 +1073,14 @@ async function file(ctx, key, t) {
     const open = await ctx.openIssues();
     for (const it of needNew) {
       const found = open.find((i) => String(i.body || "").includes(marker(version, it.number)));
-      if (found) {
-        issues[it.number] = found.number;
-      } else if (dry) {
+      if (found) issues[it.number] = found.number;
+    }
+    for (const it of needNew) {
+      if (!issues[it.number] && dry) {
         log(`Would open a new issue for item ${it.number}: ${it.title}.`);
         continue;
-      } else {
-        const body = `${ticketText({ version, item: it, repo: cfg.repo, issue: null })}\n${marker(version, it.number)}\n`;
+      } else if (!issues[it.number]) {
+        const body = `${ticketText({ version, item: it, repo: cfg.repo, issue: null, issues })}\n${marker(version, it.number)}\n`;
         const made = ctx.gh("POST", `/repos/${cfg.repo}/issues`, { title: String(it.title).trim(), body, labels: ["bug"] });
         if (!made || !made.number) throw new R.Refused(`GitHub opened no issue for item ${it.number} of ${version}; the next look tries again.`);
         issues[it.number] = made.number;
@@ -1029,13 +1095,15 @@ async function file(ctx, key, t) {
     return { outcome: "would-file" };
   }
 
+  if (!dry) finalizeMergeNotes(ctx, version, out.items.filter(it => !t.labelled[issues[it.number]]), issues);
+
   // 2. the plan and the tickets, one commit on godspeed-dev's main
   const files = {};
   files[`releases/${releaseId}/plan.md`] = planText({ releaseId, version, repo: cfg.repo, out, issues, staged: t.staged, adoptedFrom: t.next.adoptedFrom, date: (t.at || new Date(ctx.now()).toISOString()).slice(0, 10) });
   const tickets = {};
   for (const it of out.items) {
     const rel = ticketPath(releaseId, it);
-    tickets[it.number] = ticketText({ version, item: it, repo: cfg.repo, issue: issues[it.number] });
+    tickets[it.number] = ticketText({ version, item: it, repo: cfg.repo, issue: issues[it.number], issues });
     files[rel] = tickets[it.number];
   }
   if (!t.commit) {
