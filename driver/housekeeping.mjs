@@ -23,8 +23,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { ANONYMOUS_UNIT, isLegacy } from "./world.mjs";
 import { forgeArgv } from "./release-driver/release-driver-owner-steps.mjs";
-import { linkLogins, signinCheck, actDefaults } from "./onduty.mjs";
-import { prepareLogin, validateLogin } from "./login-files.mjs";
+import { linkLogins, signinCheck, actDefaults, loginHome } from "./onduty.mjs";
+import { prepareLogin, validateLogin, linkProviderConfig } from "./login-files.mjs";
 import { isRoot, inside } from "./checkout-guard.mjs";
 
 export const ALLOWED_RESTART = String(process.env.FD_RESTART_UNITS || "").split(",").map(x => x.trim()).filter(Boolean);
@@ -164,6 +164,7 @@ export async function housekeep(env0, world, deps = {}) {
       const checkAct = scopedDir ? { ...act, ACT_DIR: scopedDir } : act;
       const targets = validateLogin(login, provider);
       const links = (deps.linkLogins || linkLogins)(login.factoryHome, checkAct.ACT_DIR, provider, undefined, targets);
+      if (scopedDir) linkProviderConfig(provider, loginHome(act.ACT_DIR, provider), loginHome(scopedDir, provider));
       const moved = links.filter(l => l.did !== "kept");
       const check = (deps.signinCheck || signinCheck)(checkAct, provider, undefined, login, targets);
       const what = moved.length ? `linked ${moved.map(l => `${l.file}${l.aside ? ` (the file there kept as ${path.basename(l.aside)})` : ""}`).join(", ")} again` : "its links were in place";

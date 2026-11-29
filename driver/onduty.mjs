@@ -22,7 +22,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { LOGIN_FILES, LOGIN_RESTORE_FAILED, prepareLogin, validateLogin, bindLoginTargets, restoreLogins, restoreLoginOnStop, cleanupLoginAfterStop } from "./login-files.mjs";
+import { LOGIN_FILES, linkProviderConfig, LOGIN_RESTORE_FAILED, prepareLogin, validateLogin, bindLoginTargets, restoreLogins, restoreLoginOnStop, cleanupLoginAfterStop } from "./login-files.mjs";
 import { defaultSettingsDir } from "./settings.mjs";
 import { findingOf, findingMarker, prepareAppRun, mintAppToken, runRepos, readGuardLog, FINDING_SHAPE } from "./owner-guard.mjs";
 
@@ -331,17 +331,17 @@ export function runJob(dir, spawn = spawnSync, own = process.env, mint = mintApp
   const targets = bindLoginTargets(dir, loginScope, job.provider);
   const gh = githubFor(job, dir, own, mint);
   const providerDir = loginScope.loginIdentity ? dir : job.actDir;
+  const provider = job.provider === "claude" ? "claude" : "codex";
+  const home = loginHome(providerDir, provider);
   let r, restored;
   try {
+    linkLogins(loginScope.factoryHome, providerDir, provider, undefined, targets);
+    if (loginScope.loginIdentity) linkProviderConfig(provider, loginHome(job.actDir, provider), home);
     if (job.provider === "claude") {
-      const home = loginHome(providerDir, "claude");
-      linkLogins(loginScope.factoryHome, providerDir, "claude", undefined, targets);
       r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20,
         env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${path.dirname(job.claudeBin)}:${ROOT_PATH}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", LANG: "C.UTF-8" }) });
       fs.writeFileSync(last, r.stdout || "");
     } else {
-      const home = loginHome(providerDir, "codex");
-      linkLogins(loginScope.factoryHome, providerDir, "codex", undefined, targets); // root has no Codex login: the factory user's file, linked (a copy would drift when it refreshes)
       r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"],
         { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: aiEnv(job, own, { ...gh.vars, PATH: `${gh.bin}:${ROOT_PATH}`, HOME: "/root", CODEX_HOME: home, LANG: "C.UTF-8" }) });
     }

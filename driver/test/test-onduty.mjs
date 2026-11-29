@@ -800,3 +800,70 @@ async function checkRecoveryLayout(layout) {
     }
   }
 }
+
+test("privileged routes keep provider configuration visible and restore replaced sign-ins", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  const providers = [
+    ["codex", "config.toml", 'model_provider = "configured"', ".codex/auth.json"],
+    ["claude", "settings.json", '{"env":{"ANTHROPIC_BASE_URL":"https://configured.example"}}', ".claude/.credentials.json"],
+  ];
+  for (const [provider, filename, config, credential] of providers) {
+    for (const route of ["acting", "repair", "housekeeping"]) {
+      await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+        if (!privileged) return;
+        const acts = path.join(root, "acts");
+        const persistent = loginHome(acts, provider);
+        const settings = path.join(persistent, filename);
+        fs.mkdirSync(persistent, { recursive: true });
+        fs.writeFileSync(settings, config, { mode: 0o640 });
+        const target = path.join(home, credential);
+        fs.mkdirSync(path.dirname(target));
+        fs.writeFileSync(target, "signed in", { mode: 0o600 });
+        fs.chownSync(target, uid, gid);
+        const original = fs.statSync(target);
+        let scoped;
+        const refresh = (_cmd, _args, { env }) => {
+          scoped = env.CODEX_HOME || env.CLAUDE_CONFIG_DIR;
+          assert.notEqual(scoped, persistent, route);
+          assert.equal(fs.readFileSync(path.join(scoped, filename), "utf8"), config, route);
+          const link = path.join(scoped, path.basename(credential));
+          assert.equal(fs.readlinkSync(link), target, route);
+          const shared = fs.realpathSync(link);
+          assert.equal(fs.readFileSync(shared, "utf8"), "signed in", route);
+          fs.writeFileSync(shared + ".new", "refreshed", { mode: 0o600 });
+          fs.renameSync(shared + ".new", shared);
+          assert.equal(fs.statSync(shared).uid, 0, route);
+          return { status: 0, stdout: "OK" };
+        };
+        const launch = () => ({ status: 0 });
+        const a = { ...actDefaults(TEST_ENV), ACT_DIR: acts, FACTORY_HOME: alias, FACTORY_USER: user };
+        if (route === "acting") {
+          const { dir } = launchAct({}, a, { unit: "factory-act-config-1", entry, provider }, launch);
+          runJob(dir, refresh, {}, () => "");
+        } else if (route === "repair") {
+          const cfg = { ...repair.defaults(TEST_ENV), ACTS: acts, BRAIN: root, FACTORY_HOME: alias, FACTORY_USER: user };
+          const unit = "factory-repair-config-1";
+          assert.ok(repair.launchRepair(cfg, unit, provider, "why", "", launch));
+          repair.runJob(path.join(acts, unit), { spawn: refresh, mint: () => "" });
+        } else {
+          const world = { actLogins: { [provider]: {} } };
+          await housekeep({ ACT: a }, world, {
+            root: false,
+            signinCheck: (act, name, _, login, targets) => signinCheck(act, name, refresh, login, targets),
+          });
+          assert.deepEqual(world.actLoginsRepaired, [provider]);
+          assert.equal(fs.existsSync(scoped), false, "the temporary sign-in home is removed");
+        }
+        const st = fs.statSync(target);
+        assert.notEqual(st.ino, original.ino, route);
+        assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, 0o600], route);
+        assert.equal(fs.readFileSync(target, "utf8"), "refreshed", route);
+        assert.equal(fs.readFileSync(settings, "utf8"), config, route);
+        assert.equal(fs.statSync(settings).mode & 0o777, 0o640, route);
+        assert.equal(fs.lstatSync(path.join(persistent, path.basename(credential)), { throwIfNoEntry: false }), undefined, route);
+      });
+    }
+  }
+});

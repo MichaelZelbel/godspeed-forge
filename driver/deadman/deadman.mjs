@@ -177,6 +177,16 @@ export function linkLogin(target, link, now = Date.now()) {
 }
 // The dead-man is installed separately and cannot load the driver's login-files.mjs.
 export const LOGIN_FILES = { claude: [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]], codex: [[".codex/auth.json", "auth.json"]] };
+// Expose the persistent provider settings in the scoped home. Credential links are bound separately.
+function linkProviderConfig(provider, persistentHome, scopedHome) {
+  const file = provider === "claude" ? "settings.json" : "config.toml";
+  const source = path.resolve(persistentHome, file);
+  const destination = path.join(scopedHome, file);
+  if (!fs.lstatSync(destination, { throwIfNoEntry: false }) && fs.statSync(source, { throwIfNoEntry: false })?.isFile()) {
+    fs.symlinkSync(source, destination);
+  }
+}
+
 export const loginTargets = provider => [
   ...LOGIN_FILES[provider].map(([file]) => [file, false]),
   ...(provider === "codex" ? [[".codex/auth.json.lock", true]] : []),
@@ -442,6 +452,7 @@ export function runJob(dir, deps = {}) { // inside the repair unit (this file's 
       const file = targets[from] || from;
       linkLogin(path.isAbsolute(file) ? file : `${login.factoryHome}/${file}`, path.join(home, to));
     }
+    if (login.loginIdentity) linkProviderConfig(provider, path.join(job.actsDir, `${provider}-home`), home);
     if (job.provider === "claude") {
       r = spawn(job.claudeBin, ["-p", "--model", job.model, "--dangerously-skip-permissions"], { input: job.prompt, cwd: job.brain, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: `${path.dirname(job.claudeBin)}:${root}`, HOME: "/root", CLAUDE_CONFIG_DIR: home, IS_SANDBOX: "1", ...github } });
       fs.writeFileSync(last, r.stdout || "");
