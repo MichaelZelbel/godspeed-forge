@@ -66,7 +66,8 @@ import { fileURLToPath } from "node:url";
 import { ownerLogin, isTrusted, blockerRefs, loopWords, capState, codexTrouble, TROUBLE_WORDS, secondCheck, codexJson, forgeArgv, tell, askMichael, pruneQuestions, trustLook, landingLook, genuineRelay, firstWithMarker, asManagerDecision, asQuestion, ownerHeaded, ownerOnlyReason, MANAGER_HEADING, KEEP_CHECKS_DECISION, technicalWords } from "./release-driver-owner-steps.mjs";
 import { isProtected as guardIsProtected, DECISION_BODY } from "./release-driver-guard.mjs";
 import { readDeferrals } from "../steps/release/scope-amendment.mjs";
-import { cutLook, routedToDeadEnd, factoryFacts, recordsToken, ticketItem } from "./release-driver-cut.mjs";
+import { installationEvidence } from "../steps/release/staging.mjs";
+import { cutLook, devRecords, readDependencyScope, routedToDeadEnd, factoryFacts, recordsToken, ticketItem } from "./release-driver-cut.mjs";
 import { rewriteReleaseDependencies } from "./release-dependencies.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -835,6 +836,58 @@ export function releaseDependencyMembers(plan, { text, ticketNames }) {
   return members;
 }
 
+export function dependencyPlans(releases, picks, repo, ambiguous) {
+  const repository = repo.toLowerCase();
+  const validRepo = value => typeof value === "string" && /^[\w.-]+\/[\w.-]+$/.test(value) ? value.toLowerCase() : null;
+  const cutoffs = releases.flatMap(plan => {
+    const version = releaseVersion(plan.staging?.version) || releaseVersion(plan.id);
+    const evidence = installationEvidence(plan.staging);
+    const stagedRepo = validRepo(plan.staging?.repository) || validRepo(planRepository(plan.plan));
+    if (!version || !plan.stagingPresent || evidence === "absent" || (stagedRepo && stagedRepo !== repository)) return [];
+    if (evidence === "unknown" || !stagedRepo) ambiguous(plan);
+    return [version];
+  });
+  return picks.filter(plan => !cutoffs.some(version => compareVersions(plan.version, version) <= 0));
+}
+
+export function assignDependencyReleases(scopes, checkout) {
+  const candidates = new Map();
+  const dates = new Map();
+  const assigned = new Map();
+  function approvedAt(plan) {
+    if (!dates.has(plan.id)) {
+      const status = /^\s*status:[ \t]*approved[^\r\n]*/im.exec(plan.plan)?.[0] || "";
+      const date = /\bon (\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z)?)/i.exec(status)?.[1];
+      let at = Date.parse(date);
+      if (!Number.isFinite(at) && checkout) {
+        const result = spawnSync("git", ["log", "--format=%cI", "-i", "-G", "^\\s*status:\\s*approved",
+          "origin/main", "--", `releases/${plan.id}/plan.md`], { cwd: checkout, encoding: "utf8", timeout: 15000 });
+        if (result.status === 0) at = Date.parse(result.stdout.trim().split("\n").at(-1));
+      }
+      dates.set(plan.id, at);
+    }
+    return dates.get(plan.id);
+  }
+  for (const [plan, members] of scopes) {
+    assigned.set(plan, new Set());
+    for (const issue of members) {
+      if (!candidates.has(issue)) candidates.set(issue, []);
+      candidates.get(issue).push(plan);
+    }
+  }
+  for (const [issue, plans] of candidates) {
+    // Records without comparable approval times use the existing release version order.
+    const dated = plans.length > 1 && plans.map(approvedAt).every(Number.isFinite);
+    const newest = plans.reduce((best, plan) => {
+      const order = (dated ? approvedAt(plan) - approvedAt(best) : 0)
+        || compareVersions(plan.version, best.version) || plan.id.localeCompare(best.id);
+      return order > 0 ? plan : best;
+    });
+    assigned.get(newest).add(issue);
+  }
+  return assigned;
+}
+
 export function recordDependencyResult(record, log, entry) {
   try { record(entry); }
   catch (e) { log(`could not record dependency result for ${entry.release}: ${e.message}`); }
@@ -980,6 +1033,27 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
   const releases = deps.releases ? deps.releases() : readReleases(env.RELEASES_DIR, autoStage);
   const { picks, why: planWhy } = pickPlans(releases, env.REPO);
   if (!picks.length) { log(planWhy); state.last_look = { at: iso(now), why: planWhy }; save(); return { plan: null, why: planWhy }; }
+  const dependencyScopes = new Map();
+  const dependencyScopeFailed = (plan, e) => {
+    log(`could not read dependency scope for ${plan.id}: ${e.message}`);
+    recordDependencyResult(record, log, { kind: "dependency scope unreadable", release: plan.id, why: e.message });
+  };
+  let records = deps.records;
+  if (!state.halted && !trustFailed) {
+    const active = dependencyPlans(releases, picks, env.REPO, plan => {
+      log(`could not confirm installation for ${plan.id}`);
+      recordDependencyResult(record, log, { kind: "release installation ambiguous", release: plan.id });
+    });
+    if (active.length) {
+      try { records ||= await devRecords(env); }
+      catch (e) { for (const plan of active) dependencyScopeFailed(plan, e); }
+    }
+    if (records) for (const plan of active) {
+      try { dependencyScopes.set(plan, releaseDependencyMembers(plan, readDependencyScope(plan, records))); }
+      catch (e) { dependencyScopeFailed(plan, e); }
+    }
+  }
+  let dependencyAssignments = assignDependencyReleases(dependencyScopes, env.DEV_CHECKOUT);
   // Every approved release not yet on the owner's server is looked at, oldest first, in one look: one
   // lock, one AI-run budget (the gate counts every run), and at most one AI run per look.
   const claimedByOlder = new Set(); // priority issues and prerequisites an older release of this look already drives
@@ -1049,7 +1123,7 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
     let cut = { dead: new Map(), cutIssues: new Set() };
     if (!state.halted) {
       try {
-        cut = await cutLook(env, { plan, world, state, now, log, gh: ghw, records: deps.records, label: world.label || releaseLabel(plan.version),
+        cut = await cutLook(env, { plan, world, state, now, log, gh: ghw, records, label: world.label || releaseLabel(plan.version),
           decisions: deps.allDecisions ? deps.allDecisions() : readDecisions(decisionsFile, 1000000),
           record: e => record(e), notify,
           factory: deps.factory || (() => factoryFacts(env, { now, world, mint: () => mintToken(env) })),
@@ -1062,13 +1136,13 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
       }
       save();
     }
-    if (!state.halted && !trustFailed && cut.dependencyScope) {
-      let members;
-      try { members = releaseDependencyMembers(plan, cut.dependencyScope); }
-      catch (e) {
-        log(`could not read dependency scope for ${plan.id}: ${e.message}`);
-        recordDependencyResult(record, log, { kind: "dependency scope unreadable", release: plan.id, why: e.message });
+    if (!state.halted && dependencyScopes.has(plan) && cut.dependencyScope) {
+      if (cut.commit) {
+        try { dependencyScopes.set(plan, releaseDependencyMembers(plan, cut.dependencyScope)); }
+        catch (e) { dependencyScopes.delete(plan); dependencyScopeFailed(plan, e); }
+        dependencyAssignments = assignDependencyReleases(dependencyScopes, env.DEV_CHECKOUT);
       }
+      const members = dependencyAssignments.get(plan);
       if (members) reconcileReleaseDependencies(env, plan, world.items || [], members, { gh: ghw, log, record });
     }
     // a priority issue or prerequisite an older release of this look already drives is driven once, by it

@@ -299,6 +299,13 @@ export async function devRecords(env, deps = {}) {
   return records;
 }
 
+export function readDependencyScope(plan, records) {
+  return {
+    text: records.read(`releases/${plan.id}/scope-amendment.json`),
+    ticketNames: () => records.ticketFiles ? records.ticketFiles(plan.id) : (plan.tickets || releaseTicketFiles(plan.dir)),
+  };
+}
+
 // ---------------------------------------------------------------- one look's cut
 // ctx: {plan, world, state, now, decisions, record, notify, log, gh, records, factory, label}
 // -> {dead: Map, cutIssues: Set (every deferred ticket's issue, the person's included), wouldCut: []}
@@ -313,9 +320,8 @@ export async function cutLook(env, ctx) {
   const rel = `releases/${plan.id}/scope-amendment.json`;
   let existing = null, dependencyScope;
   try {
-    const text = records.read(rel);
-    existing = text == null ? null : JSON.parse(text);
-    dependencyScope = { text, ticketNames: () => records.ticketFiles ? records.ticketFiles(plan.id) : (plan.tickets || releaseTicketFiles(plan.dir)) };
+    dependencyScope = readDependencyScope(plan, records);
+    existing = dependencyScope.text == null ? null : JSON.parse(dependencyScope.text);
   } catch (e) {
     const why = `scope-amendment.json could not be read: ${String(e.message).slice(0, 200)}`;
     log(`${plan.id}: ${why}`);

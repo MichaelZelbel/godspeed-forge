@@ -56,7 +56,7 @@
 // checked against GitHub before it is repeated, so a crash resumes where it stopped.
 //
 // Node's own modules only. Settings: CONFIG_DEFAULTS, each overridable with an AUTO_PLAN_* variable.
-import { mergeNote, rewriteReleaseDependencies } from "../../release-driver/release-dependencies.mjs";
+import { mergeNote, prerequisiteMergeNote, rewriteReleaseDependencies } from "../../release-driver/release-dependencies.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -662,10 +662,10 @@ function headerDependencies(item, issues, repo) {
     const issue = Number(number);
     const planItem = Number(/^(?:plan )?item (\d+)$/i.exec(ref)?.[1]);
     if (peers.has(issue) && issue !== issues[item.number] && (!qualified || qualified.toLowerCase() === repo.toLowerCase())) {
-      notes.add(mergeNote(`#${issue}`));
+      notes.add(prerequisiteMergeNote(issue));
     } else if (planItem !== item.number && Object.hasOwn(issues, planItem)) {
       const n = issues[planItem];
-      notes.add(mergeNote(n ? `#${n}` : `plan item ${planItem}`));
+      notes.add(n ? prerequisiteMergeNote(n) : mergeNote(`plan item ${planItem}`));
       if (!n) unresolved.add(planItem);
     } else {
       remaining.push(ref);
@@ -1026,7 +1026,7 @@ function finalizeMergeNotes(ctx, version, items, issues) {
     if (String(it.issue).trim() !== "new") continue;
     const { unresolved } = headerDependencies(it, unknown, ctx.cfg.repo);
     if (!unresolved.size) continue;
-    const replacements = new Map([...unresolved].map(n => [mergeNote(`plan item ${n}`), mergeNote(`#${issues[n]}`)]));
+    const replacements = new Map([...unresolved].map(n => [mergeNote(`plan item ${n}`), prerequisiteMergeNote(issues[n])]));
     const url = `/repos/${ctx.cfg.repo}/issues/${issues[it.number]}`;
     const current = ctx.gh("GET", url)?.body;
     if (typeof current !== "string") throw new R.Refused(`GitHub returned no body for #${issues[it.number]}; the next look tries again.`);

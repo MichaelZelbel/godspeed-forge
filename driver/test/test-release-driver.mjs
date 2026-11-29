@@ -420,6 +420,22 @@ const ai = async (e, c) => { aiCalls++; assert.ok(c.brief.includes(markerOf(c.ru
   await look();
   assert.equal(attempted.length, 3);
   assert.deepEqual(pickerDependencies(dep.body), [750, 609]);
+
+  amendment = null;
+  dep.body = attempted[1];
+  const newer = rel("godspeed-2.0.0-beta.26-overlapping",
+    `Repository: ${R}\nStatus: approved by Michael on 2026-11-16.\nIssues: item 1 #583\n`);
+  const releases = () => [...deps.releases(), newer];
+  await look({}, { releases });
+  await look({}, { releases });
+  assert.equal(attempted.length, 4, "only the newer approval restores the wait, once");
+  assert.deepEqual(pickerDependencies(dep.body), [750, 609]);
+
+  newer.plan = newer.plan.replace("2026-11-16", "2026-11-14");
+  await look({}, { releases });
+  await look({}, { releases });
+  assert.equal(attempted.length, 5, "a later approval takes precedence over the version number");
+  assert.deepEqual(pickerDependencies(dep.body), [750]);
 }
 
 // dry run: prints the brief, changes nothing

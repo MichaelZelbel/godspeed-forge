@@ -89,9 +89,10 @@ function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 
             continue;
           }
         }
-        // Bracketed lists in declarations and literal brackets in a local label have no destination.
+        // Annotated references, bracketed lists, and literal brackets may have no destination.
+        const annotated = token === "[" && /^(?:[\w.-]+\/[\w.-]+)?#\d+\s+\(/.test(label.trim());
         if (!definitions.has(referenceKey(label)) &&
-            (inLabel || /[,;]|\band\b/i.test(label) || text[match.index - 1] === "\\")) {
+            (annotated || inLabel || /[,;]|\band\b/i.test(label) || text[match.index - 1] === "\\")) {
           link = { destination: `https://github.com/${repo}/issues/${self}` };
         }
       }
@@ -131,6 +132,7 @@ export const mergeNote = ref => `Merges after: ${ref} (same release, builds now)
 // Only a note from a picker-visible declaration can restore a build prerequisite.
 const ORIGIN = "<!-- forge:release-dependency";
 const originMarker = n => `${ORIGIN}:#${n} -->`;
+export const prerequisiteMergeNote = n => `${mergeNote(`#${n}`)} ${originMarker(n)}`;
 const MARKED_ISSUE = new RegExp(`${originMarker("(\\d+)")}|${ORIGIN} -->`, "g");
 const NOTE_SLOT = new RegExp(mergeNote("#ISSUE").replace(/[()]/g, "\\$&").replace("ISSUE", "(\\d+)"), "g");
 
@@ -197,7 +199,7 @@ export function rewriteReleaseDependencies(body, peers, repo, self, members) {
     if (/#\d+/.test(context)) replacement.push(match[1] + context);
     else if (/[\p{L}\p{N}]/u.test(context)) replacement.push(`Dependency context: ${context}`);
     for (const n of moved) {
-      if (!origins.has(n)) replacement.push(`${mergeNote(`#${n}`)} ${originMarker(n)}`);
+      if (!origins.has(n)) replacement.push(prerequisiteMergeNote(n));
       origins.add(n);
       moves.add(n);
     }

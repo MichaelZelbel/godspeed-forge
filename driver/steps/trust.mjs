@@ -11,9 +11,8 @@
 // (project apps.builder, apps.release); the pass receives it as env.TRUSTED_LOGINS.
 import fs from "node:fs";
 import path from "node:path";
-import { compareVersions, defaults, pickPlans, planRepository, readReleases, reconcileReleaseDependencies, recordDependencyResult, releaseDependencyMembers, releaseVersion, trustPass } from "../release-driver/release-driver.mjs";
+import { assignDependencyReleases, defaults, dependencyPlans, pickPlans, readReleases, reconcileReleaseDependencies, recordDependencyResult, releaseDependencyMembers, trustPass } from "../release-driver/release-driver.mjs";
 import { releaseTicketFiles } from "../release-driver/release-driver-cut.mjs";
-import { installationEvidence } from "./release/staging.mjs";
 
 export const STEP = { name: "trust", everyMinutes: 2, maxMinutes: 9, inRound: false };
 export const SETTINGS = [
@@ -67,23 +66,12 @@ function reconcileApprovedReleases(ctx, env, gh, log, record) {
   const releases = readReleases(dir, {}, pattern ? new RegExp(pattern) : null, (id, e) => {
     report(id, `could not read plan for ${id}`, "release plan unreadable", e);
   });
-  const repo = env.REPO.toLowerCase();
-  const belongs = plan => planRepository(plan.plan)?.toLowerCase() === repo;
-  const project = releases.filter(belongs);
-  const validRepo = value => typeof value === "string" && /^[\w.-]+\/[\w.-]+$/.test(value) ? value.toLowerCase() : null;
-  const cutoffs = releases.flatMap(plan => {
-    const version = releaseVersion(plan.staging?.version) || releaseVersion(plan.id);
-    const evidence = installationEvidence(plan.staging);
-    const repository = validRepo(plan.staging?.repository) || validRepo(planRepository(plan.plan));
-    if (!version || !plan.stagingPresent || evidence === "absent" || (repository && repository !== repo)) return [];
-    if (evidence === "unknown" || !repository) {
-      report(plan.id, `could not confirm installation for ${plan.id}`, "release installation ambiguous",
-        new Error("the staging record or its repository is unknown"));
-    }
-    return [version];
+  const plans = dependencyPlans(releases, pickPlans(releases, env.REPO).picks, env.REPO, plan => {
+    report(plan.id, `could not confirm installation for ${plan.id}`, "release installation ambiguous",
+      new Error("the staging record or its repository is unknown"));
   });
-  for (const plan of pickPlans(project, env.REPO).picks) {
-    if (cutoffs.some(version => compareVersions(plan.version, version) <= 0)) continue;
+  const scopes = new Map();
+  for (const plan of plans) {
     let planned;
     try {
       let text;
@@ -94,6 +82,9 @@ function reconcileApprovedReleases(ctx, env, gh, log, record) {
       report(plan.id, `could not read dependency scope for ${plan.id}`, "dependency scope unreadable", e);
       continue;
     }
+    scopes.set(plan, planned);
+  }
+  for (const [plan, planned] of assignDependencyReleases(scopes, env.DEV_CHECKOUT)) {
     const items = [];
     for (const n of planned) {
       try { items.push(gh([`repos/${env.REPO}/issues/${n}`])); }

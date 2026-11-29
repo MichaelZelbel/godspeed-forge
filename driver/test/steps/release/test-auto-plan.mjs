@@ -552,14 +552,18 @@ test("same-release dependencies become merge notes during filing and outside blo
   assert.deepEqual(localWithOutsideTitle.moved, [679]);
   assert.deepEqual(pickerDependencies(localWithOutsideTitle.body), [679, 777]);
   const local = `https://github.com/${REPO}/issues/679`;
-  const bracketed = "Depends on: [#679]";
-  const bracketedLocal = rewrite(bracketed);
-  assert.deepEqual(bracketedLocal.moved, [679]);
-  assert.equal(canBuild(bracketedLocal.body, new Set([679])), true);
-  for (const space of [" ", "\n  "]) {
-    const bracketedForeign = `${bracketed}\n\n[#679]:${space}https://github.com/other/repo/issues/679`;
-    assert.equal(rewrite(bracketedForeign).body, bracketedForeign);
-    assert.equal(canBuild(bracketedForeign, new Set([679])), false);
+  for (const label of ["#679", "#679 (release peer)"]) {
+    const bracketed = `Depends on: [${label}]`;
+    const bracketedLocal = rewrite(bracketed);
+    assert.deepEqual(bracketedLocal.moved, [679]);
+    assert.equal(canBuild(bracketedLocal.body, new Set([679])), true);
+    const inlineForeign = `${bracketed}(https://github.com/other/repo/issues/679)`;
+    assert.equal(rewrite(inlineForeign).body, inlineForeign);
+    for (const space of [" ", "\n  "]) {
+      const bracketedForeign = `${bracketed}\n\n[${label}]:${space}https://github.com/other/repo/issues/679`;
+      assert.equal(rewrite(bracketedForeign).body, bracketedForeign);
+      assert.equal(canBuild(bracketedForeign, new Set([679])), false);
+    }
   }
   for (const [ref, definition, keepsWait] of [
     ["[peer #679][local]", `[local]: ${local}`, false],
@@ -616,8 +620,11 @@ test("same-release dependencies become merge notes during filing and outside blo
     assert.deepEqual(pickerDependencies(restore(partial.body).body), [679, 680]);
   }
   const filedCut = rewriteReleaseDependencies(patch.body.body, new Set(), REPO, 901, new Set([901]));
-  assert.deepEqual(pickerDependencies(filedCut.body), [888, 679], "a filing-time build wait comes back, an advisory header note stays advisory");
-  assert.match(filedCut.body, /Merges after: #902 /);
+  assert.deepEqual(pickerDependencies(filedCut.body), [888, 902, 903, 679], "filed and finalized waits are restored");
+  const explicitCut = rewriteReleaseDependencies(third, new Set(), REPO, 903, new Set([903]));
+  assert.deepEqual(pickerDependencies(explicitCut.body), [888, 679, 902, 777], "resolved header waits are restored");
+  assert.equal(canBuild(explicitCut.body, new Set([679])), false);
+  assert.equal(canBuild(explicitCut.body, new Set([30])), true, "background references remain advisory");
   const advisory = P.ticketHeader({ version: "0.3.6", item: item(1, { depends_on: "see the rollout (item 2, #679)" }), repo: REPO, issues: { 1: 901, 2: 679 } });
   assert.match(advisory, /see the rollout \(item 2, #679\)/);
   assert.deepEqual(pickerDependencies(advisory), []);

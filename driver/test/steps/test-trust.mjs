@@ -311,6 +311,14 @@ testCase("the installed trust step reconciles approved release issues after trus
   assert.deepEqual(pickerDependencies(bodies[20]), [30, 10], "carrying just the dependent restores its old wait");
   assert.equal(writes.length, 3);
   fs.rmSync(staging);
+  fs.writeFileSync(scope, JSON.stringify(deferral(["03-deferred.md"])));
+  carry("item 1 #20");
+  bodies[20] = beforeCut;
+  await look();
+  await look();
+  assert.deepEqual(pickerDependencies(bodies[20]), [30, 10]);
+  assert.equal(writes.length, 4, "overlapping active releases restore the wait once under the newer approval");
+  writes.pop();
   fs.rmSync(carriedPlan, { recursive: true });
   fs.rmSync(scope);
   fs.writeFileSync(path.join(dir, "plan.md"), "Repository: acme/app\nStatus: approved\nIssues: item 1 #10, 2 #20, 3 #30, 4 #40\n");
