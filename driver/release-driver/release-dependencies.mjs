@@ -81,6 +81,14 @@ function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 
         }
       } else {
         referenceName = label;
+        if (token === "[" && /^#\d+$/.test(label.trim()) && !definitions.has(referenceKey(label))) {
+          const residual = rewrite(label, false);
+          if (!residual.trim()) {
+            output += text.slice(cursor, match.index);
+            tokens.lastIndex = cursor = end;
+            continue;
+          }
+        }
         // Bracketed lists in declarations and literal brackets in a local label have no destination.
         if (!definitions.has(referenceKey(label)) &&
             (inLabel || /[,;]|\band\b/i.test(label) || text[match.index - 1] === "\\")) {

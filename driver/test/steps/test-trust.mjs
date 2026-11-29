@@ -139,7 +139,7 @@ testCase("the installed trust step reconciles approved release issues after trus
   fs.mkdirSync(side);
   fs.writeFileSync(path.join(side, "plan.md"), "Repository: acme/side\nStatus: approved\nIssues: item 1 #10, 2 #20\n");
   fs.writeFileSync(path.join(side, "staging.json"), JSON.stringify({ status: "installed", repository: "acme/side" }));
-  const bodies = { 10: "", 20: "Depends on: #10, #30", 30: "Depends on: #10" };
+  const bodies = { 10: "", 20: "Depends on: [#10], #30", 30: "Depends on: #10" };
   const sideBodies = { ...bodies };
   const writes = [], reads = [], log = [];
   let trusted = false, competing, overlap = false, denyRead = false, denyPatch = false;
@@ -193,7 +193,7 @@ testCase("the installed trust step reconciles approved release issues after trus
   assert.deepEqual(pickerDependencies(bodies[20]), [30]);
   assert.match(bodies[20], /Merges after: #10 /);
   assert.ok(!reads.includes(30));
-  assert.equal(sideBodies[20], "Depends on: #10, #30");
+  assert.equal(sideBodies[20], "Depends on: [#10], #30");
   fs.rmSync(path.join(side, "plan.md"));
   fs.mkdirSync(path.join(side, "plan.md"));
   bodies[20] = "Depends on: #10, #30";

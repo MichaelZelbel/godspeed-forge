@@ -451,8 +451,8 @@ test("same-release dependencies become merge notes during filing and outside blo
   const out = GOOD();
   out.items = [
     item(1, { issue: "new", depends_on: "item 2 / item 3 and #888 (context #679)", body: BODY("- **Depends on:** #679\n\n") }),
-    item(2, { issue: "new", sources: ["#697"] }),
-    item(3, { issue: "new", sources: ["deferred:02-chat-says-refused-key.md"], depends_on: "#679&item 2 and #888, then deploy", body: BODY(`- **Depends on:** [peer #679](https://github.com/${REPO}/issues/679), [#679](https://github.com/${REPO}/issues/679#issue-1), https://github.com/${REPO}/issues/679#679, #777\n\n`) }),
+    item(2, { issue: "new", sources: ["#697"], depends_on: "nothing (see #30 for background)" }),
+    item(3, { issue: "new", sources: ["deferred:02-chat-says-refused-key.md"], depends_on: "#679&item 2 and #888, then see #30 for background", body: BODY(`- **Depends on:** [peer #679](https://github.com/${REPO}/issues/679), [#679](https://github.com/${REPO}/issues/679#issue-1), https://github.com/${REPO}/issues/679#679, #777\n\n`) }),
     item(4),
   ];
   const w = world({ codexOut: out });
@@ -482,7 +482,10 @@ test("same-release dependencies become merge notes during filing and outside blo
   assert.match(first, /^Depends on: #888/m);
   assert.match(first, /Merges after: #679 /);
   assert.deepEqual(pickerDependencies(third), [888, 777]);
-  assert.match(third, /Depends on: #888, then deploy/);
+  assert.deepEqual(pickerDependencies(second), []);
+  assert.match(second, /^Dependency context: nothing \(see #30 for background\)$/m);
+  assert.match(third, /^Depends on: #888$/m);
+  assert.match(third, /^Dependency context: then see #30 for background$/m);
   assert.match(third, /Merges after: #902 /);
   assert.equal(third.match(/Merges after: #679 /g).length, 1);
   const patch = w.calls.gh.find(c => c.method === "PATCH");
@@ -490,7 +493,7 @@ test("same-release dependencies become merge notes during filing and outside blo
   assert.match(patch.body.body, /Merges after: #902 /);
   assert.match(patch.body.body, /Merges after: #903 /);
   assert.match(patch.body.body, /<!-- auto-plan:.*:item-1 -->\nOwner edit\./);
-  const open = new Set([679, 901, 902, 903, 777, 888]);
+  const open = new Set([30, 679, 901, 902, 903, 777, 888]);
   assert.deepEqual([patch.body.body, second, third].map(body => canBuild(body, open)), [false, true, false]);
   open.delete(888);
   assert.deepEqual([patch.body.body, second, third].map(body => canBuild(body, open)), [true, true, false]);
@@ -528,7 +531,6 @@ test("same-release dependencies become merge notes during filing and outside blo
     "[#679](https://github.com/other/repo/issues/679?q=(a(b)))",
     "[#679][outside]",
     "[#679][]",
-    "[#679]",
     "[#679](/other/repo/issues/679)",
     "other/repo#679",
   ];
@@ -550,6 +552,13 @@ test("same-release dependencies become merge notes during filing and outside blo
   assert.deepEqual(localWithOutsideTitle.moved, [679]);
   assert.deepEqual(pickerDependencies(localWithOutsideTitle.body), [679, 777]);
   const local = `https://github.com/${REPO}/issues/679`;
+  const bracketed = "Depends on: [#679]";
+  const bracketedLocal = rewrite(bracketed);
+  assert.deepEqual(bracketedLocal.moved, [679]);
+  assert.equal(canBuild(bracketedLocal.body, new Set([679])), true);
+  const bracketedForeign = `${bracketed}\n\n[#679]: https://github.com/other/repo/issues/679`;
+  assert.equal(rewrite(bracketedForeign).body, bracketedForeign);
+  assert.equal(canBuild(bracketedForeign, new Set([679])), false);
   for (const [ref, definition, keepsWait] of [
     ["[peer #679][local]", `[local]: ${local}`, false],
     ["[peer #679][]", `[peer #679]: ${local}`, false],
@@ -609,6 +618,7 @@ test("same-release dependencies become merge notes during filing and outside blo
   assert.match(filedCut.body, /Merges after: #902 /);
   const advisory = P.ticketHeader({ version: "0.3.6", item: item(1, { depends_on: "see the rollout (item 2, #679)" }), repo: REPO, issues: { 1: 901, 2: 679 } });
   assert.match(advisory, /see the rollout \(item 2, #679\)/);
+  assert.deepEqual(pickerDependencies(advisory), []);
   assert.doesNotMatch(advisory, /Merges after/);
 });
 

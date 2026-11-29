@@ -648,13 +648,13 @@ export function withBlocksLine(body) {
 }
 
 const HEADER_REF = /(?:[\w.-]+\/[\w.-]+)?#\d+|(?:plan )?item \d+/i;
-const HEADER_LIST = new RegExp(`^(?:${HEADER_REF.source})(?=\\s|[,;&/()]|$)(?:(?:\\s*[,;&/]\\s*(?:and\\s+)?|\\s+and\\s+|\\s+)(?:${HEADER_REF.source})(?=\\s|[,;&/()]|$))*`, "i");
+const HEADER_LIST = new RegExp(`^(?:${HEADER_REF.source})(?=\\s|[.,;&/()]|$)(?:(?:\\s*[,;&/]\\s*(?:and\\s+)?|\\s+and\\s+|\\s+)(?:${HEADER_REF.source})(?=\\s|[.,;&/()]|$))*`, "i");
 
 function headerDependencies(item, issues, repo) {
   const text = String(item.depends_on || "nothing").replace(/\s+/g, " ").trim().replace(/\.+$/, "");
   const list = HEADER_LIST.exec(text);
   const notes = new Set(), unresolved = new Set();
-  if (!list) return { text, notes, unresolved };
+  if (!list) return { prerequisites: [], context: /^nothing$/i.test(text) ? "" : text, notes, unresolved };
   const peers = new Set(Object.entries(issues).filter(([n]) => Number(n) !== item.number).map(([, issue]) => issue));
   const remaining = [];
   for (const ref of list[0].match(new RegExp(HEADER_REF.source, "gi"))) {
@@ -671,15 +671,16 @@ function headerDependencies(item, issues, repo) {
       remaining.push(ref);
     }
   }
-  if (!notes.size) return { text, notes, unresolved };
-  const tail = text.slice(list[0].length);
-  return { text: remaining.length ? remaining.join(", ") + tail : tail.replace(/^[\s,;]+/, ""), notes, unresolved };
+  // The picker treats every hash reference in a declaration as a wait.
+  const context = text.slice(list[0].length).replace(/^[\s.,;]+/, "");
+  return { prerequisites: remaining, context, notes, unresolved };
 }
 
 export function ticketHeader({ version, item, repo, issue, issues = {} }) {
   const deps = headerDependencies(item, issues, repo);
   const header = `Ticket for ${version} (plan item ${item.number}). Size: ${item.size}. Repository: ${repo}.${issue ? ` Issue: #${issue}.` : ""}`;
-  return [header, `Depends on: ${deps.text || "nothing"}`, ...deps.notes].join("\n");
+  return [header, `Depends on: ${deps.prerequisites.join(", ") || "nothing"}`,
+    ...(deps.context ? [`Dependency context: ${deps.context}`] : []), ...deps.notes].join("\n");
 }
 
 export const DIAGNOSIS_SECTION = `## Diagnosis only
