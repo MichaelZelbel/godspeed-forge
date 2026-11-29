@@ -13,13 +13,13 @@ function linkRepository(destination) {
 export const mergeNote = ref => `Merges after: ${ref} (same release, builds now)`;
 // Only a note from a picker-visible declaration can restore a build prerequisite.
 const ORIGIN = "<!-- forge:release-dependency";
-const originNote = n => `${mergeNote(`#${n}`)} ${ORIGIN}:#${n} -->`;
+const originMarker = n => `${ORIGIN}:#${n} -->`;
+const MARKED_ISSUE = new RegExp(`${originMarker("(\\d+)")}$`);
+const LEGACY_ORIGIN = `${ORIGIN} -->`;
+
 function movedIssue(line) {
-  const marker = line.lastIndexOf(ORIGIN);
-  if (marker < 0) return undefined;
-  const suffix = line.slice(marker + ORIGIN.length);
-  const number = /^:#(\d+) -->$/.exec(suffix)?.[1]
-    ?? (suffix === " -->" ? /#(\d+)/.exec(line.slice(0, marker))?.[1] : undefined);
+  const number = MARKED_ISSUE.exec(line)?.[1]
+    ?? (line.endsWith(LEGACY_ORIGIN) ? /#(\d+)/.exec(line.slice(0, -LEGACY_ORIGIN.length))?.[1] : undefined);
   return number === undefined ? undefined : Number(number);
 }
 
@@ -67,7 +67,7 @@ export function rewriteReleaseDependencies(body, peers, repo, self, members) {
     if (/#\d+/.test(context)) replacement.push(match[1] + context);
     else if (/[\p{L}\p{N}]/u.test(context)) replacement.push(`Dependency context: ${context}`);
     for (const n of moved) {
-      if (!origins.has(n)) replacement.push(originNote(n));
+      if (!origins.has(n)) replacement.push(`${mergeNote(`#${n}`)} ${originMarker(n)}`);
       origins.add(n);
       moves.add(n);
     }
