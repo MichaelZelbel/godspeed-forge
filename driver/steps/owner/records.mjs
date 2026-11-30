@@ -166,11 +166,41 @@ export function compareVersions(a, b) {
 }
 
 // ---------------------------------------------------------------- release records
-export function releaseRecords(state, repository) {
+export class ReleaseHistoryError extends Error {
+  constructor(repository, file, cause) {
+    super(`The Forge could not read the release history for ${repository} at ${file}. Restore access to the release history and try again.`, { cause });
+  }
+}
+
+function missingReleasePath(file, error) {
+  return error.code === "ENOENT" && !fs.lstatSync(file, { throwIfNoEntry: false });
+}
+
+export function releaseRecords(state, repository, { strict = false } = {}) {
   const P = forgePaths(state);
-  let names = [];
-  try { names = fs.readdirSync(P.releasesDir(repository), { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return []; }
-  return names.map(v => readJson(path.join(P.releaseDir(repository, v), "release.json"))).filter(r => r && r.version)
+  const dir = P.releasesDir(repository);
+  let names;
+  try {
+    names = fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name);
+  } catch (error) {
+    if (strict && !missingReleasePath(dir, error)) throw new ReleaseHistoryError(repository, dir, error);
+    return [];
+  }
+  const read = version => {
+    const file = path.join(P.releaseDir(repository, version), "release.json");
+    if (!strict) return readJson(file);
+    try {
+      const record = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (record?.version !== version || typeof record.state !== "string" || !Array.isArray(record.items)) {
+        throw new Error("invalid release record");
+      }
+      return record;
+    } catch (error) {
+      if (missingReleasePath(file, error)) return null;
+      throw new ReleaseHistoryError(repository, file, error);
+    }
+  };
+  return names.map(read).filter(r => r && r.version)
     .sort((a, b) => String(a.filedAt || "").localeCompare(String(b.filedAt || "")) || compareVersions(a.version, b.version));
 }
 export const releaseRecord = (state, repository, version) => readJson(path.join(forgePaths(state).releaseDir(repository, version), "release.json"));
@@ -235,7 +265,9 @@ export async function writeWaiting(gs, state, now = Date.now()) {
 // Changes the facts file of one repository: read, changed by `change`, written whole.
 export async function updateFacts(gs, repository, change) {
   const rel = factsFile(repository);
-  const facts = (await readWorkspaceJson(gs, rel)) || { repository, name: projectName(repository) };
+  const text = await gs.readWorkspaceFile(rel);
+  const facts = text == null ? { repository, name: projectName(repository) } : JSON.parse(text);
+  if (!facts || typeof facts !== "object" || Array.isArray(facts)) throw new Error(`Invalid project facts at ${rel}`);
   const next = (await change(facts)) || facts;
   await writeWorkspaceJson(gs, rel, next);
   return next;

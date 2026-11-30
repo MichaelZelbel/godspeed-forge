@@ -36,13 +36,18 @@ beyond its own job goes as one `Found:` comment onto a `found-list` issue instea
 
 ## Status
 
-From the Forge server's terminal, use `godspeed-forge status owner/repository` to check a project.
-The same syntax works with `plan`, `go`, and `take-back`. To supply approval words or a release plan,
-append `--request FILE`. The file is a JSON object with `words` containing your own approval words and,
-for `plan`, a `plan` object with `version`, `summary`, `items`, and optional `later`. Each item has
-`title`, `outcome`, `size` (`light`, `full`, or `large`), and `why`. The command and repository come
-from the terminal arguments. Forge prints its reply and exits with code 0 for success or 1 for a refusal
-or failure.
+Use the account that ran setup, normally root for a system install.
+Run `godspeed-forge status owner/repository` to check a project.
+Run `godspeed-forge plan owner/repository --request FILE` to start an approved plan. The JSON file
+must contain your approval in `words` and a `plan` object with a version string, a summary string,
+and one to eight items. Each item has text fields `title`, `outcome`, `why`, and `size`
+(`light`, `full`, or `large`). Optional `later` is text or an array of strings.
+
+Run `godspeed-forge go owner/repository` to publish an eligible release immediately, or
+`godspeed-forge take-back owner/repository` to take it back immediately when eligible. Both accept
+an optional `--request FILE` containing your exact words as a JSON string in `words` for the private
+release record. The command and repository come from the terminal arguments. Forge prints its reply
+and exits with code 0 for success or 1 for a refusal or failure.
 
 Say "set up the Forge for owner/repository" in Godspeed's chat: the whole setup below happens there, with each link and question as a chat message, a link for each GitHub App (GitHub sends your browser back to the page where you watch the factory, so you paste no address), the project's purpose and users drafted for you to confirm, and a yes before anything is pushed. The one step that stays in the server's terminal is Claude Code's own sign-in (`claude auth login`), because the code it shows must never be typed into a chat; a chat setup also needs the watch page up to date (`godspeed-forge watch`, as root, says so when it is not). Without the chat, type `godspeed-forge setup owner/repository` in the server's terminal, as root; that works as before. Before it downloads anything, setup signs the
 server in to GitHub (with permission to change workflow files) and to Claude Code or Codex when either is
@@ -98,10 +103,9 @@ a setup request with `afresh` set to that part. Setup replaces only the file or 
 permissions or a read failure keep setup from reading is never treated as damaged: setup stops, replaces
 nothing, and asks the owner to let it read the file. A finished setup with a file setup cannot read is never reported as already set
 up.
-Setup never reports success while a role has two Apps on GitHub. When the list names one App and this server
-holds the key of another that is also still on GitHub, setup names both and asks which to use: only
-the App whose key this server holds can be used, so the owner confirms it by its short name. Setup deletes
-neither App, and the one not chosen is left for the owner to delete whenever they like. An App already on
+When the list names one App and this server holds the key of another that is also still on GitHub,
+setup waits for you to confirm the App whose key the server holds by entering its short name. Setup
+can then finish with both Apps still on GitHub. An App already on
 GitHub under the name setup would give a role, which setup did not make, stops setup the same way: it is kept,
 nothing is created, and the owner deletes it before trying again.
 

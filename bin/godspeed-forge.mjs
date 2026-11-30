@@ -12,6 +12,7 @@ import { signIn } from '../lib/signin.mjs';
 import { createFactorySetup } from '../lib/factory-setup.mjs';
 import { answersFrom, START_AFRESH_PARTS } from '../lib/setup.mjs';
 import { createGithubAdapter } from '../lib/github-adapter.mjs';
+import { isTerminalKind } from '../lib/owner/index.mjs';
 import { runDriverCommand, driverAfterSetup } from '../driver/cli.mjs';
 
 const [command, repository, ...rest] = process.argv.slice(2);
@@ -27,7 +28,7 @@ if (command === 'watch') process.exit(await (await import('../lib/watch.mjs')).r
 if (command === 'setup-chat' && repository && (rest.length === 0 || START_AFRESH_PARTS.includes(startAfresh))) {
   process.exit(await (await import('../lib/chat-setup-command.mjs')).runChatSetupCommand(repository, startAfresh));
 }
-if (['status', 'plan', 'go', 'take-back'].includes(command)) {
+if (isTerminalKind(command)) {
   process.exitCode = await (await import('../lib/owner/terminal.mjs')).runOwnerCommand(command, repository, rest);
 } else if (command !== 'setup' || !repository || (rest.length > 0 && !START_AFRESH_PARTS.includes(startAfresh))) {
   console.error('Run godspeed-forge setup owner/repository.');

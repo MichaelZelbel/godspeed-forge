@@ -1,8 +1,8 @@
 // The owner commands, including setup recovery through the installed executable.
-// test cases: 9
+// test cases: 11
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,9 +11,8 @@ import { credentialPath, defaultPaths, projectStatePath } from '../lib/config.mj
 import { installAddon } from '../lib/install/install.mjs';
 import { APP_RECORD } from '../lib/github-apps.mjs';
 import { PROGRESS_FILE } from '../lib/factory-setup.mjs';
-import { dispatch } from '../lib/owner/index.mjs';
-import { releaseRecord } from '../driver/steps/owner/records.mjs';
-import { fakeGithub, standInBridge } from './forge-owner-fakes.mjs';
+import { factsFile, forgePaths, releaseRecord, saveRelease } from '../driver/steps/owner/records.mjs';
+import { fakeGithub, standInGh } from './forge-owner-fakes.mjs';
 import { testCase } from './cases.mjs';
 
 const command = fileURLToPath(new URL('../bin/godspeed-forge.mjs', import.meta.url));
@@ -67,8 +66,8 @@ testCase('owner commands give their own usage for malformed arguments and reques
   try {
     const requestFile = join(root, 'request.json');
     for (const verb of ['status', 'plan', 'go', 'take-back']) {
-      const usage = `Run godspeed-forge ${verb} owner/repository [--request FILE].\n`;
-      for (const args of [[], ['--request', requestFile], ['owner/repo', '--request'], ['owner/repo', '--other', requestFile], ['owner/repo', '--request', requestFile, 'extra']]) {
+      const usage = `Run godspeed-forge ${verb} owner/repository ${verb === 'plan' ? '--request FILE' : '[--request FILE]'}.\n`;
+      for (const args of [[], ['   '], ['--request', requestFile], ['owner/repo', '--request'], ['owner/repo', '--other', requestFile], ['owner/repo', '--request', requestFile, 'extra']]) {
         const result = forge(verb, ...args);
         assert.deepEqual([result.status, result.stdout, result.stderr], [1, '', usage]);
       }
@@ -79,6 +78,10 @@ testCase('owner commands give their own usage for malformed arguments and reques
         const result = forge(verb, 'owner/repo', '--request', requestFile);
         assert.deepEqual([result.status, result.stdout, result.stderr], [1, '', unreadable]);
       }
+      await rm(requestFile);
+      assert.equal(spawnSync('mkfifo', [requestFile]).status, 0);
+      const fifo = forge(verb, 'owner/repo', '--request', requestFile);
+      assert.deepEqual([fifo.status, fifo.stdout, fifo.stderr], [1, '', unreadable]);
     }
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -146,7 +149,8 @@ testCase('the installed setup prints a recovery command that resumes the same pr
     await writeFile(details, '');
     const stopped = await invoke(setup);
     assert.equal(stopped.status, 1);
-    assert.match(stopped.stdout, /saved details of the builder App.*cannot be read/);
+    assert.equal(stopped.stdout.trim().split('\n').at(-1),
+      `Setup stopped because the saved details of the builder App for ${repository} on this server cannot be read. Run \`godspeed-forge setup ${repository} --start-afresh builder-app\`, and setup replaces only unreadable copies of those details it can access and then says what else the builder App needs.`);
     assert.equal(await readFile(details, 'utf8'), '');
     const recoveryCommand = stopped.stdout.match(/`(godspeed-forge setup [^`]+)`/)?.[1];
     assert.equal(recoveryCommand, `godspeed-forge setup ${repository} --start-afresh builder-app`);
@@ -169,30 +173,41 @@ testCase('the installed setup prints a recovery command that resumes the same pr
     const registration = await readJson(join(state, 'registration.json'));
     assert.deepEqual([registration.completed, registration.repository, registration.checkout], [true, repository, checkout]);
 
-    testCase('the installed setup tells the owner to retry with the held App slug and keeps both Apps');
+    testCase('the installed retry keeps each confirmed App choice during finished and unfinished setup');
     const listPath = join(checkout, APP_RECORD);
     const list = await readJson(listPath);
-    const other = { id: builder.id, slug: builder.slug, name: 'Other builder' };
-    list.builder = other;
+    const otherBuilder = { id: builder.id, slug: builder.slug, name: 'Other builder' };
+    const otherRelease = { id: 9999, slug: 'other-release', name: 'Other release' };
     const both = await readJson(worldFile);
-    both.apps[other.slug] = other;
+    both.apps[otherBuilder.slug] = otherBuilder;
+    both.apps[otherRelease.slug] = otherRelease;
     await saveWorld(both);
-    await writeFile(listPath, JSON.stringify(list));
-    const wrong = await invoke(setup, 'yes\n');
-    assert.equal(wrong.status, 1);
-    assert.ok(wrong.stdout.includes(`Run \`godspeed-forge setup ${repository}\` again and enter ${replacement.slug} when prompted`));
-    const right = await invoke(setup, replacement.slug + '\n');
-    assert.equal(right.status, 0, right.stdout + right.stderr);
-    assert.ok(right.stdout.includes(`already set up for ${repository}`));
-    assert.equal((await readJson(listPath)).builder.slug, replacement.slug);
-    assert.deepEqual(await readJson(worldFile), both);
+    for (const finished of [true, false]) {
+      if (!finished) await rm(join(state, 'registration.json'));
+      await writeFile(listPath, JSON.stringify({ ...list, builder: otherBuilder, release: otherRelease }));
+      const wrong = await invoke(setup, replacement.slug + '\nyes\n');
+      assert.equal(wrong.status, 1);
+      assert.equal(wrong.stdout.trim().split('\n').at(-1),
+        `Setup stopped because your GitHub account holds two release Apps for ${repository}: "${release.name}" (${release.slug}), whose key this server holds, and "${otherRelease.name}" (${otherRelease.slug}). Setup kept both and deleted nothing. Run \`godspeed-forge setup ${repository}\` again and enter ${release.slug} when prompted to use it from now on; delete the other in your GitHub App settings whenever you like.`);
+      assert.equal((await readJson(listPath)).builder.slug, replacement.slug);
+      const right = await invoke(setup, release.slug + '\n');
+      assert.equal(right.status, 0, right.stdout + right.stderr);
+      assert.doesNotMatch(right.stdout, /Two builder Apps exist/);
+      assert.equal((await readJson(listPath)).release.slug, release.slug);
+      assert.deepEqual(await readJson(worldFile), both);
+      assert.equal((await readJson(join(state, 'registration.json'))).completed, true);
+    }
 
-    testCase('the installed owner commands return the dispatcher replies and file an approved plan');
-    const context = { paths, config: {}, gs: standInBridge(), now: Date.now(), log: () => {} };
-    for (const kind of ['status', 'plan', 'go', 'take-back']) {
-      const reply = await dispatch({ kind, project: repository }, context);
+    testCase('the installed owner commands reach their handlers and file an approved plan');
+    const idleReplies = {
+      status: 'Nothing new of recipes is being built. Nothing is public yet.',
+      plan: 'I did not start recipes: I need your own yes to start it. Nothing was started.',
+      go: 'Nothing of recipes is waiting for your go right now.',
+      'take-back': 'I have not made any version of recipes public, so there is nothing to take back.',
+    };
+    for (const [kind, say] of Object.entries(idleReplies)) {
       assert.deepEqual(await invoke([kind, repository]), {
-        status: reply.ok ? 0 : 1, stdout: reply.say + '\n', stderr: '',
+        status: kind === 'status' ? 0 : 1, stdout: say + '\n', stderr: '',
       });
     }
 
@@ -200,13 +215,127 @@ testCase('the installed setup prints a recovery command that resumes the same pr
     const item = { title: 'Sort recipes by date', outcome: 'Cooks can find their newest recipes first.', size: 'light', why: 'Cooks often return to the last recipe they added.' };
     const plan = { version: '1.0.0', summary: item.outcome, items: [item] };
     const request = join(root, 'release request.json');
+    const send = (kind, file = request) => invoke([kind, repository, '--request', file]);
+    for (const kind of ['plan', 'go', 'take-back']) {
+      await writeFile(request, JSON.stringify({ words: ['Yes'], plan }));
+      assert.deepEqual(await send(kind), { status: 1, stdout: '', stderr: 'The request must give your words as text.\n' });
+    }
+    for (const malformed of [[], { ...plan, version: ['1.0.0'] }, { ...plan, items: [{ ...item, size: ['light'] }] },
+      { ...plan, later: { wait: 'A dark theme' } }, { ...plan, later: [2] }]) {
+      await writeFile(request, JSON.stringify({ words, plan: malformed }));
+      assert.deepEqual(await send('plan'), { status: 1, stdout: '', stderr: 'Give the plan as a JSON object with a version and item sizes as text. Give later as text or a list of text entries.\n' });
+    }
+    assert.equal(gh.repo(repository).issues.length, 0);
+    plan.later = ['A dark theme.', 'A larger recipe box.'];
     await writeFile(request, JSON.stringify({ words, plan, kind: 'status', project: 'other/project' }));
-    const started = await invoke(['plan', repository, '--request', request]);
+    const startedRequest = Promise.withResolvers();
+    const continueRequest = Promise.withResolvers();
+    gh.S.beforeRequest = async call => {
+      if (call.method === 'POST' && call.path.endsWith('/issues')) {
+        startedRequest.resolve();
+        await continueRequest.promise;
+      }
+    };
+    const pending = send('plan');
+    try {
+      await Promise.race([startedRequest.promise, pending.then(result => assert.fail(result.stdout + result.stderr)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Plan never reached GitHub')), 5000).unref())]);
+      const second = join(root, 'second.json');
+      await writeFile(second, JSON.stringify({ words, plan: { ...plan, version: '2.0.0' } }));
+      for (const [kind, file] of [['plan', request], ['plan', second], ['go', request], ['take-back', request]]) {
+        assert.deepEqual(await send(kind, file), {
+          status: 1, stdout: 'The Forge is handling another request. Try again in a moment.\n', stderr: '',
+        });
+      }
+      assert.match((await invoke(['inbox'])).stdout, /Another run is handling the chat requests/);
+      assert.equal((await invoke(['status', repository])).status, 0);
+    } finally {
+      delete gh.S.beforeRequest;
+      continueRequest.resolve();
+      await pending;
+    }
+    const started = await pending;
     assert.equal(started.status, 0, started.stdout + started.stderr);
     assert.match(started.stdout, /Started.*recipes 1\.0\.0/);
     const record = releaseRecord(paths.state, repository, plan.version);
     assert.deepEqual([record.state, record.words, record.summary], ['building', words, plan.summary]);
     assert.deepEqual(gh.repo(repository).issues.map(issue => issue.title), [item.title]);
+    assert.equal(record.later, plan.later.join(' '));
+
+    testCase('every installed owner command refuses unreadable release history');
+    const releaseFile = join(forgePaths(paths.state).releaseDir(repository, record.version), 'release.json');
+    const historyCalls = gh.S.calls.length;
+    for (const inaccessible of [releaseFile, dirname(dirname(releaseFile))]) {
+      const originalMode = inaccessible === releaseFile ? 0o600 : 0o700;
+      await chmod(inaccessible, 0);
+      try {
+        for (const kind of ['status', 'plan', 'go', 'take-back']) {
+          assert.deepEqual(await send(kind), {
+            status: 1, stdout: `The Forge could not read the release history for ${repository} at ${inaccessible}. Restore access to the release history and try again.\n`, stderr: '',
+          });
+        }
+      } finally {
+        await chmod(inaccessible, originalMode);
+      }
+    }
+    assert.equal(gh.S.calls.length, historyCalls);
+
+    testCase('installed publication and take-back keep exact approval words and preserve unreadable facts');
+    const githubRepo = gh.repo(repository);
+    const commit = '1'.repeat(40);
+    const previous = '2'.repeat(40);
+    record.state = 'staged';
+    record.candidate = { commit };
+    githubRepo.refs['tags/candidate/1.0.0'] = commit;
+    githubRepo.refs['heads/live'] = previous;
+    gh.S.workflowShas.add(commit);
+    gh.S.workflowShas.add(previous);
+    const ghCommand = standInGh(gh, root);
+    const settingsText = JSON.stringify({ projectsRoot: join(root, 'projects'), commands: { gh: ghCommand.command } });
+    await saveRelease(paths.state, record);
+    await writeFile(paths.config, settingsText);
+    const settingsMessage = `The Forge could not read its settings at ${paths.config}. Restore access to a readable settings file and try again.\n`;
+    const withDeniedFile = async (file, run) => {
+      await chmod(file, 0);
+      try { return await run(); }
+      finally { await chmod(file, 0o600); }
+    };
+    const refusesSettings = async kind => {
+      const before = gh.S.calls.length;
+      assert.deepEqual(await withDeniedFile(paths.config, () => send(kind)), { status: 1, stdout: settingsMessage, stderr: '' });
+      assert.equal(gh.S.calls.length, before);
+    };
+    await refusesSettings('go');
+    await writeFile(request, JSON.stringify({ words: '  Make it public, please.  ' }));
+    const facts = join(workspace, factsFile(repository));
+    const savedFacts = await readFile(facts, 'utf8');
+    const factsProblem = `The Forge could not update the project facts at ${factsFile(repository)}. Restore access to the project facts so the Forge can refresh them.`;
+    const published = await withDeniedFile(facts, () => send('go'));
+    assert.equal(published.status, 1);
+    const [publicRelease] = githubRepo.releases;
+    assert.equal(published.stdout, `recipes 1.0.0 is public now: ${publicRelease.html_url} ${factsProblem}\n`);
+    assert.equal(await readFile(facts, 'utf8'), savedFacts);
+    assert.equal(releaseRecord(paths.state, repository, record.version).go.words, '  Make it public, please.  ');
+    assert.equal(githubRepo.refs['heads/live'], commit);
+    assert.equal(ghCommand.calls().length, 1);
+
+    await writeFile(request, JSON.stringify({ words: '  Take this one back.  ' }));
+    await refusesSettings('take-back');
+    const undone = await withDeniedFile(facts, () => send('take-back'));
+    assert.equal(undone.status, 1);
+    assert.equal(undone.stdout, `recipes 1.0.0 is taken back. No version was public before it, so none is public now, and the live copy is back where it was before. ${factsProblem}\n`);
+    assert.equal(await readFile(facts, 'utf8'), savedFacts);
+    assert.equal(releaseRecord(paths.state, repository, record.version).takenBack.words, '  Take this one back.  ');
+    assert.equal(githubRepo.refs['heads/live'], previous);
+    assert.equal(ghCommand.calls().length, 2);
+
+    await writeFile(request, JSON.stringify({ words, plan: { ...plan, version: '2.0.0', later: 'A dark theme.' } }));
+    const nextPlan = await withDeniedFile(facts, () => send('plan'));
+    assert.equal(nextPlan.status, 1);
+    assert.equal(nextPlan.stdout, `Started. recipes 2.0.0 is planned, with 1 change. I will tell you when it is ready to try. Automatic work is off, so nothing is built yet: say "run one lap" to watch the first change being made, then "turn on automatic work". ${factsProblem}\n`);
+    assert.equal(await readFile(facts, 'utf8'), savedFacts);
+    assert.equal(releaseRecord(paths.state, repository, '2.0.0').later, 'A dark theme.');
+    assert.equal(githubRepo.issues.length, 2);
   } finally {
     await gh.close();
     await rm(root, { recursive: true, force: true });

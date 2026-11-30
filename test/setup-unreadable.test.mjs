@@ -344,7 +344,7 @@ testCase('an App GitHub no longer has or accepts, whose keys setup took from one
     const repository = `owner/${one.name}`;
     const why = one.app === 'gone' ? `the builder App for ${repository} is no longer on your GitHub account` : `GitHub no longer accepts the saved key of the builder App for ${repository}`;
     const afresh = one.file === 'builder details'
-      ? `the saved details of the builder App for ${repository} on this server cannot be read. Delete any builder App for ${repository} that your GitHub App settings still list, then ask me to start the builder App's saved details afresh, and setup replaces only that file and then says what else the builder App needs.`
+      ? `the saved details of the builder App for ${repository} on this server cannot be read. Delete any builder App for ${repository} that your GitHub App settings still list, then ask me to start the builder App's saved details afresh, and setup replaces only unreadable copies of those details it can access and then says what else the builder App needs.`
       : `setup's record of connecting the builder App for ${repository} on this server cannot be read. Delete any builder App for ${repository} that your GitHub App settings still list, then ask me to start connecting the builder App afresh, and setup replaces only that record and opens the GitHub page for that App again.`;
     if (runs[0].output.at(-1) !== `Setup stopped because ${why}, and ${afresh}` || runs.length !== 2) {
       failures.push(`${label}: ${runs.map(r => r.output.at(-1)).join(' | ')}`);

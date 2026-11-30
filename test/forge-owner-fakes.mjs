@@ -54,13 +54,14 @@ export async function fakeGithub() {
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', c => { raw += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
       const u = new URL(req.url, 'http://x');
       const auth = req.headers.authorization || '';
       const body = raw ? JSON.parse(raw) : undefined;
       const send = (status, value) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(value === undefined ? '' : JSON.stringify(value)); };
       const call = { method: req.method, path: u.pathname, query: u.search, body, role: null };
       S.calls.push(call);
+      if (S.beforeRequest) await S.beforeRequest(call);
       // S.fail: [{ method, path, status, times, skip }]: the matching call fails `times` times, after `skip` that pass
       const failing = S.fail.find(f => f.method === req.method && f.path.test(u.pathname) && f.times > 0);
       if (failing && failing.skip > 0) failing.skip--;
