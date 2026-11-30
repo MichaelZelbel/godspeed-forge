@@ -364,9 +364,10 @@ function progressLap(it, now, productChoices, ownerQuestions) {
   const current = comments.filter(c => !reset || c.createdAt > reset.createdAt);
   if (!current.includes(latest) || current.some(c => {
     const body = c.body || "";
-    // Sent-back reviews can cite the label in their evidence.
+    // Sent-back reviews can cite the label in evidence or explicitly direct that it stay.
+    const keepHold = /(?:^|[.!?\n|])\s*(?:[-*]\s+)?(?:please\s+)?(?:keep|retain|leave|preserve|do not (?:remove|lift|clear))\s+(?:the\s+)?`?needs[- ]owner\b/i;
     return !loopClaim.test(body) && (needsOwnerReview.test(body) || ownerHold.test(body)
-      || (!sentBackReview.test(body) && holdLabel.test(body)));
+      || (sentBackReview.test(body) ? keepHold.test(body) : holdLabel.test(body)));
   })) return null;
   const questionRef = new RegExp(`#(?:${it.number}|${pr.number})\\b`);
   if ((ownerQuestions || []).some(q => questionRef.test(q.heading))) return null;

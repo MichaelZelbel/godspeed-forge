@@ -169,6 +169,15 @@ test("a sent-back review can mention the hold labels in its evidence", () => {
   return look(latest, freshCap, capNotice, splitPark);
 });
 
+test("an explicit hold instruction in a sent-back review keeps both holds", () => {
+  const latest = review(2, ["blocks", "accepted"]);
+  latest.body += "\n\nKeep needs-owner in place. The default theme is still undecided.";
+  return look(latest, result => {
+    holdRemains(result);
+    assert.deepEqual(result.writes, []);
+  }, capNotice, { ...splitPark, useHelper: true });
+});
+
 test("the dispatcher can leave the cap notice on the PR", () =>
   look(review(2, ["blocks"]), freshCap,
     "PR #612 reached two review send-backs since the latest Mission Control reset. Authorize another correction lap under the existing requirements.",
