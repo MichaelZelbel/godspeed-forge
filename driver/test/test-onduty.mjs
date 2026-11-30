@@ -867,3 +867,93 @@ test("privileged routes keep provider configuration visible and restore replaced
     }
   }
 });
+
+test("privileged routes restore replaced sign-ins behind a private external Claude directory link", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  for (const route of ["acting", "repair", "housekeeping"]) {
+    await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+      if (!privileged) return;
+      const acts = path.join(root, "acts");
+      const directory = path.join(root, "claude storage");
+      const target = path.join(directory, ".credentials.json");
+      const canonical = path.join(home, ".claude", ".credentials.json");
+      fs.mkdirSync(directory, { mode: 0o700 });
+      fs.symlinkSync(directory, path.dirname(canonical));
+      fs.writeFileSync(target, "before", { mode: 0o600 });
+      fs.chownSync(target, uid, gid);
+      const original = fs.statSync(target);
+      let invoked = false;
+      const refresh = (_cmd, _args, { env }) => {
+        invoked = true;
+        const link = path.join(env.CLAUDE_CONFIG_DIR, ".credentials.json");
+        assert.equal(fs.readlinkSync(link), target, route);
+        const result = spawnSync(process.execPath, ["-e", `
+          const fs = require("node:fs");
+          const target = fs.realpathSync(process.argv[1]);
+          if (process.getuid() !== 0 || fs.readFileSync(target, "utf8") !== "before") process.exit(2);
+          fs.writeFileSync(target + ".new", "refreshed", { mode: 0o600 });
+          fs.renameSync(target + ".new", target);
+          console.log("OK");
+        `, link], { env, cwd: "/", encoding: "utf8", timeout: 5000 });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(fs.statSync(target).uid, 0, route);
+        return result;
+      };
+      const cfg = { ...repair.defaults(TEST_ENV), ACTS: acts, BRAIN: root, FACTORY_HOME: alias, FACTORY_USER: user };
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: acts, FACTORY_HOME: alias, FACTORY_USER: user };
+      const launch = () => ({ status: 0 });
+      const unsafe = /external Claude directory must be owned by the factory account/;
+      async function run(attempt, allowed) {
+        if (route === "housekeeping") {
+          const world = { actLogins: { claude: {} } };
+          const out = await housekeep({ ACT: a }, world, {
+            root: false,
+            signinCheck: (act, provider, _, login, targets) => signinCheck(act, provider, refresh, login, targets),
+          });
+          assert.deepEqual(world.actLoginsRepaired ?? [], allowed ? ["claude"] : [], attempt);
+          if (!allowed) assert.match(out.failed.join("\n"), unsafe);
+          return;
+        }
+        const unit = `factory-${route === "acting" ? "act" : "repair"}-externalclaude-${attempt}`;
+        const dir = path.join(acts, unit);
+        let runJobWithStandIn;
+        if (route === "acting") {
+          assert.equal(launchAct({}, a, { unit, entry, provider: "claude" }, launch).dir, dir);
+          runJobWithStandIn = () => runJob(dir, refresh, {}, () => "");
+        } else {
+          assert.ok(repair.launchRepair(cfg, unit, "claude", "why", "", launch));
+          runJobWithStandIn = () => repair.runJob(dir, { spawn: refresh, mint: () => "" });
+        }
+        if (!allowed) {
+          assert.throws(runJobWithStandIn, unsafe);
+          return;
+        }
+        runJobWithStandIn();
+        const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8"));
+        assert.equal(result.said.trim(), "OK", route);
+        assert.equal(result.loginRestoreFailed, undefined, route);
+      }
+
+      fs.chownSync(directory, uid, gid);
+      await run(1, true);
+      assert.ok(invoked, route);
+      const restored = fs.statSync(target);
+      assert.notEqual(restored.ino, original.ino, route);
+      assert.deepEqual([restored.uid, restored.gid, restored.mode & 0o777], [uid, gid, 0o600], route);
+      const read = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", canonical],
+        { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+      assert.equal(read.status, 0, read.stderr);
+      assert.equal(read.stdout, "refreshed", route);
+
+      invoked = false;
+      fs.chmodSync(directory, 0o720);
+      await run(2, false);
+      assert.equal(invoked, false, route);
+      const refused = fs.statSync(target);
+      assert.deepEqual([refused.ino, refused.uid, refused.gid, refused.mode],
+        [restored.ino, restored.uid, restored.gid, restored.mode], route);
+    });
+  }
+});

@@ -230,7 +230,6 @@ function openProviderDirectory(home, folder) {
 
 function openBoundProviderDirectory(home, login, provider, folder, binding) {
   const external = path.isAbsolute(folder);
-  if (external && provider !== "codex") throw new Error("provider directory is outside the factory home");
   const dir = external ? openDirectory(folder) : openProviderDirectory(home, folder);
   try {
     const identity = directoryIdentity(dir);
@@ -240,7 +239,7 @@ function openBoundProviderDirectory(home, login, provider, folder, binding) {
     if (external) {
       const { uid, mode } = fs.fstatSync(dir);
       if (uid !== login.loginIdentity.uid || (mode & 0o022)) {
-        throw new Error("external Codex directory must be owned by the factory account and deny group and other write access");
+        throw new Error(`external ${provider === "codex" ? "Codex" : "Claude"} directory must be owned by the factory account and deny group and other write access`);
       }
     }
     return { dir, identity };
