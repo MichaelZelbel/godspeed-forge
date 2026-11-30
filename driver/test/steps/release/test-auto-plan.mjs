@@ -11,7 +11,7 @@ import * as A from "../../../steps/release/auto-stage.mjs";
 import { PRODUCT_REPO } from "../../../steps/release/staging.mjs";
 
 import { canBuild, pickerDependencies } from "../../release-dependencies-fixture.mjs";
-import { rewriteReleaseDependencies } from "../../../release-driver/release-dependencies.mjs";
+import { bracketReference, rewriteReleaseDependencies } from "../../../release-driver/release-dependencies.mjs";
 
 const REPO = PRODUCT_REPO;
 const plan = ({ version = "2.0.0-beta.26", status = "approved by Michael on 2026-11-16", issues = "item 1 #679, 2 #590, 3 #667", notDo = "- Contract switching (#379), one home (#90): each still needs Michael's answer.\n- The factory's Telegram questions (#600).", repo = REPO } = {}) =>
@@ -646,32 +646,66 @@ test("same-release dependencies become merge notes during filing and outside blo
     ["[release peer #10](" + foreign + "), #30", "", [10, 30], [10, 30]],
     ["nothing (see #30 for background)", "", [], [], true],
   ]) {
-    const declaration = "Depends on: " + (advisory ? "nothing" : refs);
-    const existing = declaration + "\n\n" + definition;
-    assert.deepEqual(pickerDependencies(existing), before, refs);
-    const ticket = { version: "0.3.6", repo: REPO, issue: 11, issues: { 1: 10, 2: 11 } };
-    const filed = P.ticketText({ ...ticket, item: item(2, { depends_on: refs, body: definition }) });
-    const authored = P.ticketText({ ...ticket, item: item(2, { body: existing }) });
-    for (const body of [filed, authored, rewriteTicket(existing).body]) {
-      assert.deepEqual(pickerDependencies(body), after, refs);
-      assert.deepEqual(rewriteTicket(body), { body, moved: [], restored: [] }, refs);
-      assert.equal(canBuild(body, new Set([10, 30])), after.length === 0, refs);
-      assert.equal(canBuild(body, new Set([10])), !after.includes(10), refs);
-      if (refs === "[#10 (release peer)]") {
-        assert.match(body, /^Dependency context: \(release peer\)$/m);
+    const bracketAt = refs.indexOf("[");
+    const reference = bracketAt < 0 ? null : bracketReference(refs, bracketAt);
+    const example = "[" + (reference?.name ?? "unused") + "]: " + foreign;
+    const foreignWaits = reference?.name && refs.slice(bracketAt, reference.end).includes("#10") ? before : after;
+    const fenced = "\x60\x60\x60";
+    const withExample = wrapper => [wrapper + (definition ? "\n\n" + definition : ""), after];
+    const withUnclosedExample = wrapper => [(definition ? definition + "\n\n" : "") + wrapper, after];
+    const cases = [
+      [definition, after, "original"],
+      [...withExample(fenced + "md\n" + example + "\n" + fenced), "backtick fence"],
+      [...withExample("~~~~md\n~~~\n" + example + "\n~~~~"), "tilde fence"],
+      [...withUnclosedExample(fenced + "md\n" + example), "unclosed backtick fence"],
+      [...withUnclosedExample("~~~md\n" + example), "unclosed tilde fence"],
+      [...withExample("## Example\n\n    " + example), "indented code"],
+      [...withExample("## Example\n\n\t" + example), "tab-indented code"],
+      [...withExample("<div>\n" + example + "\n</div>"), "HTML block"],
+      [...withExample("<custom-block data-test='1'>\n" + example + "\n</custom-block>"), "custom HTML block"],
+      [...withExample("<pre>\n\n" + example + "\n\n</pre>"), "raw HTML block"],
+      [...withExample("<!--\n\n" + example + "\n\n-->"), "HTML comment"],
+      [...withExample("> > " + fenced + "md\n> > " + example), "unclosed nested quote fence"],
+      [...withExample("> <!--\n> " + example + "\n> -->"), "quoted comment"],
+      [...withExample(">     " + example), "quoted indented code"],
+      [...withExample("- ~~~md\n  " + example + "\n  ~~~"), "list fence"],
+      [...withExample("Example paragraph\n" + example), "paragraph continuation"],
+      [example, foreignWaits, "actual definition"],
+      ["> " + example, foreignWaits, "actual quoted definition"],
+      ["> " + example.replace(": ", ":\n>   "), foreignWaits, "quoted definition with a continued destination"],
+      ["- " + example, foreignWaits, "actual list definition"],
+    ];
+    for (const [markdown, after, kind] of cases) {
+      const context = refs + " — " + kind;
+      const declaration = "Depends on: " + (advisory ? "nothing" : refs);
+      const existing = declaration + "\n\n" + markdown;
+      assert.deepEqual(pickerDependencies(existing), before, context);
+      const ticket = { version: "0.3.6", repo: REPO, issue: 11, issues: { 1: 10, 2: 11 } };
+      const filed = P.ticketText({ ...ticket, item: item(2, { depends_on: refs, body: markdown }) });
+      const authored = P.ticketText({ ...ticket, item: item(2, { body: existing }) });
+      for (const [path, body] of [["planner field", filed], ["authored body", authored], ["reconciliation", rewriteTicket(existing).body]]) {
+        const check = context + " — " + path;
+        assert.deepEqual(pickerDependencies(body), after, check);
+        assert.deepEqual(rewriteTicket(body), { body, moved: [], restored: [] }, check);
+        for (const issue of before) {
+          assert.equal(canBuild(body, new Set([issue])), !after.includes(issue), check);
+        }
+        if (refs === "[#10 (release peer)]" && !after.includes(10)) {
+          assert.match(body, /^Dependency context: \(release peer\)$/m);
+        }
+        if (refs === "[release peer #10][], #30" && !after.includes(10)) {
+          assert.match(body, /^Depends on: release peer, #30$/m);
+        }
+        if (refs === "[release peer][#10], #30" && definition.endsWith(localPeer) && !after.includes(10)) {
+          assert.ok(body.includes(`[release peer](<${localPeer}>), #30`), body);
+          assert.ok(body.includes(definition), body);
+        }
       }
-      if (refs === "[release peer #10][], #30" && !definition) {
-        assert.match(body, /^Depends on: release peer, #30$/m);
+      if (advisory) assert.match(filed, /Dependency context: nothing \(see #30 for background\)/);
+      if (before.includes(10) && !after.includes(10)) {
+        assert.match(filed, /Merges after: #10 \(same release, builds now\)/);
+        assert.equal(canBuild(P.ticketText({ ...ticket, item: item(1) }), new Set([10])), true);
       }
-      if (refs === "[release peer][#10], #30" && definition.endsWith(localPeer)) {
-        assert.ok(body.includes(`[release peer](<${localPeer}>), #30`), body);
-        assert.ok(body.includes(definition), body);
-      }
-    }
-    if (advisory) assert.match(filed, /Dependency context: nothing \(see #30 for background\)/);
-    if (before.includes(10) && !after.includes(10)) {
-      assert.match(filed, /Merges after: #10 \(same release, builds now\)/);
-      assert.equal(canBuild(P.ticketText({ ...ticket, item: item(1) }), new Set([10])), true);
     }
   }
   const advisory = P.ticketHeader({ version: "0.3.6", item: item(1, { depends_on: "see the rollout (item 2, #679)" }), repo: REPO, issues: { 1: 901, 2: 679 } });

@@ -74,6 +74,133 @@ function linkRepository(destination, repo, issue) {
 
 const referenceKey = text => text.trim().replace(/\s+/g, " ").toLowerCase();
 
+const HTML_BLOCK_ENDS = [
+  [/^<(?:script|pre|style|textarea)(?:[ \t>]|$)/i, /<\/(?:script|pre|style|textarea)>/i],
+  [/^<!--/, /-->/],
+  [/^<\?/, /\?>/],
+  [/^<![A-Z]/i, />/],
+  [/^<!\[CDATA\[/, /\]\]>/],
+  [/^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i, /^$/],
+];
+const HTML_TAG = /^(?:<\/[a-z][\w-]*[ \t]*>|<[a-z][\w-]*(?:[ \t]+[a-z_:][\w.:-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?)*[ \t]*\/?>)[ \t]*$/i;
+const QUOTE = /^ {0,3}> ?/;
+const LIST_ITEM = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))( +|$)/;
+const THEMATIC_BREAK = /^(?:(?:\* *){3,}|(?:- *){3,}|(?:_ *){3,})$/;
+const DEFINITION = /\[((?:\\[^\n]|[^[\]\\]){1,999})\]: *(?:\n *)?/y;
+const DEFINITION_TITLE = /(?: +|\n *)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)) *(?:\n|$)/y;
+
+// Definitions form a prefix of a paragraph. Keep the first definition globally,
+// including those inside list items and block quotes.
+function collectDefinitions(paragraph, definitions) {
+  const text = paragraph.join("\n");
+  const pattern = new RegExp(DEFINITION);
+  const title = new RegExp(DEFINITION_TITLE);
+  while (pattern.lastIndex < text.length) {
+    const match = pattern.exec(text);
+    if (!match || !referenceKey(match[1])) break;
+    const end = text.indexOf("\n", pattern.lastIndex);
+    const destinationLine = text.slice(pattern.lastIndex, end < 0 ? text.length : end);
+    const raw = /^(?:<[^<>\n]*>|(?:\\.|[^\s<>])+)/.exec(destinationLine)?.[0];
+    if (!raw || (raw[0] !== "<" && inlineDestination("(" + raw + ")", 0)?.end !== raw.length + 2)) break;
+    title.lastIndex = pattern.lastIndex + raw.length;
+    const hasTitle = title.test(text);
+    if (!hasTitle && destinationLine.slice(raw.length).trim()) break;
+    const key = referenceKey(match[1]);
+    if (!definitions.has(key)) definitions.set(key, raw.replace(/^<|>$/g, ""));
+    pattern.lastIndex = hasTitle ? title.lastIndex : end < 0 ? text.length : end + 1;
+  }
+}
+
+function referenceDefinitions(lines) {
+  const definitions = new Map();
+  const containers = [];
+  let paragraph = [], fence, htmlEnd;
+  const endParagraph = () => {
+    if (paragraph.length) collectDefinitions(paragraph, definitions);
+    paragraph = [];
+  };
+
+  for (let i = 0; i < lines.length; i += 2) {
+    let column = 0;
+    let line = lines[i].replace(/./g, char => {
+      const width = char === "\t" ? 4 - column % 4 : 1;
+      column += width;
+      return char === "\t" ? " ".repeat(width) : char;
+    });
+    let depth = 0;
+    for (const container of containers) {
+      const prefix = container === "quote" ? QUOTE.exec(line)?.[0]
+        : line.startsWith(" ".repeat(container)) ? " ".repeat(container)
+        : !line.trim() ? line : undefined;
+      if (prefix === undefined) break;
+      line = line.slice(prefix.length);
+      depth++;
+    }
+    if (depth < containers.length) {
+      // An unmarked line can continue a quoted or listed paragraph. A
+      // definition on such a line cannot end that paragraph.
+      if (paragraph.length && /^ *\[/.test(line)) {
+        paragraph.push(line.trimStart());
+        continue;
+      }
+      containers.length = depth;
+      endParagraph();
+      fence = htmlEnd = undefined;
+    }
+
+    if (fence) {
+      const closing = /^ {0,3}(\x60+|~+) *$/.exec(line)?.[1];
+      if (closing?.[0] === fence[0] && closing.length >= fence.length) fence = undefined;
+      continue;
+    }
+    if (htmlEnd) {
+      if (htmlEnd.test(line.trim())) htmlEnd = undefined;
+      continue;
+    }
+
+    for (;;) {
+      const quote = QUOTE.exec(line)?.[0];
+      const list = LIST_ITEM.exec(line);
+      if (quote) {
+        endParagraph();
+        containers.push("quote");
+        line = line.slice(quote.length);
+      } else if (list && !THEMATIC_BREAK.test(line.trim()) &&
+        (!paragraph.length || (list[2] && /^(?:[-+*]|1[.)])$/.test(list[1].trim())))) {
+        endParagraph();
+        const indent = list[1].length + (list[2].length > 4 ? 1 : list[2].length || 1);
+        containers.push(indent);
+        line = line.slice(indent);
+      } else {
+        break;
+      }
+    }
+
+    const content = line.trimStart();
+    if (!content) {
+      endParagraph();
+      continue;
+    }
+    if (line.length - content.length >= 4) {
+      if (paragraph.length) paragraph.push(line);
+      continue;
+    }
+    const opening = /^(\x60{3,}(?!\x60)(?=[^\x60]*$)|~{3,})/.exec(content)?.[1];
+    const html = HTML_BLOCK_ENDS.find(([start]) => start.test(content))?.[1]
+      ?? (!paragraph.length && HTML_TAG.test(content) ? /^$/ : undefined);
+    if (opening || html || /^#{1,6}(?: |$)/.test(content) || THEMATIC_BREAK.test(content.trim()) ||
+      (paragraph.length && /^(?:=+|-+) *$/.test(content))) {
+      endParagraph();
+      fence = opening;
+      htmlEnd = html && !html.test(content) ? html : undefined;
+    } else {
+      paragraph.push(content);
+    }
+  }
+  endParagraph();
+  return definitions;
+}
+
 function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 0, inLabel = depth > 0) {
   if (depth >= 8) return text;
   const tokens = new RegExp(TOKEN);
@@ -95,7 +222,7 @@ function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 
       ({ end, labelEnd, link, name: referenceName } = reference);
       if (!link && definitions.size && referenceName !== undefined) {
         const destination = definitions.get(referenceKey(referenceName));
-        if (destination) link = { destination };
+        if (destination !== undefined) link = { destination };
       }
       if (!link) {
         if (depth >= 7) continue;
@@ -173,11 +300,7 @@ function markedNotes(line) {
 export function rewriteReleaseDependencies(body, peers, repo, self, members) {
   const lines = body.split(/(\r?\n)/);
   const origins = new Set(lines.flatMap(line => markedNotes(line).map(note => note.issue)));
-  const definitions = new Map();
-  for (const definition of body.matchAll(/^ {0,3}\[([^\]\r\n]+)\]:[ \t]*(?:\r?\n[ \t]*(?!\[))?(?:<([^>\r\n]+)>|(\S+))/gm)) {
-    const key = referenceKey(definition[1]);
-    if (!definitions.has(key)) definitions.set(key, definition[2] || definition[3]);
-  }
+  const definitions = referenceDefinitions(lines);
   const local = repo.toLowerCase();
   const restored = new Set();
   const moves = new Set();
