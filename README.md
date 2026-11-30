@@ -88,10 +88,10 @@ Setup keeps a list of the GitHub Apps it made for a repository, with each App's 
 and never a key, in that repository's project checkout at `.git/godspeed-forge-apps.json`, which git never
 commits or pushes. The list outlasts the private state being lost or restored from an older copy. Before
 setup creates an App, it asks GitHub, through this server's `gh` sign-in, about the App the list names for
-that role. If that App still exists and this server has no usable replacement key, setup stops and
-names the App to delete before retrying. If the server holds another App's key, follow the
-[confirmation instructions below](#confirming-an-app). Before setup uses an App whose details or keys this server holds, it also
-asks GitHub whether that App is still there and installed, so a deleted App is created again and an
+that role. If the listed App still exists and this server can use neither it nor a replacement,
+setup stops and names the App to delete before retrying. If the server holds another App's key,
+follow the [confirmation instructions below](#confirming-an-app). Before setup uses an App whose
+details or keys this server holds, it also asks GitHub whether that App is still there and installed, so a deleted App is created again and an
 uninstalled one is installed again instead of being reported as set up. When GitHub cannot be reached or
 refuses either question, setup stops at that check, keeps confirmed App choices, and asks GitHub again on the next run.
 
@@ -107,6 +107,7 @@ a setup request with `afresh` set to that part. Setup replaces only the file or 
 permissions or a read failure keep setup from reading is never treated as damaged: setup stops, replaces
 nothing, and asks the owner to let it read the file. A finished setup with a file setup cannot read is never reported as already set
 up.
+
 ### Confirming an App
 
 When the list names one App and this server holds the key of another that is also still on GitHub,
