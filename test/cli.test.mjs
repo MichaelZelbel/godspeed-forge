@@ -1,5 +1,5 @@
 // The owner commands, including setup recovery through the installed executable.
-// test cases: 12
+// test cases: 13
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -199,6 +199,16 @@ testCase('the installed setup prints a recovery command that resumes the same pr
     }
 
     testCase('a rejected or vanished replacement keeps the original App guard for either role');
+    const replacementReply = (role, held, original, failure) => {
+      const app = `"${held.name}" (${held.slug})`;
+      const problem = failure === 'key-rejected'
+        ? `GitHub no longer accepts the saved key of the ${role} App ${app}`
+        : `the ${role} App ${app} is no longer on your GitHub account`;
+      const check = failure === 'key-rejected'
+        ? `Restore working credentials on this server for ${app}`
+        : `Check which ${role} Apps are still on your GitHub account`;
+      return `Setup stopped because ${problem}. Setup kept "${original.name}" (${original.slug}) on its saved App list. ${check}, then try setup again.`;
+    };
     for (const [role, held, original, file] of [
       ['builder', replacement, otherBuilder, details], ['release', release, otherRelease, releaseDetails],
     ]) {
@@ -209,7 +219,7 @@ testCase('the installed setup prints a recovery command that resumes the same pr
         await saveWorld({ ...both, appChecks: { [held.slug]: failure } });
         const failed = await invoke(setup, held.slug + '\n');
         assert.equal(failed.status, 1);
-        assert.ok(failed.stdout.includes(failure === 'key-rejected' ? 'no longer accepts the saved key' : 'is no longer on your GitHub account'));
+        assert.equal(failed.stdout.trim().split('\n').at(-1), replacementReply(role, held, original, failure));
         assert.deepEqual((await readJson(listPath))[role], original);
         const after = await readJson(worldFile);
         delete after.apps[held.slug];
@@ -221,6 +231,18 @@ testCase('the installed setup prints a recovery command that resumes the same pr
         await writeFile(file, keys);
       }
     }
+    const heldKeys = await Promise.all([readFile(details), readFile(releaseDetails)]);
+    const retained = { ...list, builder: otherBuilder, release: otherRelease };
+    await writeFile(listPath, JSON.stringify(retained));
+    await saveWorld({ ...both, appChecks: { [replacement.slug]: 'key-rejected', [release.slug]: 'app-missing' } });
+    const failedBoth = await invoke(setup, replacement.slug + '\n' + release.slug + '\n');
+    assert.equal(failedBoth.status, 1);
+    assert.equal(failedBoth.stdout.trim().split('\n').at(-1), [
+      replacementReply('builder', replacement, otherBuilder, 'key-rejected'),
+      replacementReply('release', release, otherRelease, 'app-missing'),
+    ].join(' '));
+    assert.deepEqual(await readJson(listPath), retained);
+    await Promise.all([writeFile(details, heldKeys[0]), writeFile(releaseDetails, heldKeys[1])]);
     await saveWorld(both);
     await writeFile(listPath, JSON.stringify(list));
     const resumed = await invoke(setup);
@@ -256,6 +278,19 @@ testCase('the installed setup prints a recovery command that resumes the same pr
     assert.equal(gh.repo(repository).issues.length, 0);
     plan.later = ['A dark theme.', 'A larger recipe box.'];
     await writeFile(request, JSON.stringify({ words, plan, kind: 'status', project: 'other/project' }));
+    const lock = join(paths.state, 'inbox.lock');
+    await mkdir(lock, { recursive: true });
+    await writeFile(join(lock, 'pid'), 'broken');
+    try {
+      const lockProblem = `The Forge could not read the lock at ${lock}. Check that no Forge run is using it before clearing it and trying again.`;
+      for (const kind of ['plan', 'go', 'take-back']) {
+        assert.deepEqual(await send(kind), { status: 1, stdout: lockProblem + '\n', stderr: '' });
+      }
+      assert.deepEqual(await invoke(['inbox']), { status: 1, stdout: `The chat requests could not be handled: ${lockProblem}\n`, stderr: '' });
+      assert.equal((await send('status')).status, 0);
+    } finally {
+      await rm(lock, { recursive: true });
+    }
     const startedRequest = Promise.withResolvers();
     const continueRequest = Promise.withResolvers();
     gh.S.beforeRequest = async call => {
@@ -273,7 +308,7 @@ testCase('the installed setup prints a recovery command that resumes the same pr
       for (const aged of [false, true]) {
         if (aged) {
           const old = new Date(Date.now() - 31 * 60000);
-          await utimes(join(paths.state, 'inbox.lock'), old, old);
+          await utimes(lock, old, old);
         }
         for (const [kind, file] of [['plan', request], ['plan', second], ['go', request], ['take-back', request]]) {
           assert.deepEqual(await send(kind, file), {
@@ -313,6 +348,9 @@ testCase('the installed setup prints a recovery command that resumes the same pr
       }
     }
     const savedHistory = await readFile(releaseFile);
+    const staged = { ...record, state: 'staged', candidate: { commit: '1'.repeat(40) }, staging: { link: ' ' } };
+    await saveRelease(paths.state, staged);
+    assert.equal((await send('status')).status, 0);
     const allRefuseDamage = async path => {
       for (const kind of ['status', 'plan', 'go', 'take-back']) {
         assert.deepEqual(await send(kind), {
@@ -323,7 +361,9 @@ testCase('the installed setup prints a recovery command that resumes the same pr
     for (const invalid of ['{', JSON.stringify({ ...record, repository: 'other/project' }),
       JSON.stringify({ ...record, state: 'unknown' }), JSON.stringify({ ...record, items: [null] }),
       JSON.stringify({ ...record, state: 'staged', candidate: {} }),
-      JSON.stringify({ ...record, state: 'public', candidate: { commit: '1'.repeat(40) }, public: {} })]) {
+      JSON.stringify({ ...staged, state: 'public', public: {} }),
+      JSON.stringify({ ...staged, go: { despiteFailedChecks: false }, previous: null }),
+      JSON.stringify({ ...staged, go: { despiteFailedChecks: false }, liveBefore: null })]) {
       await writeFile(releaseFile, invalid);
       await allRefuseDamage(releaseFile);
     }
@@ -353,7 +393,7 @@ testCase('the installed setup prints a recovery command that resumes the same pr
     const settingsText = JSON.stringify({ projectsRoot: join(root, 'projects'), commands: { gh: ghCommand.command } });
     await saveRelease(paths.state, record);
     await writeFile(paths.config, settingsText);
-    const settingsMessage = `The Forge could not read its settings at ${paths.config}. Restore access to a readable settings file and try again.\n`;
+    const settingsMessage = `The Forge could not read its settings at ${paths.config}. Put the settings in a readable regular file and try again.\n`;
     const withDeniedFile = async (file, run) => {
       await chmod(file, 0);
       try { return await run(); }
@@ -427,10 +467,45 @@ testCase('the installed setup prints a recovery command that resumes the same pr
     await writeFile(facts, '{');
     const nextPlan = await send('plan');
     assert.equal(nextPlan.status, 1);
-    assert.equal(nextPlan.stdout, `Started. recipes 2.0.0 is planned, with 1 change. I will tell you when it is ready to try. Automatic work is off, so nothing is built yet: say "run one lap" to watch the first change being made, then "turn on automatic work". ${factsProblem}\n`);
+    const damagedFacts = `The Forge could not update the project facts at ${factsFile(repository)}. The file is damaged. The next successful full driver refresh will rebuild it.`;
+    assert.equal(nextPlan.stdout, `Started. recipes 2.0.0 is planned, with 1 change. I will tell you when it is ready to try. Automatic work is off, so nothing is built yet: say "run one lap" to watch the first change being made, then "turn on automatic work". ${damagedFacts}\n`);
     assert.equal(await readFile(facts, 'utf8'), '{');
     assert.equal(releaseRecord(paths.state, repository, '2.0.0').later, 'A dark theme.');
     assert.equal(githubRepo.issues.length, 2);
+
+    testCase('go and take-back report completed remote changes when final history cannot be read');
+    const next = releaseRecord(paths.state, repository, '2.0.0');
+    Object.assign(next, { state: 'staged', candidate: { commit } });
+    await saveRelease(paths.state, next);
+    githubRepo.refs['tags/candidate/2.0.0'] = commit;
+    const nextFile = join(forgePaths(paths.state).releaseDir(repository, next.version), 'release.json');
+    let beforeDamage;
+    async function damageDuring(method, route, kind) {
+      gh.S.beforeRequest = async call => {
+        if (call.method !== method || !call.path.endsWith(route)) return;
+        beforeDamage = releaseRecord(paths.state, repository, next.version);
+        await writeFile(nextFile, '{');
+      };
+      try { return await send(kind); }
+      finally { delete gh.S.beforeRequest; }
+    }
+    const updateProblem = `The Forge could not update the release history at ${nextFile}. Reconcile the local release history with GitHub before retrying.`;
+    const goWithDamage = await damageDuring('POST', '/releases', 'go');
+    const versionTwo = githubRepo.releases.find(release => release.tag_name === 'v2.0.0');
+    assert.equal(goWithDamage.status, 1);
+    assert.equal(goWithDamage.stdout, `recipes 2.0.0 is public now: ${versionTwo.html_url} ${updateProblem}\n`);
+    assert.equal(githubRepo.refs['heads/live'], commit);
+    assert.equal(await readFile(nextFile, 'utf8'), '{');
+    await saveRelease(paths.state, { ...beforeDamage, state: 'public', public: {
+      releaseId: versionTwo.id, url: versionTwo.html_url
+    } });
+    const undoWithDamage = await damageDuring('PATCH', `/releases/${versionTwo.id}`, 'take-back');
+    assert.equal(undoWithDamage.status, 1);
+    assert.equal(undoWithDamage.stdout, `recipes 2.0.0 is taken back. No version was public before it, so none is public now, and the live copy is back where it was before. ${updateProblem}\n`);
+    assert.equal(githubRepo.refs['heads/live'], previous);
+    assert.equal(githubRepo.releases.find(release => release.id === versionTwo.id).prerelease, true);
+    assert.equal(await readFile(nextFile, 'utf8'), '{');
+
   } finally {
     await gh.close();
     await rm(root, { recursive: true, force: true });

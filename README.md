@@ -123,6 +123,11 @@ credentials subtree.
 The builder App has repository permissions for Contents, Pull requests, Issues, and Actions read/write, plus Checks, Commit statuses, and Metadata read. The release App has repository permissions for Contents and Pull requests read/write, plus Checks, Actions, and Metadata read. Neither App receives organization,
 Administration, Secrets, Members, Workflows, environment-secret, or Deployment permission.
 
+When upgrading an existing Forge, pause scheduled and chat-triggered Forge runs and let any
+running `inbox`, `watch`, `plan`, `go`, or `take-back` commands finish before installing the
+update. Resume the triggers after installation. Older Forge processes can remove locks held
+by the new version.
+
 ## The factory driver
 
 The factory driver keeps the factory and every approved release moving without you: it notices work that has

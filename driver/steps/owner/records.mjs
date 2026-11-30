@@ -16,6 +16,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
+export const SIZES = Object.freeze(["light", "full", "large"]);
 export const DEFAULT_STATE = "/var/lib/godspeed/forge";
 export const WAITING_FILE = ".godspeed/forge/waiting.json";
 export const factsFile = repository => `.godspeed/forge/projects/${String(repository).replace("/", "--")}.json`;
@@ -181,25 +182,26 @@ const commit = value => typeof value === "string" && /^[0-9a-f]{40}$/i.test(valu
 function validRelease(record, repository, version) {
   if (!object(record) || record.repository !== repository || record.version !== version || cleanVersion(version) !== version) return false;
   const { state, items, candidate, previous, liveBefore, prerelease, public: published, go, takenBack, failed, staging } = record;
-  if (!ACTIVE.has(state) && state !== "public" && state !== "taken-back") return false;
+  if (!ACTIVE.has(state) && !completedRelease(state)) return false;
   if (!text(record.filedAt) || !Number.isFinite(Date.parse(record.filedAt)) || !text(record.summary)) return false;
   if (!Array.isArray(items) || !items.length || !items.every((item, index) =>
     object(item) && item.n === index + 1 && text(item.title) && text(item.outcome) && text(item.why)
-    && ["light", "full", "large"].includes(item.size)
+    && SIZES.includes(item.size)
     && (item.done == null || object(item.done))
     && (item.closedUndone == null || object(item.closedUndone))
     && (item.issue == null ? state === "filing" : object(item.issue) && id(item.issue.number)))) return false;
   if (candidate == null ? !["filing", "building"].includes(state) :
     !object(candidate) || !commit(candidate.commit) || (candidate.tag !== undefined && candidate.tag !== `candidate/${version}`)) return false;
-  if (staging != null && (!object(staging) || (staging.link != null && !text(staging.link)))) return false;
+  if (staging != null && (!object(staging) || (staging.link != null && typeof staging.link !== "string"))) return false;
   if (failed != null && (!object(failed) || (failed.staging !== undefined && typeof failed.staging !== "boolean"))) return false;
   if (prerelease != null && (!object(prerelease) || !id(prerelease.id))) return false;
   if (previous != null && (!object(previous) || !id(previous.releaseId) || !text(previous.version)
     || (previous.commit != null && !commit(previous.commit)))) return false;
   if (liveBefore != null && !commit(liveBefore)) return false;
-  if (go != null && (!object(go) || typeof go.despiteFailedChecks !== "boolean")) return false;
+  if (go != null && (!object(go) || typeof go.despiteFailedChecks !== "boolean"
+    || !Object.hasOwn(record, "previous") || !Object.hasOwn(record, "liveBefore"))) return false;
   if (takenBack != null && !object(takenBack)) return false;
-  if (state === "public" || state === "taken-back") {
+  if (completedRelease(state)) {
     if (!object(published) || !id(published.releaseId) || !text(published.url)
       || (published.notes !== undefined && typeof published.notes !== "string")) return false;
   }
@@ -278,13 +280,14 @@ export const saveRelease = (state, record) => writePrivate(path.join(forgePaths(
 // filing: its issues are being filed; building: the factory builds them; checking: frozen, its checks run;
 // checked: its checks passed, it is being put up to try; staged: it waits for the owner's go; failed: its checks
 // (or its staging copy) failed, and only a go with the owner's reason makes it public.
+export const completedRelease = state => state === "public" || state === "taken-back";
 export const ACTIVE = new Set(["filing", "building", "checking", "checked", "staged", "failed"]);
 // Whether this server holds the App details setup saved for a repository (a cheap look, no GitHub).
 export const hasAppDetails = (state, repository) => ["builder", "release"].every(role => fs.existsSync(path.join(forgePaths(state).credentialDir(repository), `${role}-app.json`)));
 export function activeRelease(records) {
   for (let i = records.length - 1; i >= 0; i--) {
     if (ACTIVE.has(records[i].state)) return records[i];
-    if (records[i].state === "public" || records[i].state === "taken-back") return null;
+    if (completedRelease(records[i].state)) return null;
   }
   return null;
 }
@@ -330,12 +333,19 @@ export async function writeWaiting(gs, state, now = Date.now()) {
   return value;
 }
 
+export class DamagedFactsError extends Error {}
+
 // Changes the facts file of one repository: read, changed by `change`, written whole.
 export async function updateFacts(gs, repository, change) {
   const rel = factsFile(repository);
   const text = await gs.readWorkspaceFile(rel);
-  const facts = text == null ? { repository, name: projectName(repository) } : JSON.parse(text);
-  if (!facts || typeof facts !== "object" || Array.isArray(facts)) throw new Error(`Invalid project facts at ${rel}`);
+  let facts;
+  try {
+    facts = text == null ? { repository, name: projectName(repository) } : JSON.parse(text);
+  } catch (cause) {
+    throw new DamagedFactsError(`Invalid project facts at ${rel}`, { cause });
+  }
+  if (!object(facts)) throw new DamagedFactsError(`Invalid project facts at ${rel}`);
   const next = (await change(facts)) || facts;
   await writeWorkspaceJson(gs, rel, next);
   return next;

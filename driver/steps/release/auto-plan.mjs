@@ -61,6 +61,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { SIZES } from "../owner/records.mjs";
 import * as R from "./release-api.mjs";
 import * as G from "./staging.mjs";
 import { releaseVersion, planApproved, planRepository, queueNotice, classifyFailure, trackFailure, clearFailure } from "./auto-stage.mjs";
@@ -117,7 +118,7 @@ export const CUT_RULE_WORDS = "an item that reaches a dead end leaves the releas
 export const CUT_RULE = /an\s+item\s+that\s+reaches\s+a\s+dead\s+end\s+leaves\s+the\s+release,\s+the\s+rest\s+ships/i;
 export const TICKET_HEADINGS = ["Problem", "Why", "Why now", "Outcome", "Invariants", "Acceptance", "Done means"];
 export const PLAN_HEADINGS = ["What it delivers", "What it does not do"];
-export const SIZES = ["light", "full", "large"];
+export { SIZES };
 // planner.md step 4, word for word: what blocks a ticket and what is only a limit.
 export const BLOCKS_LINE =
   "- Blocks: a finding that breaks the outcome, an invariant or the acceptance on a normal install (files as the installer writes them, read by the user it runs as), and any finding, on any install, that leads to an unsafe or outward action nobody approved. A fault that needs a damaged or hand-edited file, wrong permissions or a rare race, and whose worst effect is safe (a missed or late notice, an extra question, a visible failure), is written into the pull request as a limit and does not block.";

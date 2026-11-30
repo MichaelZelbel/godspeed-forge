@@ -638,6 +638,14 @@ testCase('a failure that throws, even before the page takes its lock, never esca
   const broken = { ...fs, mkdirSync: () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); } };
   const s = server(root);
   assert.deepEqual(await ensureWatchPage({ root, run: s.run, ask: s.ask, fs: broken, paths: { state: path.join(root, 'state'), addon: '/a' }, env: {}, sleep: async () => {} }), { ok: false, why: WHY.start });
+  const p = page(root, s, { wait: false });
+  const lock = path.join(p.paths.state, 'watch.lock');
+  fs.mkdirSync(lock, { recursive: true });
+  fs.writeFileSync(path.join(lock, 'pid'), 'broken');
+  assert.deepEqual(await p.go(), { ok: false, why: WHY.lock });
+  const waiting = page(root, s, { sleep: async () => fs.writeFileSync(path.join(lock, 'pid'), 'broken') });
+  fs.writeFileSync(path.join(lock, 'pid'), `${process.pid}\n`);
+  assert.deepEqual(await waiting.go(), { ok: false, why: WHY.lock });
   const host = { platform: 'linux', uid: 0, systemd: () => true };
   const thrown = async () => { throw new Error('boom'); };
   assert.deepEqual(await watchLines({ ...host, ensure: thrown }), { ok: false, lines: [SAY.failed(WHY.start, SAY.againWatch)] });
