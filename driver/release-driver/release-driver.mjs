@@ -300,7 +300,6 @@ const loopClaim = /^\s*Loop claim(?::| released\b| withdrawn\b)\s*(?:[^\n]*?\s)?
 const withdrawnClaim = /^\s*Loop claim withdrawn\b/i;
 const capReset = /\bcount attempts and `?(?:Loop review:\s*)?send-backs`? only from this comment\b/i;
 const ownerHold = /\?|\b(?:owner (?:question|decision)|product (?:choice|decision)|final say)\b|\b(?:Michael|(?:the )?owner)\b[^.!?\n]*\b(?:decid(?:e|es|ing)|choos(?:e|es|ing)|pick|sign off|approv(?:e|al))\b/i;
-const holdLabel = /\bneeds[- ]owner\b/i;
 
 function attemptCount(comments) {
   const claims = comments.flatMap(c => {
@@ -364,10 +363,7 @@ function progressLap(it, now, productChoices, ownerQuestions) {
   const current = comments.filter(c => !reset || c.createdAt > reset.createdAt);
   if (!current.includes(latest) || current.some(c => {
     const body = c.body || "";
-    // Sent-back reviews can cite the label in evidence or explicitly direct that it stay.
-    const keepHold = /(?:^|[.!?\n|])\s*(?:[-*]\s+)?(?:please\s+)?(?:keep|retain|leave|preserve|do not (?:remove|lift|clear))\s+(?:the\s+)?`?needs[- ]owner\b/i;
-    return !loopClaim.test(body) && (needsOwnerReview.test(body) || ownerHold.test(body)
-      || (sentBackReview.test(body) ? keepHold.test(body) : holdLabel.test(body)));
+    return !loopClaim.test(body) && (needsOwnerReview.test(body) || ownerHold.test(body));
   })) return null;
   const questionRef = new RegExp(`#(?:${it.number}|${pr.number})\\b`);
   if ((ownerQuestions || []).some(q => questionRef.test(q.heading))) return null;

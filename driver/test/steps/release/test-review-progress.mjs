@@ -163,19 +163,28 @@ const splitPark = {
 test("a cap-only notice between the issue and PR labels renews the cap after a reset", () =>
   look(review(2, ["blocks", "accepted"]), freshCap, capNotice, splitPark));
 
-test("a sent-back review can mention the hold labels in its evidence", () => {
-  const latest = review(2, ["blocks", "accepted"]);
-  latest.body += "\n\nThe previous attempt left both needs-owner labels in place.";
-  return look(latest, freshCap, capNotice, splitPark);
+test("the review heading preserves owner holds across phrasings", async () => {
+  for (const wording of [
+    "Keep the needs-owner label in place. The default theme is still undecided.",
+    "The needs-owner label must stay in place. The default theme is still undecided.",
+  ]) {
+    const hold = comment(ago(3.5), "Loop review: needs owner (route: continue)\n\n" + wording);
+    await look(review(2, ["blocks", "accepted"]), result => {
+      holdRemains(result);
+      assert.deepEqual(result.writes, []);
+    }, capNotice, { ...splitPark, laterReview: hold, useHelper: true });
+  }
 });
 
-test("an explicit hold instruction in a sent-back review keeps both holds", () => {
-  const latest = review(2, ["blocks", "accepted"]);
-  latest.body += "\n\nKeep needs-owner in place. The default theme is still undecided.";
-  return look(latest, result => {
-    holdRemains(result);
-    assert.deepEqual(result.writes, []);
-  }, capNotice, { ...splitPark, useHelper: true });
+test("a sent-back review can describe a past hold and still renew", async () => {
+  for (const evidence of [
+    "The previous attempt left both needs-owner labels in place.",
+    "Keep the needs-owner label in place. That was the instruction on the previous attempt.",
+  ]) {
+    const latest = review(2, ["blocks", "accepted"]);
+    latest.body += "\n\n" + evidence;
+    await look(latest, freshCap, capNotice, splitPark);
+  }
 });
 
 test("the dispatcher can leave the cap notice on the PR", () =>
