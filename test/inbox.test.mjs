@@ -215,6 +215,11 @@ for (const name of ['inbox.lock', 'watch.lock']) {
   fs.writeFileSync(marker, 'broken');
   assert.throws(() => takeInboxLock(fs, lock), InboxLockError);
   assert.equal(fs.readFileSync(marker, 'utf8'), 'broken');
+  const malformedOwner = path.join(lock, `${process.pid}-damaged`);
+  fs.renameSync(marker, malformedOwner);
+  assert.throws(() => takeInboxLock(fs, lock), InboxLockError);
+  assert.ok(fs.existsSync(malformedOwner));
+  fs.unlinkSync(malformedOwner);
   fs.writeFileSync(marker, '');
   fs.utimesSync(lock, new Date(), new Date());
   assert.equal(takeInboxLock(fs, lock), null);
