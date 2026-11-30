@@ -402,6 +402,10 @@ testCase('every sentence the owner can get from these requests and steps is plai
     assert.equal(notPlain(text), '', text);
   }
   assert.equal(
+    questionMessage(R, 'F4', { question: 'Should it greet people?', example: '', choices: [] }),
+    'my-app: Should it greet people?\nIt waits for your answer.\nReply "F4" and your answer in your own words.'
+  );
+  assert.equal(
     questionMessage(R, 'F4', { question: '', example: 'When you open it, the first screen is empty.', choices: [] }),
     'my-app: When you open it, the first screen is empty.\nIt waits for your answer.\nReply "F4" and your answer in your own words.'
   );

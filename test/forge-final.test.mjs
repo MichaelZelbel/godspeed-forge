@@ -63,6 +63,7 @@ testCase('the coding assistant setup used is written into the project\'s setting
   assert.equal(r.ok, true, r.error);
   assert.equal(bridge.sent.length, n + 1);
   assert.match(bridge.sent.at(-1).text, /^codex-app: Should a download come as one file\?\n/);
+  assert.match(bridge.sent.at(-1).text, /^Reply "F1 1" or "F1 2", or "F1" and your answer in your own words\.$/m);
   assert.equal(codex.calls().length, 1);
   assert.deepEqual(codex.calls()[0].slice(0, 2), ['exec', '--skip-git-repo-check'], 'Codex, headless');
   assert.deepEqual(claude.calls(), [], 'Claude Code was never asked');

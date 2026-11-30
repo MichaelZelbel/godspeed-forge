@@ -90,13 +90,13 @@ export const answerWords = {
 
 // The one message for a question of what the software should do. w: { question, example, choices[] }; deadline: ms or
 // null; fallback: what the factory does without an answer (null when it waits).
-// link: the question on GitHub, given only when nothing of it could be put in everyday words.
+// link: the question on GitHub, given when neither the question nor its example is available in everyday words.
 export function questionMessage(repository, handle, w, { deadline = null, fallback = null, link = null, recommended = null } = {}) {
   const lines = [];
   if (w.question) lines.push(w.question);
   if (w.example) lines.push(w.example);
-  (w.choices || []).forEach((c, i) => lines.push(`${i + 1}. ${c}`));
   if (!lines.length) lines.push(link ? `Read the original question on GitHub at ${link}` : "I could not put the question in everyday words.");
+  (w.choices || []).forEach((c, i) => lines.push(`${i + 1}. ${c}`));
   lines[0] = `${N(repository)}: ${lines[0]}`;
   if (recommended && recommended <= (w.choices || []).length) lines.push(`I suggest ${recommended}.`);
   if (fallback && deadline) lines.push(`If you do not answer by ${when(deadline)}, it will ${fallback}.`);
