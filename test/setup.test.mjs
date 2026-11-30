@@ -1127,8 +1127,8 @@ async function setupAttempt(repository, stateDirectory, github, { doctor, init, 
 
 const REOPENED = (kind, repository) => `If you finished the GitHub page for the ${kind} App during an earlier setup, delete the ${kind} App it made for ${repository} in your GitHub App settings before you create it again.`;
 // The stops for an App file setup cannot read and cannot do without.
-const DETAILS_UNREADABLE = (kind, repository) => `Setup stopped because the saved details of the ${kind} App for ${repository} on this server cannot be read. Ask me to start the ${kind} App's saved details afresh, and setup replaces only that file and then says what else the ${kind} App needs.`;
-const BOTH_DETAILS_UNREADABLE = repository => `Setup stopped because the saved details of the builder and release Apps for ${repository} on this server cannot be read. Ask me to start the saved details of both Apps afresh, and setup replaces only those two files and then says what else the Apps need.`;
+const DETAILS_UNREADABLE = (kind, repository) => `Setup stopped because the saved details of the ${kind} App for ${repository} on this server cannot be read. Ask me to start the ${kind} App's saved details afresh, and setup replaces only unreadable copies of those details it can access and then says what else the ${kind} App needs.`;
+const BOTH_DETAILS_UNREADABLE = repository => `Setup stopped because the saved details of the builder and release Apps for ${repository} on this server cannot be read. Ask me to start the saved details of both Apps afresh, and setup replaces only unreadable copies of those details it can access and then says what else the Apps need.`;
 const CONNECTION_UNREADABLE = (kind, repository) => `Setup stopped because setup's record of connecting the ${kind} App for ${repository} on this server cannot be read. Ask me to start connecting the ${kind} App afresh, and setup replaces only that record and opens the GitHub page for that App again.`;
 const SETTINGS_UNREADABLE = 'Setup stopped because the Forge\'s settings file on this server cannot be read. Ask me to start the Forge\'s settings afresh, and setup replaces only that file with the default settings.';
 const LIST_UNREADABLE = repository => `Setup stopped because the list of GitHub Apps that setup keeps in the project folder for ${repository} on this server cannot be read. If your GitHub App settings list a builder or release App for ${repository} that setup is not using, delete it, then ask me to start setup's list of GitHub Apps afresh, and setup replaces only that list.`;
@@ -1674,7 +1674,7 @@ const appGoneStops = {
   gone: (kind, repository) => [`Setup stopped because the ${kind} App for ${repository} is no longer on your GitHub account. Try setup again, which creates it again; if your GitHub App settings still list a ${kind} App for ${repository}, delete it first.`, 'app-missing'],
   uninstalled: (kind, repository) => [`Setup stopped because the ${kind} App is no longer installed on ${repository}. Try setup again, which asks you to install it again.`, 'app-not-installed'],
   unchecked: (kind, repository) => [`Setup stopped because GitHub could not be reached to check the ${kind} App for ${repository}. Restore this server's access to GitHub before trying setup again.`, 'github-check'],
-  refused: (kind, repository) => [`Setup stopped because GitHub refused setup's request to check the ${kind} App for ${repository}, so setup changed nothing. Try setup again; if GitHub refuses again, check in your GitHub settings that the ${kind} App is still installed on ${repository}.`, 'github-refused'],
+  refused: (kind, repository) => [`Setup stopped because GitHub refused setup's request to check the ${kind} App for ${repository}. Setup kept any App choices it had already verified and saved. Try setup again; if GitHub refuses again, check in your GitHub settings that the ${kind} App is still installed on ${repository}.`, 'github-refused'],
   clock: CLOCK_STOP,
   keyRejected: KEY_REJECTED_STOP,
   buildTools: repository => [`Setup stopped because the build tools setup installed in the project folder for ${repository} on this server are missing. Try setup again, which installs them again.`, 'factory-missing']
@@ -2062,7 +2062,7 @@ testCase('an App on setup\'s list that GitHub refuses to be asked about stops se
   await rm(join(project.credentialDirectory, 'builder-app.json'));
   const before = await readFile(appRecordPath(project), 'utf8');
   project.standIn.onGithub.refused.add('builder');
-  const refusedStop = [`Setup stopped because GitHub refused setup's request to check whether the builder App "Forge builder" for ${project.repository} is still on your GitHub account, so setup changed nothing. Check that this server's GitHub sign-in is the GitHub account that owns "Forge builder", then try setup again.`, 'app-record-refused'];
+  const refusedStop = [`Setup stopped because GitHub refused setup's request to check whether the builder App "Forge builder" for ${project.repository} is still on your GitHub account. Setup kept any App choices it had already verified and saved. Check that this server's GitHub sign-in is the GitHub account that owns "Forge builder", then try setup again.`, 'app-record-refused'];
   assertStopped(await project.attempt(), refusedStop, project.retryState);
   assertStopped(await project.attempt(), refusedStop, project.retryState);
   assert.deepEqual(project.standIn.counts, { builder: 1, release: 1 });

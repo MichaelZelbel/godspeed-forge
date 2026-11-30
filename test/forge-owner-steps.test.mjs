@@ -2,7 +2,7 @@
 // GitHub on 127.0.0.1, a stand-in bridge to Godspeed, a stand-in coding agent, project checkouts with an origin on
 // this machine and a stand-in factory/consumer.py. The acceptance of tickets 03 (questions reach the chat) and 04
 // (a finished release stages itself) of the Forge 0.1.0 plan, and ticket 02's facts. No network, no AI.
-// test cases: 23
+// test cases: 24
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,7 +12,8 @@ import * as questionsStep from '../driver/steps/owner-questions.mjs';
 import * as releasesStep from '../driver/steps/owner-releases.mjs';
 import { plan, go, takeBack, status } from '../lib/owner/releases.mjs';
 import { answer } from '../lib/owner/questions.mjs';
-import { releaseRecord, saveRelease, readQuestions, factsFile, WAITING_FILE } from '../driver/steps/owner/records.mjs';
+import { releaseRecord, saveRelease, readQuestions, replaceFacts, factsFile, WAITING_FILE } from '../driver/steps/owner/records.mjs';
+import { createBridge } from '../lib/godspeed.mjs';
 import { loadSettings, CORE } from '../driver/settings.mjs';
 
 const gh = await fakeGithub();
@@ -283,6 +284,25 @@ testCase('a project the Forge has not set up, or without App details here, is sk
   assert.deepEqual(none, { ok: true, summary: 'owner-releases: no project here is set up with the Forge' });
 }
 
+testCase('a full facts rebuild preserves existing bytes when reading fails but writing is possible');
+{
+  const rel = factsFile(REPO);
+  const original = '{"original":true}';
+  const workspace = path.join(root, 'denied-facts');
+  const file = path.join(workspace, rel);
+  const normal = createBridge({ workspace });
+  normal.writeWorkspaceFile(rel, original);
+  const denied = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+  const bridge = createBridge({ workspace }, { fs: { ...fs, readFileSync(name, ...args) {
+    if (name === file) throw denied;
+    return fs.readFileSync(name, ...args);
+  } } });
+  await assert.rejects(replaceFacts(bridge, REPO, { rebuilt: true }), error => error === denied);
+  assert.equal(normal.readWorkspaceFile(rel), original);
+  await replaceFacts(normal, REPO, { rebuilt: true });
+  assert.deepEqual(JSON.parse(normal.readWorkspaceFile(rel)), { rebuilt: true });
+}
+
 // ---------------------------------------------------------------- releases
 const co = projectCheckout(path.join(root, 'app'), { unit: 'echo "3 of 3 pass"' });
 const appProject = { repository: REPO, checkout: co.checkout };
@@ -300,6 +320,7 @@ testCase('the facts list the newest public release, what merged since, the open 
   appRepo.pulls.push({ number: 90, title: 'Tidy the list', body: '', state: 'closed', merged_at: '2026-11-10T00:00:00Z', merge_commit_sha: co.first, base: { ref: 'main' }, user: { login: 'forge-builder[bot]', type: 'Bot' }, created_at: '2026-11-09T00:00:00Z' });
   appRepo.pulls.push({ number: 91, title: 'Try a new sort', body: '', state: 'open', base: { ref: 'main' }, labels: [{ name: 'needs-owner' }], user: { login: 'stranger', type: 'User' }, author_association: 'NONE', created_at: new Date(T - DAY).toISOString() });
   appRepo.checkRuns.push({ name: 'required', conclusion: 'failure' }, { name: 'lint', conclusion: 'success' });
+  await bridge.writeWorkspaceFile(factsFile(REPO), '{');
   const w = gh.S.calls.length;
   const r = await releasesStep.run(ctxFor([appProject]));
   assert.equal(r.ok, true, r.error);

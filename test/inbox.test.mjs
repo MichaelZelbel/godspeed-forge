@@ -1,7 +1,7 @@
 // The chat inbox (lib/inbox.mjs) and the dispatch by kind (lib/owner/index.mjs): every request is handled once, moved to
 // done/, answered in outbox/, and a bad request, an unknown kind, a module not on this server yet or a failing handler
 // is answered plainly while the others go on. The handlers are stand-in modules in a folder of the test's own.
-// test cases: 17
+// test cases: 18
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { testCase } from './cases.mjs';
 import { createBridge } from '../lib/godspeed.mjs';
-import { runInbox, takeInboxLock, inboxIdle, INBOX, DONE, OUTBOX } from '../lib/inbox.mjs';
+import { runInbox, InboxLockError, takeInboxLock, inboxIdle, INBOX, DONE, OUTBOX } from '../lib/inbox.mjs';
 import { dispatch, handlerFor, KINDS, SAY } from '../lib/owner/index.mjs';
 
 const root = await mkdtemp(path.join(tmpdir(), 'forge-inbox-'));
@@ -182,6 +182,64 @@ testCase('two runs never overlap, and a lock left by a run that is gone is taken
   await t.run();
   assert.equal(t.outbox('u').say, SAY.unknown);
   assert.ok(!fs.existsSync(lock), 'the lock is given back');
+
+  const module = new URL('../lib/inbox.mjs', import.meta.url);
+  const dead = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import fs from 'node:fs'; import { takeInboxLock } from ${JSON.stringify(module.href)};
+     if (!takeInboxLock(fs, process.argv[1])) process.exitCode = 1;`, lock], { timeout: 5000 });
+  assert.equal(dead.status, 0, dead.stderr?.toString());
+  let successor;
+  const contender = takeInboxLock({ ...fs, readdirSync(dir, options) {
+    const observed = fs.readdirSync(dir, options);
+    successor = takeInboxLock(fs, lock);
+    return observed;
+  } }, lock);
+  assert.ok(successor, 'the first contender recovers the dead owner');
+  assert.equal(contender, null, 'a stale observation cannot evict the successor');
+  release();
+  assert.equal(takeInboxLock(fs, lock), null, 'an earlier cleanup cannot release the successor');
+  successor();
+  assert.ok(!fs.existsSync(lock));
+}
+
+testCase('inbox and watch preserve live legacy owners and publish complete locks after an abandoned write');
+for (const name of ['inbox.lock', 'watch.lock']) {
+  const lock = path.join(fresh(), name);
+  const marker = path.join(lock, 'pid');
+  const old = new Date(Date.now() - 31 * 60000);
+  fs.mkdirSync(lock);
+  assert.equal(takeInboxLock(fs, lock), null, 'a legacy holder may be about to write its marker');
+  fs.writeFileSync(marker, `${process.pid}\n`);
+  fs.utimesSync(lock, old, old);
+  assert.equal(takeInboxLock(fs, lock), null, 'age never evicts a live PID');
+  fs.writeFileSync(marker, 'broken');
+  assert.throws(() => takeInboxLock(fs, lock), InboxLockError);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'broken');
+  const malformedOwner = path.join(lock, `${process.pid}-damaged`);
+  fs.renameSync(marker, malformedOwner);
+  assert.throws(() => takeInboxLock(fs, lock), InboxLockError);
+  assert.ok(fs.existsSync(malformedOwner));
+  fs.unlinkSync(malformedOwner);
+  fs.writeFileSync(marker, '');
+  fs.utimesSync(lock, new Date(), new Date());
+  assert.equal(takeInboxLock(fs, lock), null);
+  fs.utimesSync(lock, old, old);
+  const recovered = takeInboxLock(fs, lock);
+  assert.ok(recovered);
+  recovered();
+
+  fs.mkdirSync(lock);
+  fs.utimesSync(lock, old, old);
+  let contender;
+  const holder = takeInboxLock({ ...fs, renameSync(from, to) {
+    fs.renameSync(from, to);
+    assert.equal(fs.readdirSync(to).length, 1, 'the owner exists when the lock first becomes visible');
+    contender = takeInboxLock(fs, lock);
+  } }, lock);
+  assert.ok(holder);
+  assert.equal(contender, null);
+  holder();
+  assert.ok(!fs.existsSync(lock));
 }
 
 testCase('answers and taken requests older than 30 days are tidied away');

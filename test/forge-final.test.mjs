@@ -103,6 +103,7 @@ testCase('at the end of setup the project\'s facts file is written once through 
   const etc = path.join(root, 'etc-fresh');
   const workspace = tmpDir('forge-fresh-workspace-');
   const fresh = standInBridge(workspace);
+  await fresh.writeWorkspaceFile(factsFile(repository), "{");
   const said = [];
   const notRoot = { deps: { isRoot: () => false, hasSystemd: () => true } };
   await driverAfterSetup(repository, { paths: { config: path.join(etc, 'config.json'), state }, config: { projectsRoot: path.join(root, 'projects') }, agent: 'claude', godspeed: fresh, githubApi: gh.url, platform: 'linux', uid: 0, systemd: () => true, install: notRoot, output: l => said.push(l) });

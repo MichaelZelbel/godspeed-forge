@@ -12,6 +12,7 @@ import { signIn } from '../lib/signin.mjs';
 import { createFactorySetup } from '../lib/factory-setup.mjs';
 import { answersFrom, START_AFRESH_PARTS } from '../lib/setup.mjs';
 import { createGithubAdapter } from '../lib/github-adapter.mjs';
+import { isTerminalKind } from '../lib/owner/index.mjs';
 import { runDriverCommand, driverAfterSetup } from '../driver/cli.mjs';
 
 const [command, repository, ...rest] = process.argv.slice(2);
@@ -27,27 +28,32 @@ if (command === 'watch') process.exit(await (await import('../lib/watch.mjs')).r
 if (command === 'setup-chat' && repository && (rest.length === 0 || START_AFRESH_PARTS.includes(startAfresh))) {
   process.exit(await (await import('../lib/chat-setup-command.mjs')).runChatSetupCommand(repository, startAfresh));
 }
-if (command !== 'setup' || !repository || (rest.length > 0 && !START_AFRESH_PARTS.includes(startAfresh))) {
+if (isTerminalKind(command)) {
+  process.exitCode = await (await import('../lib/owner/terminal.mjs')).runOwnerCommand(command, repository, rest);
+} else if (command !== 'setup' || !repository || (rest.length > 0 && !START_AFRESH_PARTS.includes(startAfresh))) {
   console.error('Run godspeed-forge setup owner/repository.');
-  process.exit(1);
-}
+  process.exitCode = 1;
+} else runTerminalSetup();
+
 // Not awaited at the top level: if the input closes while a question waits, that question never settles, and
 // Node would print a raw warning about an unsettled top-level await.
-runSetupCommand(repository, async () => {
-  const input = createInterface({ input: stdin, output: stdout });
-  const answers = answersFrom(input);
-  return {
-    paths: defaultPaths(), commands: { run }, github: createGithubAdapter({ input: answers }), input, answers, startAfresh,
-    prompt: question => answers.question(`${question} `),
-    promptSecret: question => answers.secretQuestion(`${question} `),
-    output: message => console.log(message),
-    signIn: context => signIn({ ...context, start }),
-    factorySetup: createFactorySetup(),
-    // Setup ends with the page where the owner watches the factory: its address and sign-in are the last lines.
-    afterSetup: async (repo, config, result) => {
-      await driverAfterSetup(repo, { paths: defaultPaths(), config, agent: result?.agent, output: message => console.log(message) });
-      const { watchLines } = await import('../lib/watch.mjs');
-      for (const line of (await watchLines({ paths: defaultPaths(), say: message => console.log(message) })).lines) console.log(line);
-    }
-  };
-});
+function runTerminalSetup() {
+  runSetupCommand(repository, async () => {
+    const input = createInterface({ input: stdin, output: stdout });
+    const answers = answersFrom(input);
+    return {
+      paths: defaultPaths(), commands: { run }, github: createGithubAdapter({ input: answers }), input, answers, startAfresh, terminalAppRecovery: true,
+      prompt: question => answers.question(`${question} `),
+      promptSecret: question => answers.secretQuestion(`${question} `),
+      output: message => console.log(message),
+      signIn: context => signIn({ ...context, start }),
+      factorySetup: createFactorySetup(),
+      // Setup ends with the page where the owner watches the factory: its address and sign-in are the last lines.
+      afterSetup: async (repo, config, result) => {
+        await driverAfterSetup(repo, { paths: defaultPaths(), config, agent: result?.agent, output: message => console.log(message) });
+        const { watchLines } = await import('../lib/watch.mjs');
+        for (const line of (await watchLines({ paths: defaultPaths(), say: message => console.log(message) })).lines) console.log(line);
+      }
+    };
+  });
+}

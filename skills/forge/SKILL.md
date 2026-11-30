@@ -92,7 +92,8 @@ Never write anything else under `.godspeed/forge/`, and never change the files t
   | connecting the builder App | `builder-connection` |
   | connecting the release App | `release-connection` |
 
-  Setup then replaces only that file, and only when it still cannot read it. Never set `afresh` unless the owner asked
+  Setup replaces only the unreadable files selected by that part. For App details this can include both saved
+  copies for each selected role. Files the server cannot read because of permissions are kept. Never set `afresh` unless the owner asked
   for it after such a stop, and never delete a file on the server instead.
 - **Go** or **make it public**: kind `go`.
 - **Take it back**: kind `take-back`.

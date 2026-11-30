@@ -36,6 +36,22 @@ beyond its own job goes as one `Found:` comment onto a `found-list` issue instea
 
 ## Status
 
+Use the account that ran setup, normally root for a system install.
+Run `godspeed-forge status owner/repository` to check a project.
+Run `godspeed-forge plan owner/repository --request FILE` to start an approved plan. The JSON file
+must contain your approval in `words` and a `plan` object with a version string, a summary string,
+and one to eight items. Each item has text fields `title`, `outcome`, `why`, and `size`
+(`light`, `full`, or `large`). Optional `later` is text or an array of strings.
+
+Run `godspeed-forge go owner/repository` to publish an eligible release immediately, or
+`godspeed-forge take-back owner/repository` to take it back immediately when eligible. Both accept
+an optional `--request FILE` containing your exact words as a JSON string in `words` for the private
+release record. For any of these commands, supply request JSON in a readable regular file.
+The command and repository come from the terminal arguments. Forge prints its reply and exits with
+code 0 for success or 1 for a refusal, failure, or an action that completed but could not refresh
+project facts or the list of requests waiting for you. Read the reply before retrying. It names
+the completed action and any file the Forge could not refresh.
+
 Say "set up the Forge for owner/repository" in Godspeed's chat: the whole setup below happens there, with each link and question as a chat message, a link for each GitHub App (GitHub sends your browser back to the page where you watch the factory, so you paste no address), the project's purpose and users drafted for you to confirm, and a yes before anything is pushed. The one step that stays in the server's terminal is Claude Code's own sign-in (`claude auth login`), because the code it shows must never be typed into a chat; a chat setup also needs the watch page up to date (`godspeed-forge watch`, as root, says so when it is not). Without the chat, type `godspeed-forge setup owner/repository` in the server's terminal, as root; that works as before. Before it downloads anything, setup signs the
 server in to GitHub (with permission to change workflow files) and to Claude Code or Codex when either is
 missing, showing the link and code of each tool's own sign-in, and reuses sign-ins that already work. It installs
@@ -72,11 +88,12 @@ Setup keeps a list of the GitHub Apps it made for a repository, with each App's 
 and never a key, in that repository's project checkout at `.git/godspeed-forge-apps.json`, which git never
 commits or pushes. The list outlasts the private state being lost or restored from an older copy. Before
 setup creates an App, it asks GitHub, through this server's `gh` sign-in, about the App the list names for
-that role; when that App is still on GitHub but this server can no longer use it, setup creates nothing and
-stops, naming the App to delete. Before setup uses an App whose details or keys this server holds, it also
-asks GitHub whether that App is still there and installed, so a deleted App is created again and an
+that role. If the listed App still exists and this server can use neither it nor a replacement,
+setup stops and names the App to delete before retrying. If the server holds another App's key,
+follow the [confirmation instructions below](#confirming-an-app). Before setup uses an App whose
+details or keys this server holds, it also asks GitHub whether that App is still there and installed, so a deleted App is created again and an
 uninstalled one is installed again instead of being reported as set up. When GitHub cannot be reached or
-refuses either question, setup changes nothing and stops, and the next run asks again.
+refuses either question, setup stops at that check, keeps confirmed App choices, and asks GitHub again on the next run.
 
 Setup reads every file it saved for a repository, and the project's `MISSION.md`, once at the start of
 each run, before it opens a GitHub page or asks a question. It never writes over, empties, moves or
@@ -84,15 +101,18 @@ deletes a saved file it cannot read (empty, damaged, a link to nothing, a folder
 can recover what that file held, it goes on without it: the mission answers from the project's mission,
 an App's keys from its unfinished connection, whether an App is installed from GitHub, and whether setup
 finished by running the whole setup again. Otherwise it stops and asks the owner to have it start that
-file afresh; the assistant then runs `godspeed-forge setup owner/repository --start-afresh <part>` (in the
-chat, a setup request with `afresh` set to that part), which replaces only that file. A file the server's
+file afresh. For unreadable GitHub App files, setup in the terminal prints the exact
+`godspeed-forge setup owner/repository --start-afresh <part>` command to run. In chat, the assistant sends
+a setup request with `afresh` set to that part. Setup replaces only the file or files named by that part. A file the server's
 permissions or a read failure keep setup from reading is never treated as damaged: setup stops, replaces
 nothing, and asks the owner to let it read the file. A finished setup with a file setup cannot read is never reported as already set
 up.
-Setup never reports success while a role has two Apps on GitHub. When the list names one App and this server
-holds the key of another that is also still on GitHub, setup names both in chat and asks which to use: only
-the App whose key this server holds can be used, so the owner confirms it by its short name. Setup deletes
-neither App, and the one not chosen is left for the owner to delete whenever they like. An App already on
+
+### Confirming an App
+
+When the list names one App and this server holds the key of another that is also still on GitHub,
+setup waits for you to confirm the App whose key the server holds by entering its short name. Setup
+can then finish with both Apps still on GitHub. An App already on
 GitHub under the name setup would give a role, which setup did not make, stops setup the same way: it is kept,
 nothing is created, and the owner deletes it before trying again.
 
@@ -102,6 +122,11 @@ credentials subtree.
 
 The builder App has repository permissions for Contents, Pull requests, Issues, and Actions read/write, plus Checks, Commit statuses, and Metadata read. The release App has repository permissions for Contents and Pull requests read/write, plus Checks, Actions, and Metadata read. Neither App receives organization,
 Administration, Secrets, Members, Workflows, environment-secret, or Deployment permission.
+
+When upgrading an existing Forge, pause scheduled and chat-triggered Forge runs and let any
+running `inbox`, `watch`, `plan`, `go`, or `take-back` commands finish before installing the
+update. Resume the triggers after installation. Older Forge processes can remove locks held
+by the new version.
 
 ## The factory driver
 
