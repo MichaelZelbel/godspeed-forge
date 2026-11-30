@@ -216,6 +216,18 @@ test("the published cap paragraph cannot override a product choice", () =>
   look(review(2, ["blocks", "accepted"]), holdRemains,
     publishedNotice + " Michael has final say on which default theme ships.", { ...splitPark, useHelper: true }));
 
+test("a cap notice can explain a remaining blocker in different words", () =>
+  look(review(2, ["blocks", "accepted"]), freshCap,
+    "PR #612 reached two review send-backs. The remaining blocker is the parser's handling of disposition rows. "
+      + "Authorize another correction lap under the existing requirements.", splitPark));
+
+test("a review explanation that reserves the theme for Michael keeps both holds", () =>
+  look(review(2, ["blocks", "accepted"]), result => {
+    holdRemains(result);
+    assert.deepEqual(result.writes, []);
+  }, capNotice + " The latest review found that the default theme is still for Michael to settle.",
+  { ...splitPark, useHelper: true }));
+
 test("a cap notice cannot establish three attempts without three trusted runs since reset", () =>
   look(review(2, ["blocks"]), holdRemains, "PR #612 used all three attempts.", {
     ...splitPark, reset: { ...splitPark.reset, createdAt: ago(2.5) },

@@ -312,19 +312,18 @@ function attemptCount(comments) {
 }
 
 // The notice links the hold to this PR. Counts come from the loop records.
-// A review explanation or a request for another lap can accompany the cap;
-// additional instructions with unclear intent leave the hold in place.
+// Explanations can vary. A notice that reserves a choice leaves the hold in place.
 function namesCapPark(body, prNumber, sendBacks, attempts) {
-  if (ownerHold.test(body)) return false;
-  const [reason, ...details] = short(body).split(/[.!]\s+/);
+  const notice = short(body);
+  const reservesChoice = /\?|\b(?:Michael|owner|product (?:choice|decision)|settl(?:e[ds]?|ing)|reserv(?:e[ds]?|ing)|final say|sign[ -]off|for\s+[^.!?]+?\s+to (?:decide|choose|approve)|leave\s+[^.!?]+?\s+open)\b/i;
+  if (reservesChoice.test(notice)) return false;
+  const [reason] = notice.split(/[.!]\s+/, 1);
   const refs = [...reason.matchAll(/\b(?:PR|pull request)\s+#(\d+)\b/gi)];
   if (!refs.length || refs.some(ref => Number(ref[1]) !== prNumber)) return false;
   const namesAttempts = /\b(?:three|3)[ -]attempts?\b/i.test(reason);
   const namesSendBacks = /\b(?:two|2)[ -](?:review )?send[ -]backs?\b/i.test(reason);
   if ((namesAttempts && attempts < 3) || (namesSendBacks && sendBacks < 2)) return false;
-  if (!namesAttempts && !namesSendBacks && !/\b(?:cap|limit)\b/i.test(reason)) return false;
-  return details.every(detail => /^The (?:latest |last )?review\b[^.!?]*\b(?:found|showed|identified|reported)\b/i.test(detail)
-    || /^(?:(?:authorize|approve|allow)\b|Mission Control\b[^.!?]*\b(?:authoriz|approv|allow)\w*\b)[^.!?]*\b(?:another|one more)\b[^.!?]*\blap\b/i.test(detail));
+  return namesAttempts || namesSendBacks || /\b(?:cap|limit)\b/i.test(reason);
 }
 
 function progressLap(it, now, productChoices, ownerQuestions) {
