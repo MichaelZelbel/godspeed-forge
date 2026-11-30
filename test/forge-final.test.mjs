@@ -62,7 +62,7 @@ testCase('the coding assistant setup used is written into the project\'s setting
   const r = await questionsStep.run({ settings, projects: [project], godspeed: async () => bridge, now: T, githubApi: gh.url, impl: { gh: factoryGh.command }, log: () => {} });
   assert.equal(r.ok, true, r.error);
   assert.equal(bridge.sent.length, n + 1);
-  assert.match(bridge.sent.at(-1).text, /^codex-app has a question for you \(F1\)\.\nShould a download come as one file\?\n/);
+  assert.match(bridge.sent.at(-1).text, /^codex-app: Should a download come as one file\?\n/);
   assert.equal(codex.calls().length, 1);
   assert.deepEqual(codex.calls()[0].slice(0, 2), ['exec', '--skip-git-repo-check'], 'Codex, headless');
   assert.deepEqual(claude.calls(), [], 'Claude Code was never asked');

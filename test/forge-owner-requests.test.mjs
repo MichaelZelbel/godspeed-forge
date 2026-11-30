@@ -401,7 +401,10 @@ testCase('every sentence the owner can get from these requests and steps is plai
     assertPlain(assert, text);
     assert.equal(notPlain(text), '', text);
   }
-  assert.equal(questionMessage(R, 'F4', { question: 'Should it greet people?', example: '', choices: [] }), 'my-app has a question for you (F4).\nShould it greet people?\nIt waits for your answer.\nReply "F4" and your answer in your own words.');
+  assert.equal(
+    questionMessage(R, 'F4', { question: '', example: 'When you open it, the first screen is empty.', choices: [] }),
+    'my-app: When you open it, the first screen is empty.\nIt waits for your answer.\nReply "F4" and your answer in your own words.'
+  );
 }
 
 testCase('one message answering two questions is two answers, neither lost nor merged into the other');
