@@ -74,9 +74,8 @@ function linkRepository(destination, repo, issue) {
 
 const referenceKey = text => text.trim().replace(/\s+/g, " ").toLowerCase();
 
-function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 0) {
+function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 0, inLabel = depth > 0) {
   if (depth >= 8) return text;
-  const inLabel = depth > 0;
   const tokens = new RegExp(TOKEN);
   const move = (ref, qualified, number, linked) => {
     const n = Number(number);
@@ -98,9 +97,16 @@ function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 
         const destination = definitions.get(referenceKey(referenceName));
         if (destination) link = { destination };
       }
-      // An undefined reference is literal text. Continue scanning its contents
-      // for the same hash references as the picker, including any nested links.
-      if (!link) continue;
+      if (!link) {
+        if (depth >= 7) continue;
+        const label = text.slice(match.index + token.length, labelEnd);
+        const cleaned = rewriteReferences(label, repo, self, peers, moved, definitions, depth + 1, inLabel);
+        const collapsed = text.slice(labelEnd + 1, end) === "[]";
+        if (cleaned === label) continue;
+        output += text.slice(cursor, match.index) + cleaned.trim();
+        tokens.lastIndex = cursor = collapsed ? end : labelEnd + 1;
+        continue;
+      }
     } else if (!token.match(/^(?:[\w.-]+\/[\w.-]+)?#/)) {
       link = { start: match.index, stop: end, destination: token.replace(/^<|>$/g, "") };
     }
@@ -108,12 +114,24 @@ function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 
     if (link && linkRepository(link.destination, repo, self) === repo) {
       if (bracketed) {
         const label = rewriteReferences(text.slice(match.index + token.length, labelEnd), repo, self, peers, moved, definitions, depth + 1);
-        output += token + label;
         if (link.start === undefined) {
-          output += text.slice(labelEnd, end);
+          const suffix = text.slice(labelEnd + 1, end);
+          const cleaned = rewrite(suffix, false);
+          const labelChanged = label !== text.slice(match.index + token.length, labelEnd);
+          output += token + label + "]";
+          if (cleaned !== suffix || (labelChanged && (suffix === "" || suffix === "[]"))) {
+            // Keep the link working when its original reference name no longer
+            // fits on the dependency line. Leave the shared definition intact.
+            const destination = link.destination.replace(HASH, ref => ref.replace("#", "&num;"));
+            output += `(<${destination}>)`;
+            for (const ref of cleaned.matchAll(HASH)) output += ` ${ref[0]}`;
+          } else {
+            output += suffix;
+          }
           tokens.lastIndex = cursor = end;
           continue;
         }
+        output += token + label;
         output += text.slice(labelEnd, link.start);
       }
       const destination = text.slice(link.start, link.stop);

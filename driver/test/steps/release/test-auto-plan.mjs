@@ -630,6 +630,7 @@ test("same-release dependencies become merge notes during filing and outside blo
   const peers = new Set([10, 11]);
   const rewriteTicket = body => rewriteReleaseDependencies(body, peers, REPO, 11);
   const foreign = "https://github.com/other/repo/issues/10";
+  const localPeer = `https://github.com/${REPO}/issues/10`;
   // Rows use both filing paths: the planner field and authored declarations in the body.
   for (const [refs, definition, before, after, advisory] of [
     ["[#10], #30", "", [10, 30], [30]],
@@ -637,6 +638,10 @@ test("same-release dependencies become merge notes during filing and outside blo
     ["[release peer #10], #30", "", [10, 30], [30]],
     ["[release peer #10][], #30", "", [10, 30], [30]],
     ["#10, [#30 (outside approval)]", "", [10, 30], [30]],
+    ["[release peer][#10], #30", "[#10]: " + localPeer, [10, 30], [30]],
+    ["[release peer][#10], #30", "[#10]: " + foreign, [10, 30], [10, 30]],
+    ["[release peer][#10 and #30], #40", "[#10 and #30]: " + localPeer + "#50", [10, 30, 40], [30, 40]],
+    ["[#10 (release peer)]", "", [10], []],
     ["[release peer #10][], #30", "[release peer #10]: " + foreign, [10, 30], [10, 30]],
     ["[release peer #10](" + foreign + "), #30", "", [10, 30], [10, 30]],
     ["nothing (see #30 for background)", "", [], [], true],
@@ -650,8 +655,18 @@ test("same-release dependencies become merge notes during filing and outside blo
     for (const body of [filed, authored, rewriteTicket(existing).body]) {
       assert.deepEqual(pickerDependencies(body), after, refs);
       assert.deepEqual(rewriteTicket(body), { body, moved: [], restored: [] }, refs);
-      assert.equal(canBuild(body, new Set([10, 30])), advisory === true, refs);
+      assert.equal(canBuild(body, new Set([10, 30])), after.length === 0, refs);
       assert.equal(canBuild(body, new Set([10])), !after.includes(10), refs);
+      if (refs === "[#10 (release peer)]") {
+        assert.match(body, /^Dependency context: \(release peer\)$/m);
+      }
+      if (refs === "[release peer #10][], #30" && !definition) {
+        assert.match(body, /^Depends on: release peer, #30$/m);
+      }
+      if (refs === "[release peer][#10], #30" && definition.endsWith(localPeer)) {
+        assert.ok(body.includes(`[release peer](<${localPeer}>), #30`), body);
+        assert.ok(body.includes(definition), body);
+      }
     }
     if (advisory) assert.match(filed, /Dependency context: nothing \(see #30 for background\)/);
     if (before.includes(10) && !after.includes(10)) {
