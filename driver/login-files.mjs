@@ -4,16 +4,18 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
 export const LOGIN_FILES = { claude: [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]], codex: [[".codex/auth.json", "auth.json"]] };
-// Expose persistent provider settings and instructions in the scoped home. Credential links are bound separately.
+// Expose persistent provider customizations in the scoped home. Credential links are bound separately.
 export function linkProviderConfig(provider, persistentHome, scopedHome) {
-  const files = provider === "claude"
-    ? ["settings.json", "CLAUDE.md"]
-    : ["config.toml", "AGENTS.md", "AGENTS.override.md"];
-  for (const file of files) {
-    const source = path.resolve(persistentHome, file);
-    const destination = path.join(scopedHome, file);
-    if (!fs.lstatSync(destination, { throwIfNoEntry: false }) && fs.statSync(source, { throwIfNoEntry: false })?.isFile()) {
-      fs.symlinkSync(source, destination);
+  const [files, folders] = provider === "claude"
+    ? [["settings.json", "CLAUDE.md"], ["skills", "agents", "commands"]]
+    : [["config.toml", "AGENTS.md", "AGENTS.override.md"], ["skills", "prompts", "rules"]];
+  for (const [entries, type] of [[files, "isFile"], [folders, "isDirectory"]]) {
+    for (const name of entries) {
+      const source = path.resolve(persistentHome, name);
+      const destination = path.join(scopedHome, name);
+      if (!fs.lstatSync(destination, { throwIfNoEntry: false }) && fs.statSync(source, { throwIfNoEntry: false })?.[type]()) {
+        fs.symlinkSync(source, destination);
+      }
     }
   }
 }

@@ -801,7 +801,7 @@ async function checkRecoveryLayout(layout) {
   }
 }
 
-test("privileged routes keep provider configuration and instructions visible and restore replaced sign-ins", async () => {
+async function checkProviderCustomization(customization) {
   const { loginFixture } = await import("./login-fixture.mjs");
   const { housekeep } = await import("../housekeeping.mjs");
   const repair = await import("../deadman/deadman.mjs");
@@ -810,6 +810,7 @@ test("privileged routes keep provider configuration and instructions visible and
     ["claude", "settings.json", '{"env":{"ANTHROPIC_BASE_URL":"https://configured.example"}}', ".claude/.credentials.json"],
   ];
   for (const [provider, filename, config, credential] of providers) {
+    if (customization && customization.provider !== provider) continue;
     for (const route of ["acting", "repair", "housekeeping"]) {
       await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
         if (!privileged) return;
@@ -821,6 +822,19 @@ test("privileged routes keep provider configuration and instructions visible and
         const instructions = provider === "codex" ? ["AGENTS.md", "AGENTS.override.md"] : ["CLAUDE.md"];
         for (const file of instructions) {
           fs.writeFileSync(path.join(persistent, file), `Instructions from ${file}`, { mode: 0o640 });
+        }
+        const metadata = file => {
+          const { uid, gid, ino, mode } = fs.statSync(file);
+          return { uid, gid, ino, mode };
+        };
+        let folder, installed, before;
+        if (customization) {
+          folder = path.join(persistent, customization.folder);
+          installed = path.join(folder, customization.entry);
+          fs.mkdirSync(path.dirname(installed), { recursive: true, mode: 0o750 });
+          fs.writeFileSync(installed, "Installed customization", { mode: 0o640 });
+          before = [persistent, folder, path.dirname(installed), installed].map(metadata);
+          for (const name of ["sessions", "logs", "history"]) fs.mkdirSync(path.join(persistent, name));
         }
         const target = path.join(home, credential);
         fs.mkdirSync(path.dirname(target));
@@ -836,6 +850,14 @@ test("privileged routes keep provider configuration and instructions visible and
             const link = path.join(scoped, file);
             assert.equal(fs.readlinkSync(link), path.join(persistent, file), `${route}: ${file}`);
             assert.equal(fs.readFileSync(link, "utf8"), `Instructions from ${file}`, route);
+          }
+          if (customization) {
+            const link = path.join(scoped, customization.folder);
+            assert.equal(fs.readlinkSync(link), folder, `${route}: ${customization.folder}`);
+            assert.equal(fs.readFileSync(path.join(link, customization.entry), "utf8"), "Installed customization", route);
+            for (const name of ["sessions", "logs", "history"]) {
+              assert.equal(fs.lstatSync(path.join(scoped, name), { throwIfNoEntry: false }), undefined, route);
+            }
           }
           const link = path.join(scoped, path.basename(credential));
           assert.equal(fs.readlinkSync(link), target, route);
@@ -880,10 +902,31 @@ test("privileged routes keep provider configuration and instructions visible and
         assert.equal(fs.readFileSync(settings, "utf8"), config, route);
         assert.equal(fs.statSync(settings).mode & 0o777, 0o640, route);
         assert.equal(fs.lstatSync(path.join(persistent, path.basename(credential)), { throwIfNoEntry: false }), undefined, route);
+        if (customization) {
+          assert.deepEqual([persistent, folder, path.dirname(installed), installed].map(metadata), before, route);
+          assert.equal(fs.readFileSync(installed, "utf8"), "Installed customization", route);
+        }
       });
     }
   }
+}
+
+test("privileged routes keep provider configuration and instructions visible and restore replaced sign-ins", async () => {
+  await checkProviderCustomization();
 });
+
+for (const [provider, folder, customEntry] of [
+  ["codex", "skills", "installed/SKILL.md"],
+  ["codex", "prompts", "installed.md"],
+  ["codex", "rules", "installed.rules"],
+  ["claude", "skills", "installed/SKILL.md"],
+  ["claude", "agents", "installed.md"],
+  ["claude", "commands", "installed.md"],
+]) {
+  test(`privileged routes keep ${provider} ${folder} visible and restore replaced sign-ins`, async () => {
+    await checkProviderCustomization({ provider, folder, entry: customEntry });
+  });
+}
 
 test("privileged routes restore replaced sign-ins behind a private external Claude directory link", async () => {
   const { loginFixture } = await import("./login-fixture.mjs");
