@@ -801,7 +801,7 @@ async function checkRecoveryLayout(layout) {
   }
 }
 
-test("privileged routes keep provider configuration visible and restore replaced sign-ins", async () => {
+test("privileged routes keep provider configuration and instructions visible and restore replaced sign-ins", async () => {
   const { loginFixture } = await import("./login-fixture.mjs");
   const { housekeep } = await import("../housekeeping.mjs");
   const repair = await import("../deadman/deadman.mjs");
@@ -818,6 +818,10 @@ test("privileged routes keep provider configuration visible and restore replaced
         const settings = path.join(persistent, filename);
         fs.mkdirSync(persistent, { recursive: true });
         fs.writeFileSync(settings, config, { mode: 0o640 });
+        const instructions = provider === "codex" ? ["AGENTS.md", "AGENTS.override.md"] : ["CLAUDE.md"];
+        for (const file of instructions) {
+          fs.writeFileSync(path.join(persistent, file), `Instructions from ${file}`, { mode: 0o640 });
+        }
         const target = path.join(home, credential);
         fs.mkdirSync(path.dirname(target));
         fs.writeFileSync(target, "signed in", { mode: 0o600 });
@@ -828,6 +832,11 @@ test("privileged routes keep provider configuration visible and restore replaced
           scoped = env.CODEX_HOME || env.CLAUDE_CONFIG_DIR;
           assert.notEqual(scoped, persistent, route);
           assert.equal(fs.readFileSync(path.join(scoped, filename), "utf8"), config, route);
+          for (const file of instructions) {
+            const link = path.join(scoped, file);
+            assert.equal(fs.readlinkSync(link), path.join(persistent, file), `${route}: ${file}`);
+            assert.equal(fs.readFileSync(link, "utf8"), `Instructions from ${file}`, route);
+          }
           const link = path.join(scoped, path.basename(credential));
           assert.equal(fs.readlinkSync(link), target, route);
           const shared = fs.realpathSync(link);
@@ -859,7 +868,15 @@ test("privileged routes keep provider configuration visible and restore replaced
         const st = fs.statSync(target);
         assert.notEqual(st.ino, original.ino, route);
         assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, 0o600], route);
-        assert.equal(fs.readFileSync(target, "utf8"), "refreshed", route);
+        const read = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", target],
+          { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+        assert.equal(read.status, 0, read.stderr);
+        assert.equal(read.stdout, "refreshed", route);
+        for (const file of instructions) {
+          const source = path.join(persistent, file);
+          assert.equal(fs.readFileSync(source, "utf8"), `Instructions from ${file}`, route);
+          assert.deepEqual([fs.statSync(source).uid, fs.statSync(source).mode & 0o777], [0, 0o640], route);
+        }
         assert.equal(fs.readFileSync(settings, "utf8"), config, route);
         assert.equal(fs.statSync(settings).mode & 0o777, 0o640, route);
         assert.equal(fs.lstatSync(path.join(persistent, path.basename(credential)), { throwIfNoEntry: false }), undefined, route);

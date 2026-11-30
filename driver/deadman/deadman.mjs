@@ -177,13 +177,17 @@ export function linkLogin(target, link, now = Date.now()) {
 }
 // The dead-man is installed separately and cannot load the driver's login-files.mjs.
 export const LOGIN_FILES = { claude: [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]], codex: [[".codex/auth.json", "auth.json"]] };
-// Expose the persistent provider settings in the scoped home. Credential links are bound separately.
+// Expose persistent provider settings and instructions in the scoped home. Credential links are bound separately.
 function linkProviderConfig(provider, persistentHome, scopedHome) {
-  const file = provider === "claude" ? "settings.json" : "config.toml";
-  const source = path.resolve(persistentHome, file);
-  const destination = path.join(scopedHome, file);
-  if (!fs.lstatSync(destination, { throwIfNoEntry: false }) && fs.statSync(source, { throwIfNoEntry: false })?.isFile()) {
-    fs.symlinkSync(source, destination);
+  const files = provider === "claude"
+    ? ["settings.json", "CLAUDE.md"]
+    : ["config.toml", "AGENTS.md", "AGENTS.override.md"];
+  for (const file of files) {
+    const source = path.resolve(persistentHome, file);
+    const destination = path.join(scopedHome, file);
+    if (!fs.lstatSync(destination, { throwIfNoEntry: false }) && fs.statSync(source, { throwIfNoEntry: false })?.isFile()) {
+      fs.symlinkSync(source, destination);
+    }
   }
 }
 
