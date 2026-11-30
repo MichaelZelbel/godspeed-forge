@@ -2,7 +2,7 @@
 // GitHub on 127.0.0.1, a stand-in bridge to Godspeed, a stand-in coding agent, project checkouts with an origin on
 // this machine and a stand-in factory/consumer.py. The acceptance of tickets 03 (questions reach the chat) and 04
 // (a finished release stages itself) of the Forge 0.1.0 plan, and ticket 02's facts. No network, no AI.
-// test cases: 23
+// test cases: 25
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -72,8 +72,7 @@ const strangerQuestions = gh.issue(REPO, { title: 'Owner decisions needed', body
 // the factory's own, opened by the project's builder App
 const appQuestions = gh.issue(REPO, { title: 'Owner decisions needed', body: QUESTIONS, user: { login: `${appApps.builder.slug}[bot]`, type: 'Bot' } });
 const F1_TEXT = [
-  'my-app has a question for you (F1).',
-  'Should the first screen greet new people by their name?',
+  'my-app: Should the first screen greet new people by their name?',
   'When you open the app for the first time, it only says Welcome.',
   '1. It greets you by your name.',
   '2. It keeps the plain welcome.',
@@ -156,8 +155,7 @@ testCase('an unclear question goes to the agent once a run: one of how stays wit
   const n = bridge.sent.length;
   await questionsStep.run(ctxFor(projects));
   assert.deepEqual(sentSince(n).map(s => s.text), [[
-    'side has a question for you (F2).',
-    'Should a download come as one file?',
+    'side: Should a download come as one file?',
     'When you download your photos, you get each one on its own.',
     '1. You get one file with all of them.',
     '2. You keep getting each one on its own.',
@@ -246,16 +244,17 @@ testCase('a question already decided on GitHub is never sent and one sent is wit
     { id: 2, body: 'Owner decision (question 3: Should the welcome screen use the owner answer?)\n\n> yes', user: { login: 'the-owner' } },
   ];
   const n = bridge.sent.length;
-  assert.equal((await questionsStep.run(ctxFor([{ repository: DEC }]))).ok, true);
+  const ctx = ctxFor([{ repository: DEC }]);
+  assert.equal((await questionsStep.run(ctx)).ok, true);
   const sent = sentSince(n);
   assert.equal(sent.length, 1, 'only the undecided product question is sent');
-  assert.ok(sent[0].text.includes('good morning') || sent[0].text.includes('question for you'), sent[0].text);
+  assert.match(sent[0].text, /^decided: Should the first screen greet new people by their name\?\n/);
   const recs = readQuestions(state).questions.filter(x => x.repository === DEC);
   assert.deepEqual(recs.map(x => [x.number, x.status]), [[1, 'answered-elsewhere'], [2, 'told'], [3, 'answered-elsewhere'], [4, 'kept']]);
   // question 2 is decided afterwards: it is withdrawn and the owner is told once
   comments.push({ id: 3, body: 'Manager decision (Mission Control, not Michael): question 2: keep hello.', user: { login: bot } });
-  await questionsStep.run(ctxFor([{ repository: DEC }]));
-  await questionsStep.run(ctxFor([{ repository: DEC }]));
+  await questionsStep.run(ctx);
+  await questionsStep.run(ctx);
   const after = sentSince(n);
   assert.equal(after.length, 2);
   assert.equal(after[1].text, `decided no longer needs your answer to ${recs[1].handle}: it was already decided, so you can leave it.`);
@@ -649,6 +648,81 @@ testCase('the add-on finds the profile in the folder the driver was given (FD_SE
   } finally {
     if (was === undefined) delete process.env.FD_SETTINGS_DIR; else process.env.FD_SETTINGS_DIR = was;
   }
+}
+
+testCase('without an agent rewrite, open-ended and link-only decision notices accept a written reply using the displayed handle');
+{
+  const repository = 'acme/sample';
+  const apps = setUpProject(state, gh, repository);
+  const issue = gh.issue(repository, {
+    title: 'Owner decisions needed',
+    user: { login: `${apps.builder.slug}[bot]`, type: 'Bot' },
+    body: [
+      '### 1. What should new people see on the first screen?',
+      'When you open the app, the first screen is empty.',
+      '',
+      '### 2. What should people see on screen #12?',
+      'See the details in design.md.'
+    ].join('\n')
+  });
+  const n = bridge.sent.length;
+  const result = await questionsStep.run(ctxFor([{ repository }], { impl: { agent: async () => null, gh: factoryGh.command } }));
+  assert.equal(result.ok, true, result.error);
+  const sent = sentSince(n).map(notice => notice.text);
+  assert.equal(sent.length, 2);
+
+  const cases = [
+    ['sample: What should new people see on the first screen?\nWhen you open the app, the first screen is empty.', 'Show a welcome message.'],
+    [`sample: Read the original question on GitHub at ${issue.html_url}`, 'Show a list of recent photos.']
+  ];
+  for (const [i, [opening, reply]] of cases.entries()) {
+    const handle = /^Reply "(F\d+)"/m.exec(sent[i])?.[1];
+    assert.ok(handle, sent[i]);
+    assert.equal(sent[i], `${opening}\nIt waits for your answer.\nReply "${handle}" and your answer in your own words.`);
+    assertPlain(assert, sent[i]);
+    const response = await answer({ id: `sample-answer-${i}`, kind: 'answer', handle, words: `${handle} ${reply}` }, reqCtx);
+    assert.equal(response.ok, true, response.say);
+    const relayed = gh.repo(repository).comments[String(issue.number)][i].body;
+    assert.ok(relayed.startsWith(`Owner decision (question ${i + 1}:`), relayed);
+    assert.ok(relayed.includes(`\n> ${handle} ${reply}\n`), relayed);
+  }
+}
+
+testCase('with only plain choices and no agent rewrite, the notice links to the original question before the choices and accepts a reply');
+{
+  const repository = 'acme/choices-only';
+  const apps = setUpProject(state, gh, repository);
+  const issue = gh.issue(repository, {
+    title: 'Owner decisions needed',
+    user: { login: `${apps.builder.slug}[bot]`, type: 'Bot' },
+    body: [
+      '### 1. What should people see on screen #12?',
+      'See the details in design.md.',
+      '- (a) A photo',
+      '- (b) A map'
+    ].join('\n')
+  });
+  const n = bridge.sent.length;
+  const ctx = ctxFor([{ repository }], { impl: { agent: async () => null, gh: factoryGh.command } });
+  const result = await questionsStep.run(ctx);
+  assert.equal(result.ok, true, result.error);
+  assert.equal(sentSince(n).length, 1);
+  const { text } = sentSince(n)[0];
+  const handle = /^Reply "(F\d+) 1"/m.exec(text)?.[1];
+  assert.ok(handle, text);
+  assert.equal(text, [
+    `choices-only: Read the original question on GitHub at ${issue.html_url}`,
+    '1. A photo.',
+    '2. A map.',
+    'It waits for your answer.',
+    `Reply "${handle} 1" or "${handle} 2", or "${handle}" and your answer in your own words.`
+  ].join('\n'));
+  assertPlain(assert, text);
+  const response = await answer({ id: 'choices-only-answer', kind: 'answer', handle, words: `${handle} 2` }, reqCtx);
+  assert.equal(response.ok, true, response.say);
+  const [relayed] = gh.repo(repository).comments[String(issue.number)];
+  assert.match(relayed.body, /^Owner decision \(question 1:/);
+  assert.ok(relayed.body.includes(`\n> ${handle} 2\n`), relayed.body);
 }
 
 await gh.close();
