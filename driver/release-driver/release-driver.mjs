@@ -311,19 +311,19 @@ function attemptCount(comments) {
   return new Set(claims.map(claim => claim.id).filter(id => !withdrawn.has(id))).size;
 }
 
-// The notice links the hold to this PR. Counts come from the loop records.
-// Explanations can vary. A notice that reserves a choice leaves the hold in place.
+// Each sentence must describe a reached cap for this PR. Counts come from trusted loop records.
 function namesCapPark(body, prNumber, sendBacks, attempts) {
-  const notice = short(body);
-  const reservesChoice = /\?|\b(?:Michael|owner|product (?:choice|decision)|settl(?:e[ds]?|ing)|reserv(?:e[ds]?|ing)|final say|sign[ -]off|for\s+[^.!?]+?\s+to (?:decide|choose|approve)|leave\s+[^.!?]+?\s+open)\b/i;
-  if (reservesChoice.test(notice)) return false;
-  const [reason] = notice.split(/[.!]\s+/, 1);
-  const refs = [...reason.matchAll(/\b(?:PR|pull request)\s+#(\d+)\b/gi)];
-  if (!refs.length || refs.some(ref => Number(ref[1]) !== prNumber)) return false;
-  const namesAttempts = /\b(?:three|3)[ -]attempts?\b/i.test(reason);
-  const namesSendBacks = /\b(?:two|2)[ -](?:review )?send[ -]backs?\b/i.test(reason);
-  if ((namesAttempts && attempts < 3) || (namesSendBacks && sendBacks < 2)) return false;
-  return namesAttempts || namesSendBacks || /\b(?:cap|limit)\b/i.test(reason);
+  const pr = `(?:PR|pull request) #${prNumber}`;
+  const sendBackCap = "(?:two|2)[ -](?:review[ -])?send[ -]backs?";
+  const attemptCap = "(?:three|3)[ -]attempts?";
+  const sendBackReason = `(?:${pr} (?:reached|hit) (?:its |the )?${sendBackCap}(?: (?:cap|limit))?|The loop (?:has )?reached its cap of ${sendBackCap} on ${pr})`;
+  const attemptReason = `${pr} (?:used (?:all )?${attemptCap}|reached (?:its |the )?(?:loop )?(?:cap|limit) after ${attemptCap})`;
+  const sinceReset = "(?: since the latest Mission Control reset)?";
+  const sendBackSentence = new RegExp(`^${sendBackReason}${sinceReset}$`, "i");
+  const attemptSentence = new RegExp(`^${attemptReason}${sinceReset}$`, "i");
+
+  return short(body).replace(/\.$/, "").split(/\.\s+/).every(sentence =>
+    (sendBacks >= 2 && sendBackSentence.test(sentence)) || (attempts >= 3 && attemptSentence.test(sentence)));
 }
 
 function progressLap(it, now, productChoices, ownerQuestions) {

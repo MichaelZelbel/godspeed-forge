@@ -19,9 +19,9 @@ const review = (hours, dispositions) => comment(ago(hours), [
   ...dispositions.map((action, i) => `| D${i + 1} | \`${action}\` | Evidence for the line |`),
 ].join("\n"));
 
-const capNotice = "The loop has reached its cap of two send-backs on PR #612. Authorize another correction lap under the existing requirements.";
+const capNotice = "The loop has reached its cap of two send-backs on PR #612.";
 
-async function look(latest, verify, parkNote = "PR #612 reached two review send-backs. Authorize another correction lap.", {
+async function look(latest, verify, parkNote = "PR #612 reached two review send-backs.", {
   issueParkedAt = ago(1), prParkedAt = ago(1), noticeAt = ago(1), reset = null, noticeOnPr = false, laterReview = null, issueComments = [], prComments = [], useHelper = false,
 } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "forge-review-progress-"));
@@ -153,6 +153,21 @@ test("a park note naming the cap and another reason keeps both holds", () =>
   look(review(2, ["blocks", "accepted"]), holdRemains,
     "PR #612 reached two review send-backs. Michael must decide whether to change the product layout."));
 
+const capSentence = "PR #612 reached two review send-backs.";
+const themeHold = "The default theme is still undecided. Keep this parked until the theme is chosen.";
+
+test("a cap sentence followed by an unresolved theme keeps both holds with zero writes", () =>
+  look(review(2, ["blocks", "accepted"]), result => {
+    holdRemains(result);
+    assert.deepEqual(result.writes, []);
+  }, `${capSentence} ${themeHold}`, { useHelper: true }));
+
+test("an unresolved theme followed by a cap sentence keeps both holds with zero writes", () =>
+  look(review(2, ["blocks", "accepted"]), result => {
+    holdRemains(result);
+    assert.deepEqual(result.writes, []);
+  }, `${themeHold} ${capSentence}`, { useHelper: true }));
+
 // The loop-pick Caps step writes the needs-owner label and a short paragraph.
 // The review reproduced the issue label, notice, then PR label order after a cap reset.
 const splitPark = {
@@ -189,12 +204,12 @@ test("a sent-back review can describe a past hold and still renew", async () => 
 
 test("the dispatcher can leave the cap notice on the PR", () =>
   look(review(2, ["blocks"]), freshCap,
-    "PR #612 reached two review send-backs since the latest Mission Control reset. Authorize another correction lap under the existing requirements.",
+    "PR #612 reached two review send-backs since the latest Mission Control reset.",
     { ...splitPark, noticeOnPr: true }));
 
 test("a trusted two-send-back park renews the cap with different notice wording", () =>
   look(review(2, ["blocks", "accepted"]), freshCap,
-    "PR #612 hit the two-send-back limit. Approve one more correction lap under the same acceptance criteria.",
+    "PR #612 hit the two-send-back limit.",
     splitPark));
 
 test("a cap notice reserving the default theme for the owner keeps both holds", () =>
@@ -207,7 +222,7 @@ test("an unexplained instruction appended to a cap notice keeps both holds", () 
 
 test("an attempt-only park renews the cap with one send-back since the reset", () =>
   look(review(2, ["blocks", "accepted"]), freshCap,
-    "PR #612 used all three attempts. Approve one more correction lap under the same acceptance criteria.",
+    "PR #612 used all three attempts.",
     { ...splitPark, issueComments: attempts, reset: { ...splitPark.reset, createdAt: ago(2.5) } }));
 
 test("a send-back before the latest reset does not count toward the cap", () =>
@@ -233,17 +248,19 @@ const publishedNotice = "PR #612 reached two review send-backs since the latest 
   + "The latest review found that a trusted cap-only notice still leaves improving work parked when the dispatcher describes the same cap in different words. "
   + "Mission Control can unblock #609 by authorizing another correction lap to recognize trusted cap-only records across wording variations while keeping mixed and ambiguous holds parked.";
 
-test("the published cap paragraph can explain the blocker and the next correction", () =>
-  look(review(2, ["blocks", "accepted"]), freshCap, publishedNotice, splitPark));
+test("the published cap paragraph with sentences beyond the cap keeps both holds", () =>
+  look(review(2, ["blocks", "accepted"]), holdRemains, publishedNotice, { ...splitPark, useHelper: true }));
 
 test("the published cap paragraph cannot override a product choice", () =>
   look(review(2, ["blocks", "accepted"]), holdRemains,
     publishedNotice + " Michael has final say on which default theme ships.", { ...splitPark, useHelper: true }));
 
-test("a cap notice can explain a remaining blocker in different words", () =>
-  look(review(2, ["blocks", "accepted"]), freshCap,
-    "PR #612 reached two review send-backs. The remaining blocker is the parser's handling of disposition rows. "
-      + "Authorize another correction lap under the existing requirements.", splitPark));
+test("a notice with two sentences describing this PR's cap renews", () =>
+  look(review(2, ["blocks", "accepted"]), freshCap, capSentence + " " + capNotice, splitPark));
+
+test("a cap sentence with an additional theme hold in the same sentence keeps both holds", () =>
+  look(review(2, ["blocks", "accepted"]), holdRemains,
+    "PR #612 reached two review send-backs and the default theme is still undecided.", { useHelper: true }));
 
 test("a review explanation that reserves the theme for Michael keeps both holds", () =>
   look(review(2, ["blocks", "accepted"]), result => {
