@@ -2,6 +2,7 @@
 // obstacles out. An unreadable part is an obstacle of its own and never leads to a conclusion about
 // the tickets it covers (no "no-progress", no "nothing to do").
 import crypto from "node:crypto";
+import { LOGIN_FILES } from "./login-files.mjs";
 import { isWorking, ticketKeyOf } from "./progress.mjs";
 import { onMain } from "./delivery.mjs";
 
@@ -134,8 +135,10 @@ export function findObstacles(world, ledger = {}, now = Date.now(), cfg0 = {}) {
     if (s.browser && s.browser.ok === false) add("browser-missing", "browser", {}, [s.browser.why]);
     const lg = s.logins || {};
     if (lg.gh === false) add("login", "gh", {}, ["gh is not logged in"]);
-    for (const k of ["codex", "claude"]) {
-      if (lg[k] && lg[k] !== "unknown" && BAD_LOGIN.test(lg[k]) && (/not logged in/i.test(lg[k]) || !/logged in/i.test(lg[k]))) add("login", k, {}, [`${k}: ${lg[k]}`]);
+    for (const k of Object.keys(LOGIN_FILES)) {
+      const accessError = s.loginAccessErrors?.[k];
+      if (accessError) add("login", k, {}, [`${k}: ${accessError}`]);
+      else if (lg[k] && lg[k] !== "unknown" && BAD_LOGIN.test(lg[k]) && (/not logged in/i.test(lg[k]) || !/logged in/i.test(lg[k]))) add("login", k, {}, [`${k}: ${lg[k]}`]);
     }
   }
   out.push(...actLoginObstacles(world.actLogins, seen, nowIso));

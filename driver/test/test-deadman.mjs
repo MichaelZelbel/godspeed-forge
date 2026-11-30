@@ -248,3 +248,85 @@ test("#163: the dead-man still shares no code with the driver", () => {
   const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map(m => m[1]);
   assert.ok(imports.every(i => i.startsWith("node:")), imports.join(", "));
 });
+
+test("the standalone dead-man agrees with the driver on sign-in paths and access", async () => {
+  const driver = await import("../login-files.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  assert.deepEqual(repair.LOGIN_FILES, driver.LOGIN_FILES);
+  for (const provider of Object.keys(driver.LOGIN_FILES)) {
+    assert.deepEqual(repair.loginTargets(provider), driver.loginTargets(provider));
+  }
+});
+
+test("repair jobs restore replaced factory sign-ins after agent exit", async () => {
+  const { loginFixture, checkRefresh } = await import("./login-fixture.mjs");
+  const { launchRepair, runJob, defaults } = await import("../deadman/deadman.mjs");
+  for (const provider of ["codex", "claude"]) {
+    await loginFixture(fixture => {
+      const cfg = { ...defaults(TEST_ENV), ACTS: path.join(fixture.root, "acts"), BRAIN: fixture.root, FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const unit = "factory-repair-refresh-1";
+      launchRepair(cfg, unit, provider, "why", "", () => ({ status: 0 }));
+      checkRefresh(fixture, provider, standIn => runJob(path.join(cfg.ACTS, unit), { spawn: standIn, mint: () => "" }));
+    });
+  }
+});
+
+test("repair reports restoration failure alongside the provider's answer", async () => {
+  const { loginFixture, checkRestoreFailure } = await import("./login-fixture.mjs");
+  const { launchRepair, runJob, defaults } = await import("../deadman/deadman.mjs");
+  await loginFixture(async fixture => {
+    if (!fixture.privileged) return;
+    const cfg = { ...defaults(TEST_ENV), ACTS: path.join(fixture.root, "acts"), BRAIN: fixture.root, FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+    const unit = "factory-repair-refresh-2";
+    launchRepair(cfg, unit, "claude", "why", "", () => ({ status: 0 }));
+    const dir = path.join(cfg.ACTS, unit);
+    await checkRestoreFailure(fixture, spawn => {
+      runJob(dir, { spawn, mint: () => "" });
+      const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8"));
+      assert.match(result.said, /RESULT: resolved/);
+      assert.equal(result.loginRestoreFailed, true);
+    });
+    const file = path.join(fixture.home, ".claude.json");
+    fs.unlinkSync(file);
+    fs.symlinkSync("/dev/null", file);
+    assert.throws(() => runJob(dir, { mint: () => "", spawn: () => assert.fail("must refuse before spawn") }), /Unsafe claude sign-in/);
+  });
+});
+
+test("repair restoration failure during launch preparation advances the existing repair ladder", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  await loginFixture(async ({ alias, user, privileged }) => {
+    if (!privileged) return;
+    const { dir, cfg } = world();
+    cfg.FACTORY_USER = user;
+    cfg.FACTORY_HOME = path.join(dir, "missing");
+    fs.mkdirSync(cfg.SPOOL);
+    fs.writeFileSync(path.join(cfg.SPOOL, "repair-1.json"), "{}");
+    fs.writeFileSync(cfg.STATE, JSON.stringify({ repair: { since: NOW - HOUR, rollbackAt: NOW - HOUR } }));
+    const deps = { health: () => ({ stdout: '{"version":"2.0.0-beta.30"}' }), run: cmd => {
+      assert.notEqual(cmd, "systemd-run");
+      return { stdout: "" };
+    } };
+    const persisted = () => JSON.parse(fs.readFileSync(cfg.STATE, "utf8")).repair;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const logs = [];
+      const result = await run(cfg, NOW + attempt * MIN, line => logs.push(line), deps);
+      assert.equal(result.step, "codex");
+      assert.ok(logs.some(line => /could not launch codex repair: ENOENT/.test(line)));
+      assert.equal(persisted().codexFails, attempt);
+      assert.equal(Boolean(persisted().codexAt), attempt === 3);
+      assert.deepEqual(fs.readdirSync(cfg.SPOOL), ["repair-1.json"]);
+    }
+    cfg.FACTORY_HOME = alias;
+    const now = persisted().codexAt + RULES.repairHours * HOUR;
+    const staged = path.join(cfg.ACTS, `factory-repair-claude-${Math.floor(now / 1000)}`);
+    fs.mkdirSync(staged, { recursive: true });
+    fs.writeFileSync(path.join(staged, "restore-login.mjs"), "");
+    const logs = [];
+    assert.equal((await run(cfg, now, line => logs.push(line), deps)).step, "claude");
+    assert.ok(logs.some(line => /could not launch claude repair: EEXIST/.test(line)));
+    assert.equal(persisted().claudeFails, 1);
+    assert.deepEqual(fs.readdirSync(cfg.SPOOL), ["repair-1.json"]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

@@ -35,7 +35,7 @@ import { writeClockPage, STATUS_DIR as CLOCK_STATUS_DIR } from "./clockpage.mjs"
 import { STANDSTILL, buildFromTokens, buildingState, pageNamesRelease, partsOf, mergeParts, fpOf, inReleaseStep, workFor, tick, nextStep as clockNextStep, stillMinutes, namedIn, checkNamed, noticeText, repairWords, ownedBy, OWN_UNITS } from "./standstill.mjs";
 import { aiDefaults, providers, factoryProvider, ladderCandidates, launchHelper, helperResult, refreshTokens, checkJson, helperDir, UNIT_RE } from "./ai.mjs";
 import { applyReport, applyDueDefaults, actDefaults, notify, plain } from "./act.mjs";
-import { housekeep, hkDefaults } from "./housekeeping.mjs";
+import { housekeep, hkDefaults, recoverSigninFolders } from "./housekeeping.mjs";
 import { stepRound, stepEntries, stepStatus, discoverSteps, runStep, stepContext, stepUnit, stepIsActive } from "./steps.mjs";
 import { loadSettings, defaultSettingsDir } from "./settings.mjs";
 import { fileCauses, causeDefaults } from "./causes.mjs";
@@ -157,6 +157,7 @@ export async function round(env, deps = {}) {
   const stateFile = path.join(env.STATE_DIR, "state.json"), ledgerFile = path.join(env.STATE_DIR, "ledger.json"), decisionsFile = path.join(env.STATE_DIR, "decisions.jsonl");
   const record = e => { if (!dry) fs.appendFileSync(decisionsFile, JSON.stringify({ at: iso(deps.now ? deps.now() : Date.now()), ...e }) + "\n"); };
   try {
+    const signinFailures = dry ? [] : recoverSigninFolders(env.ACT, env.SYSTEMCTL, deps.hkDeps?.run);
     const state = readJson(stateFile, {});
     for (const k of ["firstSeen", "history", "helpers", "seq", "toldAt", "cleared", "timerRounds", "told", "chain", "acts"]) state[k] ||= {};
     state.actRuns ||= []; state.stageWatch ||= null;
@@ -408,6 +409,7 @@ ${body}` }, `${rel.id}: item ${t.item} is done, merge ${sha.slice(0, 7)} (factor
       const r = (deps.actResult || actResult)(env, env.ACT, a.unit);
       if (r.state === "running") continue;
       const c = state.chain[eid];
+      if (r.loginRestoreFailed) record({ kind: "acting run could not restore factory sign-in", unit: a.unit, entry: eid, provider: a.provider });
       // it could not sign in: a fault the driver fixes (a login obstacle, which housekeeping repairs), never a try; the rung keeps its
       // count and may launch again once a provider signs in
       if (r.login) {
@@ -419,7 +421,7 @@ ${body}` }, `${rel.id}: item ${t.item} is done, merge ${sha.slice(0, 7)} (factor
         delete state.acts[eid];
         continue;
       }
-      if (r.state === "done" && state.actLogin && state.actLogin[a.provider]) { delete state.actLogin[a.provider]; record({ kind: "acting runs sign in again", provider: a.provider, unit: a.unit }); } // an answer proves the sign-in
+      if (r.state === "done" && !r.loginRestoreFailed && state.actLogin && state.actLogin[a.provider]) { delete state.actLogin[a.provider]; record({ kind: "acting runs sign in again", provider: a.provider, unit: a.unit }); } // an answer proves the sign-in
       // "in-progress" holds only for what it names that the driver can check runs: a systemd unit, a GitHub run, a pull request
       // (standstill.mjs), checked now and on every round after. One naming nothing checkable, or nothing that runs, counts as
       // unresolved (ticket 01: beta.31's run said "the factory driver is actively running the repair", and got a two-hour hold).
@@ -820,8 +822,8 @@ ${body}` }, `${rel.id}: item ${t.item} is done, merge ${sha.slice(0, 7)} (factor
     world.timersToStart = steps.filter(s => s.do === "housekeeping" && s.ob.kind === "factory-stopped" && s.ob.timer).map(s => s.ob.timer);
     if (!dry) {
       const { repairs = [], ...hk } = await (deps.housekeep || housekeep)(env, world, deps.hkDeps || {});
-      out.housekeeping = hk;
-      if (hk.done.length || hk.failed.length) record({ kind: "housekeeping", ...hk });
+      out.housekeeping = { ...hk, failed: [...signinFailures, ...hk.failed] };
+      if (hk.done.length || out.housekeeping.failed.length) record({ kind: "housekeeping", ...out.housekeeping });
       // what housekeeping repaired alone (a checkout given back to the factory user): on the record as the driver's own repair, no hand rescue
       for (const r of repairs) record({ kind: "repaired alone", by: "housekeeping", handRescue: false, ...r });
       for (const p of world.actLoginsRepaired || []) if (state.actLogin) delete state.actLogin[p]; // the sign-in check answered: the login obstacle clears

@@ -885,3 +885,79 @@ test("a missing browser tool: one plain notice for the episode however many roun
   await round(f.env, at(32));
   assert.equal(told().length, 1, "a browser that flaps does not tell the owner again for a week, like every other obstacle's record");
 });
+
+test("an acting result with a sign-in restoration failure records both outcomes", async () => {
+  const fx = fixture();
+  const provider = "claude", unit = "factory-act-clock-1";
+  const login = { at: new Date(NOW - 60000).toISOString(), unit, said: "Failed to authenticate" };
+  fs.mkdirSync(fx.env.STATE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(fx.env.STATE_DIR, "state.json"), JSON.stringify({
+    actLogin: { [provider]: login },
+    chain: { clock: { rung: 1, rungSince: NOW - 60000, launched: true, tries: [] } },
+    acts: { clock: { unit, provider, rung: 1 } },
+  }));
+  fx.deps.actResult = () => ({ state: "done", result: "resolved", said: "answer", loginRestoreFailed: true });
+  await round(fx.env, fx.deps);
+  const log = fs.readFileSync(path.join(fx.env.STATE_DIR, "decisions.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.ok(log.some(e => e.kind === "acting run could not restore factory sign-in" && e.provider === provider));
+  assert.ok(!log.some(e => e.kind === "acting runs sign in again"));
+  assert.ok(log.some(e => e.kind === "acting run finished" && e.result === "resolved"));
+});
+
+test("stale Codex sign-in stop cleanup retains the record and two driver rounds proceed", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { bindLoginTargets, prepareLogin } = await import("../login-files.mjs");
+  await loginFixture(async ({ root, home, user, uid, gid, privileged }) => {
+    if (!privileged) return;
+    const { env, deps } = fixture();
+    try {
+      const acts = path.join(root, "acts");
+      env.ACT = { ...env.ACT, ACT_DIR: acts };
+      const scope = path.join(acts, "signin-stale");
+      const providerDir = path.join(home, ".codex");
+      const credential = path.join(providerDir, "auth.json");
+      const lock = path.join(providerDir, "auth.json.lock");
+      fs.mkdirSync(scope, { recursive: true });
+      fs.mkdirSync(providerDir);
+      fs.writeFileSync(credential, "old refresh", { mode: 0o600 });
+      const login = prepareLogin({ factoryHome: home, factoryUser: user });
+      const targets = bindLoginTargets(scope, login, "codex");
+      fs.writeFileSync(path.join(scope, "job.json"), JSON.stringify({ ...login, provider: "codex" }));
+
+      fs.renameSync(providerDir, providerDir + ".old");
+      fs.mkdirSync(providerDir);
+      fs.writeFileSync(credential, "working sign-in", { mode: 0o640 });
+      fs.chownSync(credential, uid, gid);
+      fs.writeFileSync(lock, "", { mode: 0o644 });
+      const metadata = file => {
+        const { uid, gid, ino, mode, ctimeNs } = fs.statSync(file, { bigint: true });
+        return [uid, gid, ino, mode, ctimeNs];
+      };
+      const before = [providerDir, credential, lock].map(metadata);
+      const systemCalls = [];
+      deps.hkDeps.run = argv => {
+        if (argv[1] === "stop") systemCalls.push(argv);
+        return { status: 0, stdout: "", stderr: "" };
+      };
+      for (let i = 0; i < 3; i++) {
+        if (i === 2) {
+          // Even if a different device reuses the old inode number, creation time must match.
+          const replacement = fs.statSync(providerDir, { bigint: true });
+          assert.notEqual(String(replacement.birthtimeNs), targets.directory.birthtimeNs);
+          targets.directory.ino = String(replacement.ino);
+          targets.directory.dev = String(replacement.dev + 1n);
+          fs.writeFileSync(path.join(scope, "login-targets.json"), JSON.stringify(targets));
+        }
+        const result = await round(env, deps);
+        assert.ok(result.obstacles.some(o => o.kind === "parked"), "normal round processing ran");
+        assert.ok(result.housekeeping.failed.some(f => /codex sign-in cleanup.*could not restore/.test(f)));
+        assert.ok(fs.existsSync(path.join(scope, "job.json")));
+        assert.ok(fs.existsSync(path.join(scope, "login-restore-failed")));
+        assert.deepEqual([providerDir, credential, lock].map(metadata), before);
+      }
+      assert.deepEqual(systemCalls, Array.from({ length: 3 }, () => [env.SYSTEMCTL, "stop", "factory-signin-stale.service"]));
+      const decisions = fs.readFileSync(path.join(env.STATE_DIR, "decisions.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+      assert.equal(decisions.filter(d => d.kind === "housekeeping" && d.failed.some(f => /codex sign-in cleanup/.test(f))).length, 3);
+    } finally { fs.rmSync(path.dirname(env.STATE_DIR), { recursive: true, force: true }); }
+  });
+});

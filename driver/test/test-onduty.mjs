@@ -188,3 +188,832 @@ test("ticket 01: two repair requests in the same moment (two releases' clocks in
   assert.deepEqual(fs.readdirSync(spool).map(n => JSON.parse(fs.readFileSync(path.join(spool, n), "utf8")).release).sort(), ["a", "b"]);
   assert.ok(fs.readdirSync(spool).every(n => /^repair-.*\.json$/.test(n)), "the names the dead-man reads");
 });
+
+test("acting jobs and housekeeping restore replaced factory sign-ins after agent exit", async () => {
+  const { loginFixture, checkRefresh } = await import("./login-fixture.mjs");
+  for (const provider of ["codex", "claude"]) {
+    await loginFixture(fixture => {
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const { dir } = launchAct({}, a, { unit: "factory-act-refresh-1", entry, provider }, () => ({ status: 0 }));
+      checkRefresh(fixture, provider, standIn => runJob(dir, standIn, {}, () => ""));
+    });
+    await loginFixture(async fixture => {
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const { prepareLogin } = await import("../login-files.mjs");
+      const login = prepareLogin({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER });
+      linkLogins(login.factoryHome, a.ACT_DIR, provider);
+      checkRefresh(fixture, provider, standIn => signinCheck(a, provider, standIn, login));
+    });
+  }
+});
+
+test("privileged routes restore replaced sign-ins under a root-owned factory home", async () => {
+  const { loginFixture, checkRefresh } = await import("./login-fixture.mjs");
+  const { prepareLogin } = await import("../login-files.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  const options = { rootOwnedHome: true };
+  for (const provider of ["codex", "claude"]) {
+    await loginFixture(fixture => {
+      if (fixture.privileged) assert.equal(fs.statSync(fixture.home).uid, 0);
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const { dir } = launchAct({}, a, { unit: "factory-act-roothome-1", entry, provider }, () => ({ status: 0 }));
+      checkRefresh(fixture, provider, standIn => runJob(dir, standIn, {}, () => ""));
+    }, options);
+    await loginFixture(fixture => {
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const login = prepareLogin({ factoryHome: a.FACTORY_HOME, factoryUser: a.FACTORY_USER });
+      linkLogins(login.factoryHome, a.ACT_DIR, provider);
+      checkRefresh(fixture, provider, standIn => signinCheck(a, provider, standIn, login));
+    }, options);
+    await loginFixture(fixture => {
+      const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(fixture.root, "repairs"), BRAIN: fixture.root, FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+      const unit = "factory-repair-roothome-1";
+      repair.launchRepair(cfg, unit, provider, "why", "", () => ({ status: 0 }));
+      checkRefresh(fixture, provider, standIn => repair.runJob(path.join(cfg.ACTS, unit), { spawn: standIn, mint: () => "" }));
+    }, options);
+  }
+  await loginFixture(({ root, user, privileged }) => {
+    if (!privileged) return;
+    const other = path.join(root, "someone else's home");
+    fs.mkdirSync(other);
+    fs.chownSync(other, 1, 1);
+    assert.throws(() => prepareLogin({ factoryHome: other, factoryUser: user }), /factory home belongs to a different user/);
+  });
+});
+
+test("stop cleanup survives replacement of either installation and rejects unsafe credential paths", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { spawnSync, execFileSync } = await import("node:child_process");
+  const { fileURLToPath, pathToFileURL } = await import("node:url");
+  await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+    const install = path.join(root, "install");
+    fs.mkdirSync(install);
+    const installed = ["onduty.mjs", "login-files.mjs", "deadman.mjs"].map(file => path.join(install, file));
+    for (const file of ["onduty.mjs", "login-files.mjs", "deadman/deadman.mjs"]) {
+      fs.copyFileSync(new URL(`../${file}`, import.meta.url), path.join(install, path.basename(file)));
+    }
+    for (const file of ["settings.mjs", "owner-guard.mjs", "release-driver"]) {
+      fs.symlinkSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), path.join(install, file));
+    }
+    const acting = await import(pathToFileURL(installed[0]));
+    const repair = await import(pathToFileURL(installed[2]));
+    const outside = path.join(root, "outside");
+    fs.mkdirSync(outside);
+    const unrelated = path.join(outside, ".credentials.json");
+    fs.writeFileSync(unrelated, "", { mode: 0o644 });
+    const folder = path.join(home, ".claude");
+    const target = path.join(folder, ".credentials.json");
+    const sibling = path.join(home, ".claude.json");
+    const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_USER: user, FACTORY_HOME: alias };
+    const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(root, "repairs"), FACTORY_USER: user, FACTORY_HOME: alias };
+    const hooks = [];
+    const capture = (_cmd, args) => {
+      const hook = args.find((arg, i) => args[i - 1] === "-p" && arg.startsWith("ExecStopPost="));
+      assert.ok(hook);
+      hooks.push(hook.match(/"(?:\\.|[^"\\])*"/g).map(arg => JSON.parse(arg).replaceAll("$$", "$")));
+      return { status: 0 };
+    };
+    acting.launchAct({}, a, { unit: "factory-act-guard-1", entry, provider: "claude" }, capture);
+    repair.launchRepair(cfg, "factory-repair-guard-1", "claude", "why", "", capture);
+    for (const file of installed) fs.writeFileSync(file, 'process.exit(2);\n');
+    if (!privileged) return;
+    fs.unlinkSync(alias);
+    fs.symlinkSync(outside, alias);
+    for (const [node, script, flag, dir] of hooks) {
+      assert.equal(path.dirname(script), dir);
+      fs.writeFileSync(sibling, "", { mode: 0o600 });
+      fs.chownSync(sibling, 0, 0);
+      const stop = spawnSync(node, [script, flag, dir], { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 0, stop.stderr);
+      assert.equal(fs.statSync(sibling).uid, uid);
+    }
+    const substitutions = [
+      [target, () => fs.symlinkSync(unrelated, target)],
+      [target, () => fs.linkSync(unrelated, target)],
+      [target, () => fs.mkdirSync(target)],
+      [target, () => execFileSync("mkfifo", [target])],
+      [folder, () => { fs.rmdirSync(folder); fs.symlinkSync(outside, folder); }],
+    ];
+    for (const [node, ...args] of hooks) {
+      const jobDir = args.at(-1);
+      fs.writeFileSync(path.join(jobDir, "result.json"), JSON.stringify({ result: "resolved", said: "answer" }));
+      for (const [file, substitute] of substitutions) {
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(sibling, "", { mode: 0o644 });
+        fs.chownSync(sibling, 0, 0);
+        fs.chmodSync(sibling, 0o644);
+        substitute();
+        const stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+        assert.equal(stop.status, 1, stop.stderr);
+        assert.ok(fs.existsSync(path.join(jobDir, "login-restore-failed")));
+        if (path.dirname(jobDir) === a.ACT_DIR) {
+          assert.equal(actResult({}, a, path.basename(jobDir), () => true).state, "running");
+          const result = actResult({}, a, path.basename(jobDir), () => false);
+          assert.equal(result.result, "resolved");
+          assert.equal(result.loginRestoreFailed, true);
+        }
+        assert.match(stop.stderr, /Could not restore claude sign-in \.claude\/\.credentials\.json/);
+        const st = fs.statSync(sibling);
+        assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, 0o600]);
+        assert.equal(fs.statSync(unrelated).uid, 0);
+        assert.equal(fs.statSync(unrelated).mode & 0o777, 0o644);
+        fs.rmSync(file, { recursive: true });
+      }
+      fs.renameSync(home, home + ".real");
+      fs.symlinkSync(home + ".real", home);
+      let stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 1);
+      fs.unlinkSync(home);
+      fs.mkdirSync(home);
+      fs.chownSync(home, uid, gid);
+      stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 1);
+      assert.match(stop.stderr, /factory home was replaced/);
+      fs.rmdirSync(home);
+      fs.renameSync(home + ".real", home);
+      fs.chownSync(home, 0, 0);
+      stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 1);
+      assert.match(stop.stderr, /factory home belongs to a different user/);
+      fs.chownSync(home, uid, gid);
+      stop = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+      assert.equal(stop.status, 0, stop.stderr);
+    }
+  });
+});
+
+test("acting and housekeeping report restoration failure after a successful provider answer", async () => {
+  const { loginFixture, checkRestoreFailure } = await import("./login-fixture.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  await loginFixture(async fixture => {
+    if (!fixture.privileged) return;
+    const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(fixture.root, "acts"), FACTORY_HOME: fixture.alias, FACTORY_USER: fixture.user };
+    const unit = "factory-act-refresh-2";
+    const provider = "claude";
+    const { dir } = launchAct({}, a, { unit, entry, provider }, () => ({ status: 0 }));
+    await checkRestoreFailure(fixture, standIn => {
+      runJob(dir, standIn, {}, () => "");
+      const result = actResult({}, a, unit, () => false);
+      assert.equal(result.result, "resolved");
+      assert.equal(result.loginRestoreFailed, true);
+      assert.equal(result.login, false);
+    });
+    const world = { actLogins: { claude: {} } };
+    const deps = { root: false, run: () => ({ status: 0 }), signinCheck: (act, provider, _, login) => signinCheck(act, provider, spawn, login) };
+    let spawn;
+    await checkRestoreFailure(fixture, async standIn => {
+      spawn = standIn;
+      const out = await housekeep({ ACT: a }, world, deps);
+      assert.equal(world.actLoginsRepaired, undefined);
+      assert.ok(out.failed.some(message => message.includes("could not restore the factory")));
+    });
+
+    const file = path.join(fixture.home, ".claude.json");
+    fs.unlinkSync(file);
+    fs.symlinkSync("/dev/null", file);
+    spawn = () => assert.fail("unsafe credential must prevent the provider from launching");
+    assert.throws(() => runJob(dir, spawn, {}, () => ""), /Unsafe claude sign-in/);
+    const refused = await housekeep({ ACT: a }, world, deps);
+    assert.ok(refused.failed.some(message => message.includes("Unsafe claude sign-in")));
+  });
+});
+
+test("the acting collector waits for stop cleanup through inconclusive systemd queries", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "act-status-"));
+  const unit = "factory-act-status-1";
+  const dir = path.join(root, unit);
+  const a = { ACT_DIR: root };
+  const oldPath = process.env.PATH;
+  try {
+    fs.mkdirSync(dir);
+    process.env.PATH = root;
+    const status = (output, exit = 0) => fs.writeFileSync(path.join(root, "systemctl"),
+      `#!/bin/sh\nprintf '%s\\n' '${output}'\nexit ${exit}\n`, { mode: 0o700 });
+    const job = startedAt => fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ startedAt, minutes: 1, loginIdentity: {} }));
+    job(new Date().toISOString());
+    fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ result: "resolved", said: "answer" }));
+    for (const [output, exit] of [["deactivating", 0], ["inactive", 1], ["", 0]]) {
+      status(output, exit);
+      assert.deepEqual(actResult({}, a, unit), { state: "running" });
+    }
+    fs.writeFileSync(path.join(dir, "login-restore-failed"), "");
+    status("inactive");
+    assert.equal(actResult({}, a, unit).loginRestoreFailed, true);
+    fs.unlinkSync(path.join(dir, "login-restore-failed"));
+    assert.equal(actResult({}, a, unit).loginRestoreFailed, undefined);
+    status("", 1);
+    job(new Date(Date.now() - 12 * 60000).toISOString());
+    const expired = actResult({}, a, unit);
+    assert.equal(expired.result, "resolved");
+    assert.equal(expired.loginRestoreFailed, true);
+  } finally {
+    process.env.PATH = oldPath;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("legacy stop cleanup restores both runners' earlier job format", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  await loginFixture(({ root, home, alias, user, uid, gid, privileged }) => {
+    if (!privileged) return;
+    const target = path.join(home, ".codex", "auth.json");
+    fs.mkdirSync(path.dirname(target));
+    const jobPath = path.join(root, "job.json");
+    const job = { provider: "codex", factoryHome: alias, factoryUser: user };
+    for (const runner of ["onduty.mjs", "deadman/deadman.mjs"]) {
+      const script = fileURLToPath(new URL(`../${runner}`, import.meta.url));
+      fs.writeFileSync(jobPath, JSON.stringify(job));
+      fs.writeFileSync(target, "", { mode: 0o600 });
+      fs.chownSync(target, 0, 0);
+      const invoke = () => spawnSync(process.execPath, [script, "--restore-login", root], { encoding: "utf8", timeout: 5000 });
+      const stopped = invoke();
+      assert.equal(stopped.status, 0, stopped.stderr);
+      const stat = fs.statSync(target);
+      assert.deepEqual([stat.uid, stat.gid, stat.mode & 0o777], [uid, gid, 0o600]);
+      fs.writeFileSync(jobPath, JSON.stringify({ ...job, factoryHome: path.join(root, "missing") }));
+      assert.equal(invoke().status, 1);
+      assert.ok(fs.existsSync(path.join(root, "login-restore-failed")));
+      fs.unlinkSync(path.join(root, "login-restore-failed"));
+    }
+  });
+});
+
+test("privileged runs restore replaced sign-ins even when overlapping runs use a new factory home", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  for (const route of ["acting", "repair", "housekeeping"]) {
+    for (const provider of ["codex", "claude"]) {
+      await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+        if (!privileged) return;
+        const next = path.join(root, "next");
+        fs.mkdirSync(next);
+        fs.chownSync(next, uid, gid);
+        const file = provider === "codex" ? ".codex/auth.json" : ".claude/.credentials.json";
+        const other = path.join(next, file);
+        const target = path.join(home, file);
+        for (const f of [target, other]) {
+          fs.mkdirSync(path.dirname(f), { recursive: true });
+          fs.writeFileSync(f, "", { mode: 0o600 });
+          fs.chownSync(f, uid, gid);
+        }
+        const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_HOME: alias, FACTORY_USER: user };
+        const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(root, "repair"), FACTORY_HOME: alias, FACTORY_USER: user };
+        const launch = (n, spawn) => {
+          const launched = () => ({ status: 0 });
+          if (route === "repair") {
+            const unit = `factory-repair-overlap-${n}`;
+            assert.ok(repair.launchRepair(cfg, unit, provider, "why", "", launched));
+            repair.runJob(path.join(cfg.ACTS, unit), { spawn, mint: () => "" });
+          } else {
+            const { dir } = launchAct({}, a, { unit: `factory-act-overlap-${n}`, entry, provider }, launched);
+            runJob(dir, spawn, {}, () => "");
+          }
+        };
+        const linked = env => fs.realpathSync(path.join(env.CODEX_HOME || env.CLAUDE_CONFIG_DIR, path.basename(file)));
+        const answer = { status: 0, stdout: "OK\nRESULT: resolved" };
+        const first = (_cmd, _args, { env }) => {
+          fs.unlinkSync(alias);
+          fs.symlinkSync(next, alias);
+          launch(2, (_cmd, _args, { env }) => {
+            assert.equal(linked(env), other);
+            return answer;
+          });
+          const refreshed = linked(env);
+          assert.equal(refreshed, target);
+          fs.writeFileSync(refreshed + ".new", "refreshed", { mode: 0o600 });
+          fs.renameSync(refreshed + ".new", refreshed);
+          assert.equal(fs.statSync(refreshed).uid, 0);
+          return answer;
+        };
+        if (route === "housekeeping") {
+          const world = { actLogins: { [provider]: {} } };
+          await housekeep({ ACT: a }, world, { root: false, signinCheck: (act, provider, _, login) => signinCheck(act, provider, first, login) });
+          assert.deepEqual(world.actLoginsRepaired, [provider]);
+          assert.ok(!fs.readdirSync(a.ACT_DIR).some(name => name.startsWith("signin-")));
+        } else launch(1, first);
+        const stat = fs.statSync(target);
+        assert.deepEqual([stat.uid, stat.gid, stat.mode & 0o777], [uid, gid, 0o600]);
+      });
+    }
+  }
+});
+
+test("privileged routes restore replaced sign-ins behind same-directory credential symlinks", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { prepareLogin, validateLogin } = await import("../login-files.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  const { spawnSync } = await import("node:child_process");
+  for (const route of ["acting", "repair", "housekeeping"]) {
+    for (const [provider, file] of [["codex", ".codex/auth.json"], ["claude", ".claude/.credentials.json"]]) {
+      await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+        if (!privileged) return;
+        const credential = path.join(home, file);
+        const target = path.join(path.dirname(credential), "shared.json");
+        const unrelated = path.join(path.dirname(credential), "unrelated.json");
+        fs.mkdirSync(path.dirname(credential));
+        fs.writeFileSync(target, "before", { mode: 0o600 });
+        fs.chownSync(target, uid, gid);
+        fs.writeFileSync(unrelated, "untouched", { mode: 0o644 });
+        fs.chownSync(unrelated, uid - 1, gid);
+        const before = fs.statSync(unrelated);
+        const linkValue = provider === "codex" ? "shared.json" : target;
+        if (route === "acting" && provider === "codex") {
+          const login = prepareLogin({ factoryHome: alias, factoryUser: user });
+          const chain = path.join(path.dirname(credential), "chain.json");
+          const hardLink = path.join(path.dirname(credential), "hard-link.json");
+          fs.symlinkSync("shared.json", chain);
+          fs.linkSync(target, hardLink);
+          for (const invalid of ["unrelated.json", "chain.json", "hard-link.json", "../other.json", "missing.json"]) {
+            fs.symlinkSync(invalid, credential);
+            assert.throws(() => validateLogin(login, provider), /Unsafe codex sign-in/);
+            fs.unlinkSync(credential);
+          }
+          fs.unlinkSync(hardLink);
+          const lock = credential + ".lock";
+          fs.symlinkSync("shared.json", lock);
+          assert.throws(() => validateLogin(login, provider), /Unsafe codex sign-in \.codex\/auth\.json\.lock/);
+          fs.unlinkSync(lock);
+        }
+        fs.symlinkSync(linkValue, credential);
+
+        const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_HOME: alias, FACTORY_USER: user };
+        const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(root, "repair"), FACTORY_HOME: alias, FACTORY_USER: user };
+        let hook;
+        const launch = (_cmd, args) => {
+          hook = args.find(arg => arg.startsWith("ExecStopPost="))
+            .match(/"(?:\\.|[^"\\])*"/g).map(arg => JSON.parse(arg).replaceAll("$$", "$"));
+          return { status: 0 };
+        };
+        const refresh = (_cmd, _args, { env }) => {
+          const link = path.join(env.CODEX_HOME || env.CLAUDE_CONFIG_DIR, path.basename(credential));
+          assert.equal(fs.readFileSync(link, "utf8"), "before");
+          assert.equal(fs.realpathSync(link), target);
+          fs.unlinkSync(credential);
+          fs.symlinkSync("unrelated.json", credential);
+          fs.writeFileSync(target + ".new", "refreshed", { mode: 0o600 });
+          fs.renameSync(target + ".new", fs.realpathSync(link));
+          assert.equal(fs.statSync(target).uid, 0);
+          return { status: provider === "codex" && route !== "housekeeping" ? 1 : 0, stdout: "OK\nRESULT: resolved" };
+        };
+        if (route === "repair") {
+          const unit = "factory-repair-symlink-1";
+          assert.ok(repair.launchRepair(cfg, unit, provider, "why", "", launch));
+          repair.runJob(path.join(cfg.ACTS, unit), { spawn: refresh, mint: () => "" });
+        } else if (route === "acting") {
+          const { dir } = launchAct({}, a, { unit: "factory-act-symlink-1", entry, provider }, launch);
+          runJob(dir, refresh, {}, () => "");
+        } else {
+          const world = { actLogins: { [provider]: {} } };
+          await housekeep({ ACT: a }, world, {
+            root: false,
+            signinCheck: (act, name, _, login, targets) => signinCheck(act, name, refresh, login, targets),
+          });
+          assert.deepEqual(world.actLoginsRepaired, [provider]);
+        }
+        const assertRestored = () => {
+          const st = fs.statSync(target);
+          assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, 0o600]);
+          const read = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", target],
+            { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+          assert.equal(read.status, 0, read.stderr);
+          assert.equal(read.stdout, "refreshed");
+        };
+        assertRestored();
+        if (hook) {
+          fs.chownSync(target, 0, 0);
+          const [node, ...args] = hook;
+          const stopped = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+          assert.equal(stopped.status, 0, stopped.stderr);
+          assertRestored();
+
+          fs.unlinkSync(target);
+          fs.symlinkSync(unrelated, target);
+          const refused = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+          assert.equal(refused.status, 1);
+          assert.match(refused.stderr, /expected a regular file with one link/);
+        }
+        assert.equal(fs.readlinkSync(credential), "unrelated.json");
+        const after = fs.statSync(unrelated);
+        assert.deepEqual([after.uid, after.gid, after.mode, after.ino], [before.uid, before.gid, before.mode, before.ino]);
+      });
+    }
+  }
+});
+
+test("privileged routes restore replaced sign-ins behind an in-home provider directory link", async () => {
+  await checkRecoveryLayout("directory link");
+});
+
+test("privileged routes restore replaced sign-ins through a root-owned credential target", async () => {
+  await checkRecoveryLayout("root-owned target");
+});
+
+test("privileged routes restore replaced sign-ins through an absolute factory-home alias", async () => {
+  await checkRecoveryLayout("absolute home alias");
+});
+
+test("privileged routes restore replaced sign-ins through a relative same-directory link", async () => {
+  await checkRecoveryLayout("relative credential link");
+});
+
+test("privileged routes restore replaced sign-ins behind an external Codex directory link", async () => {
+  await checkRecoveryLayout("external directory link");
+});
+
+async function checkRecoveryLayout(layout) {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { prepareLogin, validateLogin } = await import("../login-files.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  const standIn = `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const target = fs.realpathSync(path.join(process.env.CODEX_HOME, "auth.json"));
+    if (process.getuid() !== 0 || target !== process.argv[1] || fs.readFileSync(target, "utf8") !== "before") process.exit(2);
+    fs.writeFileSync(target + ".new", "refreshed", { mode: 0o600 });
+    fs.renameSync(target + ".new", target);
+    console.log("OK");
+    process.exitCode = Number(process.argv[2]);
+  `;
+  const metadata = file => {
+    const { uid, gid, ino, mode } = fs.lstatSync(file);
+    return [uid, gid, ino, mode];
+  };
+  for (const route of ["acting", "repair", "housekeeping"]) {
+    for (const status of [0, 1]) {
+      await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+        if (!privileged) return;
+        const dotCodex = path.join(home, ".codex");
+        const externalDirectory = layout === "external directory link";
+        const directoryLink = layout === "directory link" || externalDirectory;
+        const absoluteAlias = layout === "absolute home alias";
+        const relativeLink = layout === "relative credential link";
+        const directory = externalDirectory ? path.join(root, "codex storage")
+          : directoryLink ? path.join(home, "credentials", "codex") : dotCodex;
+        fs.mkdirSync(directory, { recursive: true, mode: 0o755 });
+        const target = path.join(directory, directoryLink ? "auth.json" : "shared.json");
+        const lock = path.join(directory, "auth.json.lock");
+        const unrelated = path.join(directory, "other.json");
+        const alternate = path.join(root, "outside");
+        fs.mkdirSync(alternate);
+        const outsideCredential = path.join(alternate, "auth.json");
+        fs.writeFileSync(outsideCredential, "untouched", { mode: 0o644 });
+        fs.writeFileSync(unrelated, "untouched", { mode: 0o644 });
+        fs.writeFileSync(lock, "", { mode: 0o600 });
+        fs.writeFileSync(target, "before", { mode: 0o600 });
+        if (directoryLink) {
+          fs.chownSync(target, uid, gid);
+          fs.symlinkSync(externalDirectory ? directory : "credentials/codex", dotCodex);
+        } else {
+          const credential = path.join(dotCodex, "auth.json");
+          if (absoluteAlias || relativeLink) {
+            fs.chownSync(target, uid, gid);
+          }
+          if (absoluteAlias) {
+            fs.mkdirSync(path.join(alternate, ".codex"));
+            const outsideTarget = path.join(alternate, ".codex", "shared.json");
+            fs.writeFileSync(outsideTarget, "outside", { mode: 0o644 });
+            const outsideBefore = metadata(outsideTarget);
+            fs.symlinkSync(outsideTarget, credential);
+            assert.throws(() => validateLogin(prepareLogin({ factoryHome: alias, factoryUser: user }), "codex"),
+              /expected a credential symlink to a file in the same directory/);
+            assert.deepEqual(metadata(outsideTarget), outsideBefore);
+            fs.unlinkSync(credential);
+          } else if (!relativeLink) {
+            assert.equal(fs.statSync(target).uid, 0);
+          }
+          const link = absoluteAlias ? path.join(alias, ".codex", "shared.json")
+            : relativeLink ? "../.codex/shared.json" : target;
+          fs.symlinkSync(link, credential);
+        }
+        const before = [metadata(unrelated), metadata(outsideCredential)];
+        const lockInode = fs.statSync(lock).ino;
+        const originalInode = fs.statSync(target).ino;
+        const factoryRead = () => spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))",
+          path.join(dotCodex, "auth.json")], { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+        if (externalDirectory || relativeLink) {
+          const read = factoryRead();
+          assert.equal(read.status, 0, read.stderr);
+          assert.equal(read.stdout, "before");
+        }
+        let hook, invoked = false;
+        const launch = (_cmd, args) => {
+          hook = args.find(arg => arg.startsWith("ExecStopPost="))
+            .match(/"(?:\\.|[^"\\])*"/g).map(arg => JSON.parse(arg).replaceAll("$$", "$"));
+          return { status: 0 };
+        };
+        const refresh = (_cmd, _args, { env }) => {
+          invoked = true;
+          if (directoryLink) {
+            fs.unlinkSync(dotCodex);
+            fs.symlinkSync(alternate, dotCodex);
+          }
+          const link = path.join(env.CODEX_HOME, "auth.json");
+          assert.equal(fs.readlinkSync(link), target);
+          const result = spawnSync(process.execPath, ["-e", standIn, target, String(status)],
+            { env, cwd: "/", encoding: "utf8", timeout: 5000 });
+          assert.equal(result.status, status, result.stderr);
+          assert.equal(result.stdout.trim(), "OK");
+          assert.equal(fs.statSync(target).uid, 0);
+          return result;
+        };
+        const a = { ...actDefaults(TEST_ENV), ACT_DIR: path.join(root, "acts"), FACTORY_HOME: alias, FACTORY_USER: user };
+        const cfg = { ...repair.defaults(TEST_ENV), ACTS: path.join(root, "repair"), FACTORY_HOME: alias, FACTORY_USER: user };
+        if (externalDirectory) {
+          const check = async () => {
+            const world = { actLogins: { codex: {} } };
+            await housekeep({ ACT: a }, world, {
+              root: false,
+              signinCheck: (act, provider, _, login, targets) => signinCheck(act, provider, refresh, login, targets),
+            });
+            assert.equal(world.actLoginsRepaired?.includes("codex") ?? false, false);
+            assert.equal(invoked, false);
+            assert.equal(fs.statSync(target).ino, originalInode);
+          };
+          await check(); // The external directory is still owned by root.
+          fs.chownSync(directory, uid, gid);
+          for (const mode of [0o775, 0o757]) {
+            fs.chmodSync(directory, mode);
+            await check();
+          }
+          fs.chmodSync(directory, 0o755);
+        }
+        if (route === "repair") {
+          const unit = "factory-repair-layout-1";
+          assert.ok(repair.launchRepair(cfg, unit, "codex", "why", "", launch));
+          repair.runJob(path.join(cfg.ACTS, unit), { spawn: refresh, mint: () => "" });
+        } else if (route === "acting") {
+          const { dir } = launchAct({}, a, { unit: "factory-act-layout-1", entry, provider: "codex" }, launch);
+          runJob(dir, refresh, {}, () => "");
+        } else {
+          const world = { actLogins: { codex: {} } };
+          await housekeep({ ACT: a }, world, {
+            root: false,
+            signinCheck: (act, provider, _, login, targets) => signinCheck(act, provider, refresh, login, targets),
+          });
+          assert.equal(world.actLoginsRepaired?.includes("codex") ?? false, status === 0);
+        }
+        assert.ok(invoked);
+        assert.notEqual(fs.statSync(target).ino, originalInode);
+        assert.deepEqual(metadata(target).slice(0, 2), [uid, gid]);
+        assert.equal(fs.statSync(target).mode & 0o7777, 0o600);
+        assert.deepEqual(metadata(lock).slice(0, 3), [uid, gid, lockInode]);
+        assert.equal(fs.statSync(lock).mode & 0o7777, 0o600);
+        if (hook && directoryLink) {
+          fs.chownSync(target, 0, 0);
+          const [node, ...args] = hook;
+          if (externalDirectory) {
+            fs.chmodSync(directory, 0o775);
+            const refused = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+            assert.equal(refused.status, 1);
+            assert.match(refused.stderr, /external Codex directory must be owned by the factory account/);
+            assert.equal(fs.statSync(target).uid, 0);
+            fs.chmodSync(directory, 0o755);
+          }
+          const stopped = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+          assert.equal(stopped.status, 0, stopped.stderr);
+          assert.equal(fs.statSync(target).uid, uid);
+          fs.renameSync(directory, directory + ".old");
+          fs.mkdirSync(directory);
+          fs.writeFileSync(target, "replacement", { mode: 0o644 });
+          const replacement = metadata(target);
+          const refused = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+          assert.equal(refused.status, 1);
+          assert.match(refused.stderr, /provider directory was replaced/);
+          assert.deepEqual(metadata(target), replacement);
+          fs.rmSync(directory, { recursive: true });
+          fs.renameSync(directory + ".old", directory);
+        }
+        if (directoryLink) {
+          fs.unlinkSync(dotCodex);
+          fs.symlinkSync(directory, dotCodex);
+        }
+        const read = factoryRead();
+        assert.equal(read.status, 0, read.stderr);
+        assert.equal(read.stdout, "refreshed");
+        assert.deepEqual([metadata(unrelated), metadata(outsideCredential)], before);
+      });
+    }
+  }
+}
+
+async function checkProviderCustomization(customization) {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  const providers = [
+    ["codex", "config.toml", 'model_provider = "configured"', ".codex/auth.json"],
+    ["claude", "settings.json", '{"env":{"ANTHROPIC_BASE_URL":"https://configured.example"}}', ".claude/.credentials.json"],
+  ];
+  for (const [provider, filename, config, credential] of providers) {
+    if (customization && customization.provider !== provider) continue;
+    for (const route of ["acting", "repair", "housekeeping"]) {
+      await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+        if (!privileged) return;
+        const acts = path.join(root, "acts");
+        const persistent = loginHome(acts, provider);
+        const settings = path.join(persistent, filename);
+        fs.mkdirSync(persistent, { recursive: true });
+        fs.writeFileSync(settings, config, { mode: 0o640 });
+        const instructions = provider === "codex" ? ["AGENTS.md", "AGENTS.override.md"] : ["CLAUDE.md"];
+        for (const file of instructions) {
+          fs.writeFileSync(path.join(persistent, file), `Instructions from ${file}`, { mode: 0o640 });
+        }
+        const metadata = file => {
+          const { uid, gid, ino, mode } = fs.statSync(file);
+          return { uid, gid, ino, mode };
+        };
+        let folder, installed, before;
+        if (customization) {
+          folder = path.join(persistent, customization.folder);
+          installed = path.join(folder, customization.entry);
+          fs.mkdirSync(path.dirname(installed), { recursive: true, mode: 0o750 });
+          fs.writeFileSync(installed, "Installed customization", { mode: 0o640 });
+          before = [persistent, folder, path.dirname(installed), installed].map(metadata);
+          for (const name of ["sessions", "logs", "history"]) fs.mkdirSync(path.join(persistent, name));
+        }
+        const target = path.join(home, credential);
+        fs.mkdirSync(path.dirname(target));
+        fs.writeFileSync(target, "signed in", { mode: 0o600 });
+        fs.chownSync(target, uid, gid);
+        const original = fs.statSync(target);
+        let scoped;
+        const refresh = (_cmd, _args, { env }) => {
+          scoped = env.CODEX_HOME || env.CLAUDE_CONFIG_DIR;
+          assert.notEqual(scoped, persistent, route);
+          assert.equal(fs.readFileSync(path.join(scoped, filename), "utf8"), config, route);
+          for (const file of instructions) {
+            const link = path.join(scoped, file);
+            assert.equal(fs.readlinkSync(link), path.join(persistent, file), `${route}: ${file}`);
+            assert.equal(fs.readFileSync(link, "utf8"), `Instructions from ${file}`, route);
+          }
+          if (customization) {
+            const link = path.join(scoped, customization.folder);
+            assert.equal(fs.readlinkSync(link), folder, `${route}: ${customization.folder}`);
+            assert.equal(fs.readFileSync(path.join(link, customization.entry), "utf8"), "Installed customization", route);
+            for (const name of ["sessions", "logs", "history"]) {
+              assert.equal(fs.lstatSync(path.join(scoped, name), { throwIfNoEntry: false }), undefined, route);
+            }
+          }
+          const link = path.join(scoped, path.basename(credential));
+          assert.equal(fs.readlinkSync(link), target, route);
+          const shared = fs.realpathSync(link);
+          assert.equal(fs.readFileSync(shared, "utf8"), "signed in", route);
+          fs.writeFileSync(shared + ".new", "refreshed", { mode: 0o600 });
+          fs.renameSync(shared + ".new", shared);
+          assert.equal(fs.statSync(shared).uid, 0, route);
+          return { status: 0, stdout: "OK" };
+        };
+        const launch = () => ({ status: 0 });
+        const a = { ...actDefaults(TEST_ENV), ACT_DIR: acts, FACTORY_HOME: alias, FACTORY_USER: user };
+        if (route === "acting") {
+          const { dir } = launchAct({}, a, { unit: "factory-act-config-1", entry, provider }, launch);
+          runJob(dir, refresh, {}, () => "");
+        } else if (route === "repair") {
+          const cfg = { ...repair.defaults(TEST_ENV), ACTS: acts, BRAIN: root, FACTORY_HOME: alias, FACTORY_USER: user };
+          const unit = "factory-repair-config-1";
+          assert.ok(repair.launchRepair(cfg, unit, provider, "why", "", launch));
+          repair.runJob(path.join(acts, unit), { spawn: refresh, mint: () => "" });
+        } else {
+          const world = { actLogins: { [provider]: {} } };
+          await housekeep({ ACT: a }, world, {
+            root: false,
+            signinCheck: (act, name, _, login, targets) => signinCheck(act, name, refresh, login, targets),
+          });
+          assert.deepEqual(world.actLoginsRepaired, [provider]);
+          assert.equal(fs.existsSync(scoped), false, "the temporary sign-in home is removed");
+        }
+        const st = fs.statSync(target);
+        assert.notEqual(st.ino, original.ino, route);
+        assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, 0o600], route);
+        const read = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", target],
+          { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+        assert.equal(read.status, 0, read.stderr);
+        assert.equal(read.stdout, "refreshed", route);
+        for (const file of instructions) {
+          const source = path.join(persistent, file);
+          assert.equal(fs.readFileSync(source, "utf8"), `Instructions from ${file}`, route);
+          assert.deepEqual([fs.statSync(source).uid, fs.statSync(source).mode & 0o777], [0, 0o640], route);
+        }
+        assert.equal(fs.readFileSync(settings, "utf8"), config, route);
+        assert.equal(fs.statSync(settings).mode & 0o777, 0o640, route);
+        assert.equal(fs.lstatSync(path.join(persistent, path.basename(credential)), { throwIfNoEntry: false }), undefined, route);
+        if (customization) {
+          assert.deepEqual([persistent, folder, path.dirname(installed), installed].map(metadata), before, route);
+          assert.equal(fs.readFileSync(installed, "utf8"), "Installed customization", route);
+        }
+      });
+    }
+  }
+}
+
+test("privileged routes keep provider configuration and instructions visible and restore replaced sign-ins", async () => {
+  await checkProviderCustomization();
+});
+
+for (const [provider, folder, customEntry] of [
+  ["codex", "skills", "installed/SKILL.md"],
+  ["codex", "prompts", "installed.md"],
+  ["codex", "rules", "installed.rules"],
+  ["claude", "skills", "installed/SKILL.md"],
+  ["claude", "agents", "installed.md"],
+  ["claude", "commands", "installed.md"],
+]) {
+  test(`privileged routes keep ${provider} ${folder} visible and restore replaced sign-ins`, async () => {
+    await checkProviderCustomization({ provider, folder, entry: customEntry });
+  });
+}
+
+test("privileged routes restore replaced sign-ins behind a private external Claude directory link", async () => {
+  const { loginFixture } = await import("./login-fixture.mjs");
+  const { housekeep } = await import("../housekeeping.mjs");
+  const repair = await import("../deadman/deadman.mjs");
+  for (const route of ["acting", "repair", "housekeeping"]) {
+    await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+      if (!privileged) return;
+      const acts = path.join(root, "acts");
+      const directory = path.join(root, "claude storage");
+      const target = path.join(directory, ".credentials.json");
+      const canonical = path.join(home, ".claude", ".credentials.json");
+      fs.mkdirSync(directory, { mode: 0o700 });
+      fs.symlinkSync(directory, path.dirname(canonical));
+      fs.writeFileSync(target, "before", { mode: 0o600 });
+      fs.chownSync(target, uid, gid);
+      const original = fs.statSync(target);
+      let invoked = false;
+      const refresh = (_cmd, _args, { env }) => {
+        invoked = true;
+        const link = path.join(env.CLAUDE_CONFIG_DIR, ".credentials.json");
+        assert.equal(fs.readlinkSync(link), target, route);
+        const result = spawnSync(process.execPath, ["-e", `
+          const fs = require("node:fs");
+          const target = fs.realpathSync(process.argv[1]);
+          if (process.getuid() !== 0 || fs.readFileSync(target, "utf8") !== "before") process.exit(2);
+          fs.writeFileSync(target + ".new", "refreshed", { mode: 0o600 });
+          fs.renameSync(target + ".new", target);
+          console.log("OK");
+        `, link], { env, cwd: "/", encoding: "utf8", timeout: 5000 });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(fs.statSync(target).uid, 0, route);
+        return result;
+      };
+      const cfg = { ...repair.defaults(TEST_ENV), ACTS: acts, BRAIN: root, FACTORY_HOME: alias, FACTORY_USER: user };
+      const a = { ...actDefaults(TEST_ENV), ACT_DIR: acts, FACTORY_HOME: alias, FACTORY_USER: user };
+      const launch = () => ({ status: 0 });
+      const unsafe = /external Claude directory must be owned by the factory account/;
+      async function run(attempt, allowed) {
+        if (route === "housekeeping") {
+          const world = { actLogins: { claude: {} } };
+          const out = await housekeep({ ACT: a }, world, {
+            root: false,
+            signinCheck: (act, provider, _, login, targets) => signinCheck(act, provider, refresh, login, targets),
+          });
+          assert.deepEqual(world.actLoginsRepaired ?? [], allowed ? ["claude"] : [], attempt);
+          if (!allowed) assert.match(out.failed.join("\n"), unsafe);
+          return;
+        }
+        const unit = `factory-${route === "acting" ? "act" : "repair"}-externalclaude-${attempt}`;
+        const dir = path.join(acts, unit);
+        let runJobWithStandIn;
+        if (route === "acting") {
+          assert.equal(launchAct({}, a, { unit, entry, provider: "claude" }, launch).dir, dir);
+          runJobWithStandIn = () => runJob(dir, refresh, {}, () => "");
+        } else {
+          assert.ok(repair.launchRepair(cfg, unit, "claude", "why", "", launch));
+          runJobWithStandIn = () => repair.runJob(dir, { spawn: refresh, mint: () => "" });
+        }
+        if (!allowed) {
+          assert.throws(runJobWithStandIn, unsafe);
+          return;
+        }
+        runJobWithStandIn();
+        const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8"));
+        assert.equal(result.said.trim(), "OK", route);
+        assert.equal(result.loginRestoreFailed, undefined, route);
+      }
+
+      fs.chownSync(directory, uid, gid);
+      await run(1, true);
+      assert.ok(invoked, route);
+      const restored = fs.statSync(target);
+      assert.notEqual(restored.ino, original.ino, route);
+      assert.deepEqual([restored.uid, restored.gid, restored.mode & 0o777], [uid, gid, 0o600], route);
+      const read = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", canonical],
+        { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+      assert.equal(read.status, 0, read.stderr);
+      assert.equal(read.stdout, "refreshed", route);
+
+      invoked = false;
+      fs.chmodSync(directory, 0o720);
+      await run(2, false);
+      assert.equal(invoked, false, route);
+      const refused = fs.statSync(target);
+      assert.deepEqual([refused.ino, refused.uid, refused.gid, refused.mode],
+        [restored.ino, restored.uid, restored.gid, restored.mode], route);
+    });
+  }
+});
