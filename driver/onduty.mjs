@@ -22,7 +22,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { LOGIN_FILES, linkProviderConfig, LOGIN_RESTORE_FAILED, prepareLogin, validateLogin, bindLoginTargets, restoreLogins, restoreLoginOnStop, cleanupLoginAfterStop } from "./login-files.mjs";
+import { LOGIN_FILES, linkProviderConfig, LOGIN_RESTORE_FAILED, prepareLogin, validateLogin, bindLoginTargets, restoreLogins, savedLoginTargets, restoreLoginOnStop, cleanupLoginAfterStop } from "./login-files.mjs";
 import { defaultSettingsDir } from "./settings.mjs";
 import { findingOf, findingMarker, prepareAppRun, mintAppToken, runRepos, readGuardLog, FINDING_SHAPE } from "./owner-guard.mjs";
 
@@ -308,6 +308,14 @@ export function signinCheck(a, provider, spawn = spawnSync, login = prepareLogin
   return { ok: false, why: (said.trim().split("\n").filter(Boolean).pop() || (r && r.error && r.error.message) || `exit ${r && r.status}`).slice(0, 200) };
 }
 
+export function runSigninJob(dir, spawn = spawnSync) {
+  const job = JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
+  const act = { ACT_DIR: dir, CLAUDE_BIN: job.claudeBin,
+    LOGIN_CLAUDE_MODEL: job.claudeModel, LOGIN_CODEX_MODEL: job.codexModel };
+  const check = signinCheck(act, job.provider, spawn, prepareLogin(job), savedLoginTargets(dir));
+  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify(check), { mode: 0o600 });
+}
+
 // ---------------------------------------------------------------- the run (inside the unit)
 // The AI's environment: the driver's settings (the job's, else this unit's own), and only then the few the AI itself needs.
 export const aiEnv = (job, own, extra) => ({ ...settingsEnv(own), ...settingsEnv(job.settings || {}), ...extra });
@@ -357,6 +365,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     const a = actDefaults(), argv = process.argv;
     const ri = argv.indexOf("--run"), ni = argv.indexOf("--notice"), mi = argv.indexOf("--mark-handled");
     if (argv[2] === "--restore-login") process.exit(restoreLoginOnStop(argv[3]));
+    if (argv[2] === "--check-signin") { runSigninJob(argv[3]); process.exit(0); }
     if (ri >= 0) { runJob(argv[ri + 1]); process.exit(0); }
     if (ni >= 0) {
       const [id, text] = argv.slice(ni + 1);

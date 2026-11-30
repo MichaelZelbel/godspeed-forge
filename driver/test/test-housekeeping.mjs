@@ -2,7 +2,8 @@ import { TEST_ENV } from "./env.mjs";
 // node --test scripts/factory-driver/test-housekeeping.mjs   (offline: every command goes to a stand-in)
 import { test } from "./harness.mjs";
 import assert from "node:assert/strict";
-import { housekeep, ALLOWED_RESTART } from "../housekeeping.mjs";
+import { spawnSync } from "node:child_process";
+import { housekeep, ALLOWED_RESTART, recoverSigninFolders } from "../housekeeping.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -264,3 +265,104 @@ test("ticket 04: housekeeping links the acting runs' sign-in again and checks it
   assert.ok(out.failed.some(d => /still cannot sign in to claude/.test(d) && /OAuth session expired/.test(d)));
   assert.deepEqual(world.actLoginsRepaired, ["codex"], "only the provider that answered is repaired");
 });
+
+for (const [provider, files] of [
+  ["claude", [[".claude/.credentials.json", ".credentials.json"], [".claude.json", ".claude.json"]]],
+  ["codex", [[".codex/auth.json", "auth.json"]]],
+]) {
+  test(`automatic ${provider} sign-in stop cleanup restores factory read access`, async () => {
+    const { loginFixture } = await import("./login-fixture.mjs");
+    const { actDefaults } = await import("../onduty.mjs");
+    const worker = new URL("../onduty.mjs", import.meta.url).href;
+    await loginFixture(async ({ root, home, alias, user, uid, gid, privileged }) => {
+      if (!privileged) return;
+      const acts = path.join(root, "acts");
+      const act = { ...actDefaults(TEST_ENV), ACT_DIR: acts, FACTORY_HOME: alias, FACTORY_USER: user };
+      for (const [file] of files) {
+        const target = path.join(home, file);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, "before", { mode: 0o600 });
+        fs.chownSync(target, uid, gid);
+      }
+
+      const assertFactoryRead = expected => {
+        for (const [file] of files) {
+          const target = path.join(home, file);
+          const st = fs.statSync(target);
+          assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [uid, gid, 0o600]);
+          const read = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", target],
+            { cwd: "/", env: {}, uid, gid, encoding: "utf8", timeout: 5000 });
+          assert.equal(read.status, 0, read.stderr);
+          assert.equal(read.stdout, expected);
+        }
+      };
+
+      for (const outcome of ["normal", "SIGTERM", "restart"]) {
+        let scope, unit;
+        const world = { actLogins: { [provider]: {} } };
+        const result = await housekeep({ ACT: act }, world, {
+          root: false,
+          run(argv) {
+            assert.equal(argv[0], act.SYSTEMD_RUN);
+            assert.ok(argv.includes("--wait"));
+            assert.ok(argv.includes("PartOf=factory-driver.service"));
+            assert.equal(argv.at(-2), "--check-signin");
+            scope = argv.at(-1);
+            unit = `factory-${path.basename(scope)}.service`;
+            assert.ok(argv.includes(`--unit=${unit}`));
+            assert.ok(fs.existsSync(path.join(scope, "login-targets.json")));
+            const hook = argv.find(arg => arg.startsWith("ExecStopPost=")).slice("ExecStopPost=".length);
+            const [node, ...args] = hook.match(/"(?:[^"\\]|\\.)*"/g).map(arg => JSON.parse(arg));
+            const run = spawnSync(node, ["--input-type=module", "-e", `
+              import fs from "node:fs";
+              import path from "node:path";
+              import { runSigninJob } from ${JSON.stringify(worker)};
+              runSigninJob(process.argv[1], (_cmd, _args, { env }) => {
+                for (const [file, name] of ${JSON.stringify(files)}) {
+                  const link = path.join(env.CODEX_HOME || env.CLAUDE_CONFIG_DIR, name);
+                  const target = fs.realpathSync(link);
+                  if (target !== path.join(${JSON.stringify(home)}, file)) process.exit(2);
+                  fs.writeFileSync(target + ".new", ${JSON.stringify(outcome)}, { mode: 0o600 });
+                  fs.renameSync(target + ".new", target);
+                }
+                if (${JSON.stringify(outcome)} !== "normal") process.kill(process.pid, "SIGTERM");
+                return { status: 0, stdout: "OK" };
+              });
+            `, scope], { encoding: "utf8", timeout: 5000 });
+            if (outcome === "normal") {
+              assert.equal(run.status, 0, run.stderr);
+              assertFactoryRead(outcome);
+            } else {
+              assert.equal(run.signal, "SIGTERM", run.stderr);
+              for (const [file] of files) assert.equal(fs.statSync(path.join(home, file)).uid, 0);
+            }
+            if (outcome !== "restart") {
+              const cleanup = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
+              assert.equal(cleanup.status, 0, cleanup.stderr);
+              assertFactoryRead(outcome);
+            }
+            return run;
+          },
+        });
+        assert.ok(scope, result.failed.join("\n"));
+        if (outcome === "normal") {
+          assert.deepEqual(result.failed, []);
+          assert.deepEqual(world.actLoginsRepaired, [provider]);
+          assert.equal(fs.existsSync(scope), false);
+        } else {
+          assert.equal(world.actLoginsRepaired, undefined);
+          assert.match(result.failed.join("\n"), /unit did not finish/);
+          assert.ok(fs.existsSync(scope), "interrupted unit leaves a record for the next round");
+          assert.throws(() => recoverSigninFolders(act, "systemctl", () => ({ status: 1 })), /could not confirm/);
+          assert.ok(fs.existsSync(scope), "an unconfirmed stop retains the record");
+          recoverSigninFolders(act, "systemctl", argv => {
+            assert.deepEqual(argv, ["systemctl", "stop", unit]);
+            return { status: 0 };
+          });
+          assertFactoryRead(outcome);
+          assert.equal(fs.existsSync(scope), false);
+        }
+      }
+    });
+  });
+}

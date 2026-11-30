@@ -35,7 +35,7 @@ import { writeClockPage, STATUS_DIR as CLOCK_STATUS_DIR } from "./clockpage.mjs"
 import { STANDSTILL, buildFromTokens, buildingState, pageNamesRelease, partsOf, mergeParts, fpOf, inReleaseStep, workFor, tick, nextStep as clockNextStep, stillMinutes, namedIn, checkNamed, noticeText, repairWords, ownedBy, OWN_UNITS } from "./standstill.mjs";
 import { aiDefaults, providers, factoryProvider, ladderCandidates, launchHelper, helperResult, refreshTokens, checkJson, helperDir, UNIT_RE } from "./ai.mjs";
 import { applyReport, applyDueDefaults, actDefaults, notify, plain } from "./act.mjs";
-import { housekeep, hkDefaults } from "./housekeeping.mjs";
+import { housekeep, hkDefaults, recoverSigninFolders } from "./housekeeping.mjs";
 import { stepRound, stepEntries, stepStatus, discoverSteps, runStep, stepContext, stepUnit, stepIsActive } from "./steps.mjs";
 import { loadSettings, defaultSettingsDir } from "./settings.mjs";
 import { fileCauses, causeDefaults } from "./causes.mjs";
@@ -157,6 +157,7 @@ export async function round(env, deps = {}) {
   const stateFile = path.join(env.STATE_DIR, "state.json"), ledgerFile = path.join(env.STATE_DIR, "ledger.json"), decisionsFile = path.join(env.STATE_DIR, "decisions.jsonl");
   const record = e => { if (!dry) fs.appendFileSync(decisionsFile, JSON.stringify({ at: iso(deps.now ? deps.now() : Date.now()), ...e }) + "\n"); };
   try {
+    if (!dry) recoverSigninFolders(env.ACT, env.SYSTEMCTL, deps.hkDeps?.run);
     const state = readJson(stateFile, {});
     for (const k of ["firstSeen", "history", "helpers", "seq", "toldAt", "cleared", "timerRounds", "told", "chain", "acts"]) state[k] ||= {};
     state.actRuns ||= []; state.stageWatch ||= null;

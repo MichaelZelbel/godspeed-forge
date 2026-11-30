@@ -21,10 +21,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { ANONYMOUS_UNIT, isLegacy } from "./world.mjs";
 import { forgeArgv } from "./release-driver/release-driver-owner-steps.mjs";
 import { linkLogins, signinCheck, actDefaults, loginHome } from "./onduty.mjs";
-import { prepareLogin, validateLogin, linkProviderConfig } from "./login-files.mjs";
+import { bindLoginTargets, cleanupLoginAfterStop, LOGIN_RESTORE_FAILED, prepareLogin, restoreLoginOnStop, validateLogin, linkProviderConfig } from "./login-files.mjs";
 import { isRoot, inside } from "./checkout-guard.mjs";
 
 export const ALLOWED_RESTART = String(process.env.FD_RESTART_UNITS || "").split(",").map(x => x.trim()).filter(Boolean);
@@ -70,6 +71,55 @@ const unitOf = u => {
   const s = String(u || "");
   return s.startsWith("user:") ? { name: s.slice(5), user: true } : { name: s, user: /^archonfactory-/.test(s) };
 };
+
+const signinUnit = dir => `factory-${path.basename(dir)}.service`;
+
+function runSigninUnit(act, provider, login, dir, exec) {
+  const jobFile = path.join(dir, "job.json");
+  const job = { ...login, provider, claudeBin: act.CLAUDE_BIN,
+    claudeModel: act.LOGIN_CLAUDE_MODEL, codexModel: act.LOGIN_CODEX_MODEL };
+  fs.writeFileSync(jobFile + ".tmp", JSON.stringify(job), { mode: 0o600 });
+  fs.renameSync(jobFile + ".tmp", jobFile);
+  const hook = cleanupLoginAfterStop(act.NODE, fileURLToPath(new URL("./login-files.mjs", import.meta.url)), dir);
+  const worker = fileURLToPath(new URL("./onduty.mjs", import.meta.url));
+  // Bind only inside the installed driver service. A manual round must not start that service.
+  const inDriverService = fs.readFileSync("/proc/self/cgroup", "utf8").split("\n")
+    .some(line => line.endsWith("/factory-driver.service"));
+  const binding = inDriverService ? ["-p", "BindsTo=factory-driver.service"] : [];
+  // Wait for the entire unit, including ExecStopPost, before removing its records.
+  const result = exec([act.SYSTEMD_RUN, `--unit=${signinUnit(dir)}`, "--wait", "--collect", "--quiet",
+    "-p", "PartOf=factory-driver.service", ...binding, "-p", "RuntimeMaxSec=185", "-p", "TimeoutStopSec=30",
+    "-p", hook, act.NODE, worker, "--check-signin", dir], { timeout: 230000 });
+  if (fs.existsSync(path.join(dir, LOGIN_RESTORE_FAILED))) throw new Error("could not restore the factory account's sign-in files");
+  if (result.status !== 0) throw new Error(lastLine(result.stderr) || "the sign-in check unit did not finish");
+  return JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8"));
+}
+
+export function recoverSigninFolders(act, systemctl, exec = run) {
+  if (!isRoot() || !act?.ACT_DIR) return;
+  let entries;
+  try { entries = fs.readdirSync(act.ACT_DIR, { withFileTypes: true }); }
+  catch (error) { if (error.code === "ENOENT") return; throw error; }
+  const failures = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^signin-[A-Za-z0-9]+$/.test(entry.name)) continue;
+    const dir = path.join(act.ACT_DIR, entry.name);
+    try {
+      if (fs.existsSync(path.join(dir, "job.json"))) {
+        const unit = signinUnit(dir);
+        // A transient unit can outlive the interrupted driver. Stop it and wait for its hook first.
+        const stopped = exec([systemctl, "stop", unit], { timeout: 75000 });
+        if (stopped.status !== 0) {
+          const state = exec([systemctl, "show", "-p", "LoadState", "--value", unit], { timeout: 10000 });
+          if (String(state.stdout || "").trim() !== "not-found") throw new Error(`could not confirm ${unit} stopped`);
+        }
+        if (restoreLoginOnStop(dir) !== 0) throw new Error(`could not restore the factory account's sign-in files from ${dir}`);
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (error) { failures.push(error.message); }
+  }
+  if (failures.length) throw new Error(failures.join("\n"));
+}
 
 // deps: {run(argv, {maxBuffer}) -> {status, stdout, stderr}, sleep(ms), now(), readFile, writeFile, root, exists(path)}
 // -> {done: [string], failed: [string], repairs: [what a repair changed, for the round's record]}
@@ -154,7 +204,7 @@ export async function housekeep(env0, world, deps = {}) {
   const act = (env0 && env0.ACT) || actDefaults(process.env);
   for (const provider of Object.keys((world && world.actLogins) || {})) {
     if (!["claude", "codex"].includes(provider)) continue;
-    let scopedDir;
+    let scopedDir, keepScope = false;
     try {
       const login = prepareLogin({ factoryHome: act.FACTORY_HOME, factoryUser: act.FACTORY_USER });
       if (login.loginIdentity) {
@@ -162,17 +212,24 @@ export async function housekeep(env0, world, deps = {}) {
         scopedDir = fs.mkdtempSync(path.join(act.ACT_DIR, "signin-"));
       }
       const checkAct = scopedDir ? { ...act, ACT_DIR: scopedDir } : act;
-      const targets = validateLogin(login, provider);
+      const targets = scopedDir ? bindLoginTargets(scopedDir, login, provider) : validateLogin(login, provider);
       const links = (deps.linkLogins || linkLogins)(login.factoryHome, checkAct.ACT_DIR, provider, undefined, targets);
       if (scopedDir) linkProviderConfig(provider, loginHome(act.ACT_DIR, provider), loginHome(scopedDir, provider));
       const moved = links.filter(l => l.did !== "kept");
-      const check = (deps.signinCheck || signinCheck)(checkAct, provider, undefined, login, targets);
+      let check;
+      if (scopedDir && !deps.signinCheck) {
+        keepScope = true;
+        check = runSigninUnit(act, provider, login, scopedDir, exec);
+        keepScope = false;
+      } else {
+        check = (deps.signinCheck || signinCheck)(checkAct, provider, undefined, login, targets);
+      }
       const what = moved.length ? `linked ${moved.map(l => `${l.file}${l.aside ? ` (the file there kept as ${path.basename(l.aside)})` : ""}`).join(", ")} again` : "its links were in place";
       if (check.ok) { out.done.push(`the acting runs sign in to ${provider} again: ${what}, and a sign-in check (${check.why}) worked`); ((world.actLoginsRepaired ||= [])).push(provider); }
       else out.failed.push(`the acting runs still cannot sign in to ${provider}: ${what}, but the sign-in check failed (${check.why})`);
     } catch (e) { out.failed.push(`the acting runs' ${provider} sign-in: ${lastLine(e.message).slice(0, 200)}`); }
     finally {
-      if (scopedDir) {
+      if (scopedDir && !keepScope) {
         try { fs.rmSync(scopedDir, { recursive: true, force: true }); }
         catch (e) { out.failed.push(`could not remove the temporary sign-in folder: ${e.code || e.message}`); }
       }

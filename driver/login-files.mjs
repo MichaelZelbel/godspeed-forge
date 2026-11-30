@@ -210,7 +210,7 @@ export function bindLoginTargets(dir, login, provider) {
   return targets;
 }
 
-function savedLoginTargets(dir) {
+export function savedLoginTargets(dir) {
   try { return JSON.parse(fs.readFileSync(path.join(dir, "login-targets.json"), "utf8")); }
   catch (error) { if (error.code !== "ENOENT") throw error; return {}; }
 }
