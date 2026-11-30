@@ -529,8 +529,6 @@ test("same-release dependencies become merge notes during filing and outside blo
     "[![#679](badge.svg)](https://github.com/other/repo/issues/679)",
     "![#679](https://github.com/other/repo/issues/679)",
     "[#679](https://github.com/other/repo/issues/679?q=(a(b)))",
-    "[#679][outside]",
-    "[#679][]",
     "[#679](/other/repo/issues/679)",
     "other/repo#679",
   ];
@@ -568,6 +566,8 @@ test("same-release dependencies become merge notes during filing and outside blo
     }
   }
   for (const [ref, definition, keepsWait] of [
+    ["[#679][outside]", "[outside]: https://github.com/other/repo/issues/679", true],
+    ["[#679][]", "[#679]: https://github.com/other/repo/issues/679", true],
     ["[peer #679][local]", `[local]: ${local}`, false],
     ["[peer #679][]", `[peer #679]: ${local}`, false],
     ["[peer #679]", `[peer #679]: ${local}`, false],
@@ -582,7 +582,7 @@ test("same-release dependencies become merge notes during filing and outside blo
     if (ref.startsWith("[#679,")) assert.deepEqual(pickerDependencies(result.body), [777]);
   }
   const nested = `[`.repeat(10000) + "#679" + `]`.repeat(10000);
-  assert.deepEqual(pickerDependencies(rewrite(`Depends on: [${nested}](${local})`).body), [679]);
+  assert.deepEqual(pickerDependencies(rewrite(`Depends on: [${nested}](${local})`).body), []);
 
   const localWithOutsideImage = rewrite(`Depends on: [#679 ![#679](https://github.com/other/repo/issues/679)](/${REPO}/issues/679), #777`);
   assert.deepEqual(localWithOutsideImage.moved, [679]);
@@ -627,6 +627,38 @@ test("same-release dependencies become merge notes during filing and outside blo
   assert.deepEqual(pickerDependencies(explicitCut.body), [888, 679, 902, 777], "resolved header waits are restored");
   assert.equal(canBuild(explicitCut.body, new Set([679])), false);
   assert.equal(canBuild(explicitCut.body, new Set([30])), true, "background references remain advisory");
+  const peers = new Set([10, 11]);
+  const rewriteTicket = body => rewriteReleaseDependencies(body, peers, REPO, 11);
+  const foreign = "https://github.com/other/repo/issues/10";
+  // Rows use both filing paths: the planner field and authored declarations in the body.
+  for (const [refs, definition, before, after, advisory] of [
+    ["[#10], #30", "", [10, 30], [30]],
+    ["[#10 (release peer)], #30", "", [10, 30], [30]],
+    ["[release peer #10], #30", "", [10, 30], [30]],
+    ["[release peer #10][], #30", "", [10, 30], [30]],
+    ["#10, [#30 (outside approval)]", "", [10, 30], [30]],
+    ["[release peer #10][], #30", "[release peer #10]: " + foreign, [10, 30], [10, 30]],
+    ["[release peer #10](" + foreign + "), #30", "", [10, 30], [10, 30]],
+    ["nothing (see #30 for background)", "", [], [], true],
+  ]) {
+    const declaration = "Depends on: " + (advisory ? "nothing" : refs);
+    const existing = declaration + "\n\n" + definition;
+    assert.deepEqual(pickerDependencies(existing), before, refs);
+    const ticket = { version: "0.3.6", repo: REPO, issue: 11, issues: { 1: 10, 2: 11 } };
+    const filed = P.ticketText({ ...ticket, item: item(2, { depends_on: refs, body: definition }) });
+    const authored = P.ticketText({ ...ticket, item: item(2, { body: existing }) });
+    for (const body of [filed, authored, rewriteTicket(existing).body]) {
+      assert.deepEqual(pickerDependencies(body), after, refs);
+      assert.deepEqual(rewriteTicket(body), { body, moved: [], restored: [] }, refs);
+      assert.equal(canBuild(body, new Set([10, 30])), advisory === true, refs);
+      assert.equal(canBuild(body, new Set([10])), !after.includes(10), refs);
+    }
+    if (advisory) assert.match(filed, /Dependency context: nothing \(see #30 for background\)/);
+    if (before.includes(10) && !after.includes(10)) {
+      assert.match(filed, /Merges after: #10 \(same release, builds now\)/);
+      assert.equal(canBuild(P.ticketText({ ...ticket, item: item(1) }), new Set([10])), true);
+    }
+  }
   const advisory = P.ticketHeader({ version: "0.3.6", item: item(1, { depends_on: "see the rollout (item 2, #679)" }), repo: REPO, issues: { 1: 901, 2: 679 } });
   assert.match(advisory, /see the rollout \(item 2, #679\)/);
   assert.deepEqual(pickerDependencies(advisory), []);

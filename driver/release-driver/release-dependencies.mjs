@@ -34,6 +34,31 @@ function inlineDestination(text, opening) {
   return { end: end + suffix[0].length, start, stop: end, destination: text.slice(start, end).replace(/^<|>$/g, "") };
 }
 
+// Index the pairs once so deeply nested literal brackets stay cheap to scan.
+function bracketPairs(text) {
+  const pairs = new Map(), open = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === "[") open.push(i);
+    else if (text[i] === "]" && open.length) pairs.set(open.pop(), i);
+  }
+  return pairs;
+}
+
+export function bracketReference(text, start, pairs = bracketPairs(text)) {
+  const labelEnd = pairs.get(start);
+  if (labelEnd === undefined) return null;
+  const end = labelEnd + 1;
+  const label = text.slice(start + 1, labelEnd);
+  const link = text[end] === "(" ? inlineDestination(text, end) : null;
+  if (link) return { labelEnd, end: link.end, link };
+  const referenceEnd = pairs.get(end);
+  if (referenceEnd !== undefined) {
+    return { labelEnd, end: referenceEnd + 1, name: text.slice(end + 1, referenceEnd) || label };
+  }
+  return { labelEnd, end, name: label };
+}
+
 function linkRepository(destination, repo, issue) {
   destination = destination.replace(/\\([!-\/:-@\[-`{-~])/g, "$1")
     .replace(/&(?:#(\d+)|#x([\da-f]+)|(colon|sol|period|num|quest|amp));/gi, (entity, decimal, hex, name) => {
@@ -60,46 +85,22 @@ function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 
     return linked ? ref.replace("#", "&num;") : "";
   };
   const rewrite = (span, linked) => span.replace(HASH, (ref, qualifier, number) => move(ref, qualifier, number, linked));
-  let output = "", cursor = 0;
+  let output = "", cursor = 0, pairs;
   for (let match; (match = tokens.exec(text));) {
     const token = match[0];
     let end = tokens.lastIndex, link, labelEnd, referenceName;
     const bracketed = token.endsWith("[");
     if (bracketed) {
-      labelEnd = closingDelimiter(text, end - 1, "[", "]");
-      if (labelEnd < 0) continue;
-      end = labelEnd + 1;
-      const label = text.slice(match.index + token.length, labelEnd);
-      if (text[end] === "(") {
-        link = inlineDestination(text, end);
-        if (link) end = link.end;
-      } else if (text[end] === "[") {
-        const reference = closingDelimiter(text, end, "[", "]");
-        if (reference >= 0) {
-          referenceName = text.slice(end + 1, reference) || label;
-          end = reference + 1;
-        }
-      } else {
-        referenceName = label;
-        if (token === "[" && /^#\d+$/.test(label.trim()) && !definitions.has(referenceKey(label))) {
-          const residual = rewrite(label, false);
-          if (!residual.trim()) {
-            output += text.slice(cursor, match.index);
-            tokens.lastIndex = cursor = end;
-            continue;
-          }
-        }
-        // Annotated references, bracketed lists, and literal brackets may have no destination.
-        const issueReference = token === "[" && /#\d+/.test(label);
-        if (!definitions.has(referenceKey(label)) &&
-            (issueReference || inLabel || /[,;]|\band\b/i.test(label) || text[match.index - 1] === "\\")) {
-          link = { destination: `https://github.com/${repo}/issues/${self}` };
-        }
-      }
-      if (!link && referenceName !== undefined) {
+      const reference = bracketReference(text, end - 1, pairs ??= bracketPairs(text));
+      if (!reference) continue;
+      ({ end, labelEnd, link, name: referenceName } = reference);
+      if (!link && definitions.size && referenceName !== undefined) {
         const destination = definitions.get(referenceKey(referenceName));
         if (destination) link = { destination };
       }
+      // An undefined reference is literal text. Continue scanning its contents
+      // for the same hash references as the picker, including any nested links.
+      if (!link) continue;
     } else if (!token.match(/^(?:[\w.-]+\/[\w.-]+)?#/)) {
       link = { start: match.index, stop: end, destination: token.replace(/^<|>$/g, "") };
     }
@@ -121,7 +122,7 @@ function rewriteReferences(text, repo, self, peers, moved, definitions, depth = 
       output += rewriteReferences(text.slice(link.stop, end), repo, self, peers, moved, definitions, depth + 1);
     } else {
       const span = text.slice(match.index, end);
-      output += link || bracketed ? span : rewrite(span, inLabel);
+      output += link ? span : rewrite(span, inLabel);
     }
     tokens.lastIndex = cursor = end;
   }

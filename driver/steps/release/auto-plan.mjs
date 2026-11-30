@@ -56,7 +56,7 @@
 // checked against GitHub before it is repeated, so a crash resumes where it stopped.
 //
 // Node's own modules only. Settings: CONFIG_DEFAULTS, each overridable with an AUTO_PLAN_* variable.
-import { mergeNote, prerequisiteMergeNote, rewriteReleaseDependencies } from "../../release-driver/release-dependencies.mjs";
+import { bracketReference, mergeNote, prerequisiteMergeNote, rewriteReleaseDependencies } from "../../release-driver/release-dependencies.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -647,49 +647,69 @@ export function withBlocksLine(body) {
   return lines.join("\n");
 }
 
-const HEADER_REF = /(?:[\w.-]+\/[\w.-]+)?#\d+|(?:plan )?item \d+/i;
-const HEADER_LIST = new RegExp(`^(?:${HEADER_REF.source})(?=\\s|[.,;&/()]|$)(?:(?:\\s*[,;&/]\\s*(?:and\\s+)?|\\s+and\\s+|\\s+)(?:${HEADER_REF.source})(?=\\s|[.,;&/()]|$))*`, "i");
+const HEADER_REF = /^(?:https?:\/\/[^\s,;]+|(?:[\w.-]+\/[\w.-]+)?#\d+|(?:plan )?item \d+)(?=\s|[.,;&/()]|$)/i;
+const HEADER_SEPARATOR = /^(?:\s*[,;&/]\s*(?:and\s+)?|\s+and\s+|\s+)/i;
+const ADVISORY_TAIL = /^(?:\(\s*(?:context|see|background)\b.*\)$|(?:then\s+)?see\b|for\s+(?:context|background)\b)/i;
 
-function headerDependencies(item, issues, repo) {
-  const text = String(item.depends_on || "nothing").replace(/\s+/g, " ").trim().replace(/\.+$/, "");
-  const list = HEADER_LIST.exec(text);
-  const notes = new Set(), unresolved = new Set();
-  if (!list) return { prerequisites: [], context: /^nothing$/i.test(text) ? "" : text, notes, unresolved };
-  const peers = new Set(Object.entries(issues).filter(([n]) => Number(n) !== item.number).map(([, issue]) => issue));
-  const remaining = [];
-  for (const ref of list[0].match(new RegExp(HEADER_REF.source, "gi"))) {
-    const [, qualified, number] = /^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/.exec(ref) || [];
-    const issue = Number(number);
-    const planItem = Number(/^(?:plan )?item (\d+)$/i.exec(ref)?.[1]);
-    if (peers.has(issue) && issue !== issues[item.number] && (!qualified || qualified.toLowerCase() === repo.toLowerCase())) {
-      notes.add(prerequisiteMergeNote(issue));
-    } else if (planItem !== item.number && Object.hasOwn(issues, planItem)) {
-      const n = issues[planItem];
-      notes.add(n ? prerequisiteMergeNote(n) : mergeNote(`plan item ${planItem}`));
-      if (!n) unresolved.add(planItem);
-    } else {
-      remaining.push(ref);
-    }
-  }
-  // The picker treats every hash reference in a declaration as a wait.
-  const context = text.slice(list[0].length).replace(/^[\s.,;]+/, "");
-  return { prerequisites: remaining, context, notes, unresolved };
+function headerReference(text) {
+  const opening = /^!?\[/.exec(text)?.[0].length;
+  if (!opening) return HEADER_REF.exec(text)?.[0];
+  return text.slice(0, bracketReference(text, opening - 1)?.end ?? text.length);
 }
 
-export function ticketHeader({ version, item, repo, issue, issues = {} }) {
-  const deps = headerDependencies(item, issues, repo);
+function headerDependencies(item, issues) {
+  const text = String(item.depends_on || "nothing").replace(/\s+/g, " ").trim().replace(/\.+$/, "");
+  const notes = new Set(), unresolved = new Set();
+  const prerequisites = [];
+  let rest = text;
+  const explicit = Boolean(headerReference(rest));
+  for (let ref; (ref = headerReference(rest));) {
+    const planItem = Number(/^(?:plan )?item (\d+)$/i.exec(ref)?.[1]);
+    if (planItem !== item.number && Object.hasOwn(issues, planItem)) {
+      const n = issues[planItem];
+      notes.add(n ? prerequisiteMergeNote(n) : mergeNote("plan item " + planItem));
+      if (!n) unresolved.add(planItem);
+    } else {
+      prerequisites.push(ref);
+    }
+    rest = rest.slice(ref.length);
+    const separator = HEADER_SEPARATOR.exec(rest)?.[0];
+    if (!separator) break;
+    rest = rest.slice(separator.length);
+  }
+  let context = /^nothing$/i.test(rest) ? "" : rest.replace(/^[\s.,;]+/, "");
+  // Once the field starts with a prerequisite, keep hash references in its
+  // declaration unless the remaining words explicitly introduce background.
+  if (explicit && /#\d+/.test(context) && !ADVISORY_TAIL.test(context)) {
+    prerequisites.push(context);
+    context = "";
+  }
+  return { prerequisites, context, notes, unresolved };
+}
+
+function rawTicketHeader({ version, item, repo, issue, issues = {} }) {
+  const deps = headerDependencies(item, issues);
   const header = `Ticket for ${version} (plan item ${item.number}). Size: ${item.size}. Repository: ${repo}.${issue ? ` Issue: #${issue}.` : ""}`;
   return [header, `Depends on: ${deps.prerequisites.join(", ") || "nothing"}`,
     ...(deps.context ? [`Dependency context: ${deps.context}`] : []), ...deps.notes].join("\n");
+}
+
+function rewriteTicketDependencies(text, { item, repo, issue, issues = {} }) {
+  return rewriteReleaseDependencies(text, new Set(Object.values(issues)), repo, issues[item.number] ?? issue).body;
+}
+
+export function ticketHeader(ticket) {
+  return rewriteTicketDependencies(rawTicketHeader(ticket), ticket);
 }
 
 export const DIAGNOSIS_SECTION = `## Diagnosis only
 
 This item was left undone by two releases in a row, so it is not built a third time. Its outcome is a written cause, posted as a comment on its issue: what exactly fails, where, whether the cause is the product, the test or the test machine, and the smallest fix that would work. It may not change product code or any check, test or scenario that judges. Done means the cause is written in the issue and backed by evidence (the command run and what it printed, or the log lines).`;
 const isDiagnosis = (item) => (item.sources || []).some((s) => String(s).startsWith("diagnose:"));
-export function ticketText({ version, item, repo, issue, issues = {} }) {
-  const text = `${ticketHeader({ version, item, repo, issue, issues })}\n\n${withBlocksLine(item.body)}`;
-  const { body } = rewriteReleaseDependencies(text, new Set(Object.values(issues)), repo, issues[item.number] ?? issue);
+export function ticketText(ticket) {
+  const { item } = ticket;
+  const text = `${rawTicketHeader(ticket)}\n\n${withBlocksLine(item.body)}`;
+  const body = rewriteTicketDependencies(text, ticket);
   return `${body}${isDiagnosis(item) ? `\n\n${DIAGNOSIS_SECTION}` : ""}\n`;
 }
 
@@ -1024,7 +1044,7 @@ function finalizeMergeNotes(ctx, version, items, issues) {
   const unknown = Object.fromEntries(Object.keys(issues).map(n => [n, null]));
   for (const it of items) {
     if (String(it.issue).trim() !== "new") continue;
-    const { unresolved } = headerDependencies(it, unknown, ctx.cfg.repo);
+    const { unresolved } = headerDependencies(it, unknown);
     if (!unresolved.size) continue;
     const replacements = new Map([...unresolved].map(n => [mergeNote(`plan item ${n}`), prerequisiteMergeNote(issues[n])]));
     const url = `/repos/${ctx.cfg.repo}/issues/${issues[it.number]}`;
