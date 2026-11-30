@@ -163,6 +163,12 @@ const splitPark = {
 test("a cap-only notice between the issue and PR labels renews the cap after a reset", () =>
   look(review(2, ["blocks", "accepted"]), freshCap, capNotice, splitPark));
 
+test("a sent-back review can mention the hold labels in its evidence", () => {
+  const latest = review(2, ["blocks", "accepted"]);
+  latest.body += "\n\nThe previous attempt left both needs-owner labels in place.";
+  return look(latest, freshCap, capNotice, splitPark);
+});
+
 test("the dispatcher can leave the cap notice on the PR", () =>
   look(review(2, ["blocks"]), freshCap,
     "PR #612 reached two review send-backs since the latest Mission Control reset. Authorize another correction lap under the existing requirements.",
