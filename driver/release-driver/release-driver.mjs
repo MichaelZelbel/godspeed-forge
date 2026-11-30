@@ -296,31 +296,38 @@ const progressMarker = "review-progress:";
 const sentBackReview = /^\s*Loop review:\s*sent back\b/i;
 const needsOwnerReview = /^\s*Loop review:\s*needs owner\b/i;
 
-// The dispatcher writes a short paragraph. Recognize the cap and an optional
-// retry request, consuming the whole notice so any other reason keeps the hold.
-const attemptCount = "(?:three|3) attempts";
-const sendBackCount = "(?:two|2) (?:review )?send-backs";
-const capCount = `(?:${attemptCount}|${sendBackCount})`;
-const prReference = String.raw`(?:PR|pull request) #(?<pr>\d+)`;
-const sinceReset = "(?: since the latest Mission Control reset)?";
-const capReasons = [
-  new RegExp(`^${prReference} (?:reached|hit|used|exhausted) (?:the (?:loop )?cap after |all )?(?<count>${capCount})${sinceReset}$`, "i"),
-  new RegExp(`^${prReference} (?:reached|hit) the (?<count>(?:three|3)-attempt|(?:two|2)-send-back) (?:cap|limit)${sinceReset}$`, "i"),
-  new RegExp(`^The loop (?:has )?(?:reached|hit) its (?:cap|limit) of (?<count>${capCount}) on ${prReference}$`, "i"),
-];
-const retryRequest = /^(?:authorize|approve|allow) (?:another|one more) (?:correction )?lap(?: under the (?:same|existing) (?:requirements|acceptance criteria(?: and checks)?))?$/i;
+const loopClaim = /^\s*Loop claim(?::| released\b| withdrawn\b)\s*(?:[^\n]*?\s)?run ([0-9a-f-]{8,})\b/i;
+const withdrawnClaim = /^\s*Loop claim withdrawn\b/i;
+const capReset = /\bcount attempts and `?(?:Loop review:\s*)?send-backs`? only from this comment\b/i;
+const ownerHold = /\?|\b(?:owner (?:question|decision)|product (?:choice|decision)|needs[- ]owner|final say)\b|\b(?:Michael|(?:the )?owner)\b[^.!?\n]*\b(?:decid(?:e|es|ing)|choos(?:e|es|ing)|pick|sign off|approv(?:e|al))\b/i;
 
-function parkCap(body, prNumber) {
-  const [reason, retry, ...other] = body.trim().replace(/\.$/, "").split(/\.\s+|\r?\n+/);
-  if (other.length || (retry !== undefined && !retryRequest.test(retry))) return null;
-  for (const pattern of capReasons) {
-    const cap = pattern.exec(reason)?.groups;
-    if (cap && Number(cap.pr) === prNumber) return /attempt/i.test(cap.count) ? "attempts" : "send-backs";
-  }
-  return null;
+function attemptCount(comments) {
+  const claims = comments.flatMap(c => {
+    const body = c.body || "";
+    const id = loopClaim.exec(body)?.[1];
+    return id ? [{ id: id.toLowerCase(), withdrawn: withdrawnClaim.test(body) }] : [];
+  });
+  const withdrawn = new Set(claims.filter(claim => claim.withdrawn).map(claim => claim.id));
+  return new Set(claims.map(claim => claim.id).filter(id => !withdrawn.has(id))).size;
 }
 
-function progressLap(it, now, productChoices) {
+// The notice links the hold to this PR. Counts come from the loop records.
+// A review explanation or a request for another lap can accompany the cap;
+// additional instructions with unclear intent leave the hold in place.
+function namesCapPark(body, prNumber, sendBacks, attempts) {
+  if (ownerHold.test(body)) return false;
+  const [reason, ...details] = short(body).split(/[.!]\s+/);
+  const refs = [...reason.matchAll(/\b(?:PR|pull request)\s+#(\d+)\b/gi)];
+  if (!refs.length || refs.some(ref => Number(ref[1]) !== prNumber)) return false;
+  const namesAttempts = /\b(?:three|3)[ -]attempts?\b/i.test(reason);
+  const namesSendBacks = /\b(?:two|2)[ -](?:review )?send[ -]backs?\b/i.test(reason);
+  if ((namesAttempts && attempts < 3) || (namesSendBacks && sendBacks < 2)) return false;
+  if (!namesAttempts && !namesSendBacks && !/\b(?:cap|limit)\b/i.test(reason)) return false;
+  return details.every(detail => /^The (?:latest |last )?review\b[^.!?]*\b(?:found|showed|identified|reported)\b/i.test(detail)
+    || /^(?:(?:authorize|approve|allow)\b|Mission Control\b[^.!?]*\b(?:authoriz|approv|allow)\w*\b)[^.!?]*\b(?:another|one more)\b[^.!?]*\blap\b/i.test(detail));
+}
+
+function progressLap(it, now, productChoices, ownerQuestions) {
   if (it.state !== "OPEN" || productChoices[it.number]) return null;
   if (it.claimedAt && now - Date.parse(it.claimedAt) < CLAIM_HOURS * HOUR) return null;
   const prs = (it.prs || []).filter(p => p.state === "OPEN");
@@ -329,35 +336,43 @@ function progressLap(it, now, productChoices) {
   const [pr] = prs;
   const targets = it.number === pr.number ? [pr] : [it, pr];
   const parked = targets.filter(target => (target.labels || []).includes("needs-owner"));
-  if (!parked.length || parked.some(target => !target.parkedAt)) return null;
+  if (!parked.length || parked.some(target => !Number.isFinite(Date.parse(target.parkedAt)))) return null;
   const comments = targets.flatMap(target => target.comments || []).filter(c => isTrusted(c.author) && c.createdAt)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const reviews = comments.filter(c => /^\s*Loop review:/i.test(c.body || ""));
   const [before, latest] = reviews.slice(-2);
   if (!before || !latest || ![before, latest].every(c => (pr.comments || []).includes(c))) return null;
-  const reset = comments.findLast(c => c.createdAt < latest.createdAt && (c.body || "").trimStart().startsWith(MANAGER_HEADING)
-    && /\bcount attempts and send-backs only from this comment\b/i.test(c.body));
-  const currentReviews = reviews.filter(c => !reset || c.createdAt > reset.createdAt);
-  if (!sentBackReview.test(latest.body) || currentReviews.some(c => needsOwnerReview.test(c.body))) return null;
-  const sendBacks = currentReviews.filter(c => (pr.comments || []).includes(c) && sentBackReview.test(c.body)).length;
-  // loop-pick writes a label and a short notice. The issue and PR updates are
-  // separate writes, so the notice can fall between the two label events.
+  if (!sentBackReview.test(latest.body) || before.createdAt >= latest.createdAt) return null;
   const parkTimes = parked.map(target => target.parkedAt).sort();
   const park = parkTimes.at(-1);
   if (parkTimes[0] < latest.createdAt) return null;
-  const notes = comments.filter(c => c.createdAt >= latest.createdAt && !reviews.includes(c)
-    && !/^\s*Loop claim\b/i.test(c.body || "")
-    && !(c.body || "").startsWith(MANAGER_HEADING + ": The last review reduced the blocking findings from "));
+
+  // Look for the one notice across both surfaces. The dispatcher may write it
+  // between label writes. A partial renewal can retry only with the same marker.
+  const afterReview = comments.filter(c => c !== latest && c.createdAt >= latest.createdAt && !loopClaim.test(c.body || ""));
+  const isRenewal = c => (c.body || "").startsWith(MANAGER_HEADING + ": The last review reduced the blocking findings from ")
+    && c.body.includes(MARKER_PREFIX + progressMarker);
+  const notes = afterReview.filter(c => !isRenewal(c));
   const [note] = notes;
   if (notes.length !== 1 || note.createdAt < parkTimes[0]) return null;
-  const cap = parkCap(note.body || "", pr.number);
-  if (!cap || (cap === "send-backs" && sendBacks < 2)) return null;
+  const marker = markerOf(progressMarker + sha(JSON.stringify([it.number, pr.number, note.createdAt, latest.createdAt, latest.url])));
+  if (afterReview.some(c => isRenewal(c) && (!c.body.includes(marker) || c.createdAt < park))) return null;
+  if (parked.length !== targets.length && !afterReview.some(isRenewal)) return null;
+
+  const reset = comments.findLast(c => !isRenewal(c) && (c.body || "").trimStart().startsWith(MANAGER_HEADING)
+    && capReset.test(c.body));
+  const current = comments.filter(c => !reset || c.createdAt > reset.createdAt);
+  if (!current.includes(latest) || current.some(c => needsOwnerReview.test(c.body || "")
+    || (!loopClaim.test(c.body || "") && ownerHold.test(c.body || "")))) return null;
+  const questionRef = new RegExp(`#(?:${it.number}|${pr.number})\\b`);
+  if ((ownerQuestions || []).some(q => questionRef.test(q.heading))) return null;
+
+  const sendBacks = current.filter(c => (pr.comments || []).includes(c) && sentBackReview.test(c.body || "")).length;
+  const attempts = attemptCount(current);
+  if (sendBacks < 2 && attempts < 3) return null;
+  if (!namesCapPark(note.body || "", pr.number, sendBacks, attempts)) return null;
   const from = reviewBlockers(before.body), to = reviewBlockers(latest.body);
   if (from === null || to === null || to >= from) return null;
-  const marker = markerOf(progressMarker + sha(JSON.stringify([it.number, pr.number, note.createdAt, latest.createdAt, latest.url])));
-  // A later park must bring new review evidence. Copies of this decision can only finish the same park.
-  if (comments.some(c => /^\s*(?:Owner|Manager) decision\b/i.test(c.body || "") && c.createdAt >= latest.createdAt &&
-    (!c.body.includes(marker) || c.createdAt < park))) return null;
   return { it, pr, targets, parked, from, to, marker };
 }
 
@@ -1075,7 +1090,7 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
     if (!state.halted && !trustFailed) {
       for (const it of world.items || []) {
         if (!planned.has(it.number)) continue;
-        const lap = progressLap(it, now, state.product_choices);
+        const lap = progressLap(it, now, state.product_choices, world.owner?.questions);
         if (!lap) continue;
         const { pr, targets, parked, from, to, marker } = lap;
         const what = `The last review reduced the blocking findings from ${from} to ${to}. Mission Control authorizes another lap under the existing acceptance criteria and checks. Count attempts and send-backs only from this comment (up to 3 more attempts or 2 more send-backs).`;

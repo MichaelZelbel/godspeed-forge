@@ -22,25 +22,26 @@ const review = (hours, dispositions) => comment(ago(hours), [
 const capNotice = "The loop has reached its cap of two send-backs on PR #612. Authorize another correction lap under the existing requirements.";
 
 async function look(latest, verify, parkNote = "PR #612 reached two review send-backs. Authorize another correction lap.", {
-  issueParkedAt = ago(1), prParkedAt = ago(1), noticeAt = ago(1), reset = null, noticeOnPr = false, laterReview = null,
+  issueParkedAt = ago(1), prParkedAt = ago(1), noticeAt = ago(1), reset = null, noticeOnPr = false, laterReview = null, issueComments = [], prComments = [], useHelper = false,
 } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "forge-review-progress-"));
   const stateFile = path.join(tmp, "decisions.jsonl");
-  const past = [10, 8].map(hours => ({ at: ago(hours), kind: "decided", release, item: 609, handled: true }));
+  const past = (useHelper ? [] : [10, 8]).map(hours => ({ at: ago(hours), kind: "decided", release, item: 609, handled: true }));
   fs.writeFileSync(stateFile, past.map(entry => JSON.stringify(entry)).join("\n") + "\n");
   const url = `https://github.com/${repo}`;
   const pr = { number: 612, url: `${url}/pull/612`, state: "OPEN", labels: ["needs-owner"], parkedAt: prParkedAt,
-    comments: [review(3, ["blocks", "blocks"]), latest] };
+    comments: [review(3, ["blocks", "blocks"]), latest, ...prComments] };
   const it = { number: 609, url: `${url}/issues/609`, title: "Release item", state: "OPEN", labels: ["beta.25", "needs-owner"],
-    parkedAt: issueParkedAt, comments: reset ? [reset] : [], prs: [pr] };
+    parkedAt: issueParkedAt, comments: [...(reset ? [reset] : []), ...issueComments], prs: [pr] };
   if (laterReview) pr.comments.push(laterReview);
   if (parkNote) (noticeOnPr ? pr : it).comments.push(comment(noticeAt, parkNote));
   const writes = [];
   let amendment;
+  let helperCalls = 0;
   const saved = process.env.FD_TRUSTED_LOGINS;
   process.env.FD_TRUSTED_LOGINS = TEST_ENV.FD_TRUSTED_LOGINS;
   try {
-    const result = await run({ REPO: repo, STATE_DIR: tmp }, {
+    const result = await run({ REPO: repo, STATE_DIR: tmp, QUESTIONS_DIR: tmp }, {
       now: () => now, log: () => {}, deadEnds: () => [], autoStage: () => ({}), template: "", protected: [],
       releases: () => [{ id: release, tickets: ["01-done.md", "02-item.md"], plan: [
         `repository: ${repo}`, "Status: approved on 2026-11-15.",
@@ -58,9 +59,14 @@ async function look(latest, verify, parkNote = "PR #612 reached two review send-
       testMachine: () => null,
       tell: () => false,
       check: () => assert.fail("automatic authorization must use no helper"),
-      ai: () => assert.fail("this look must finish without starting a helper"),
+      genuineRelay: () => () => null,
+      ai: () => {
+        helperCalls++;
+        return { code: 0, report: null, events: "", guard: "" };
+      },
     });
-    assert.equal(result.runId, undefined);
+    assert.equal(helperCalls, useHelper ? 1 : 0);
+    assert.equal(Boolean(result.runId), useHelper);
     verify({ writes, amendment, decisions: readDecisions(stateFile).slice(past.length), it, pr });
   } finally {
     if (saved === undefined) delete process.env.FD_TRUSTED_LOGINS;
@@ -131,8 +137,11 @@ test("a review that parks for both the cap and a product decision keeps both hol
 test("a standalone cap note does not override a product hold in the review", () =>
   look(mixedReview, holdRemains));
 
+const attempts = [2.4, 2.3, 2.2].map((hours, i) =>
+  comment(ago(hours), `Loop claim released: run abcde00${i} ended.`));
+
 test("a cap-only attempt park authorizes another lap", () =>
-  look(review(2, ["blocks", "accepted"]), freshCap, "PR #612 reached the loop cap after three attempts."));
+  look(review(2, ["blocks", "accepted"]), freshCap, "PR #612 reached the loop cap after three attempts.", { issueComments: attempts }));
 
 test("a cap note for another pull request keeps both holds", () =>
   look(review(2, ["blocks", "accepted"]), holdRemains, "PR #613 reached two review send-backs."));
@@ -175,7 +184,7 @@ test("an unexplained instruction appended to a cap notice keeps both holds", () 
 test("an attempt-only park renews the cap with one send-back since the reset", () =>
   look(review(2, ["blocks", "accepted"]), freshCap,
     "PR #612 used all three attempts. Approve one more correction lap under the same acceptance criteria.",
-    { ...splitPark, reset: { ...splitPark.reset, createdAt: ago(2.5) } }));
+    { ...splitPark, issueComments: attempts, reset: { ...splitPark.reset, createdAt: ago(2.5) } }));
 
 test("a send-back before the latest reset does not count toward the cap", () =>
   look(review(2, ["blocks"]), holdRemains, capNotice,
@@ -195,5 +204,39 @@ test("a notice for a new cap cannot clear an older issue hold", () =>
 
 test("a cap notice that predates both label events keeps both holds", () =>
   look(review(2, ["blocks"]), holdRemains, capNotice, { ...splitPark, noticeAt: ago(1.05) }));
+
+const publishedNotice = "PR #612 reached two review send-backs since the latest Mission Control reset. "
+  + "The latest review found that a trusted cap-only notice still leaves improving work parked when the dispatcher describes the same cap in different words. "
+  + "Mission Control can unblock #609 by authorizing another correction lap to recognize trusted cap-only records across wording variations while keeping mixed and ambiguous holds parked.";
+
+test("the published cap paragraph can explain the blocker and the next correction", () =>
+  look(review(2, ["blocks", "accepted"]), freshCap, publishedNotice, splitPark));
+
+test("the published cap paragraph cannot override a product choice", () =>
+  look(review(2, ["blocks", "accepted"]), holdRemains,
+    publishedNotice + " Michael has final say on which default theme ships.", { ...splitPark, useHelper: true }));
+
+test("a cap notice cannot establish three attempts without three trusted runs since reset", () =>
+  look(review(2, ["blocks"]), holdRemains, "PR #612 used all three attempts.", {
+    ...splitPark, reset: { ...splitPark.reset, createdAt: ago(2.5) },
+    issueComments: [...attempts.slice(0, 2), comment(ago(2.1), "Loop claim withdrawn: run abcde000 ended."),
+      { ...attempts[2], author: { login: "outside-reviewer", __typename: "User" } },
+      { ...attempts[0], createdAt: ago(2.6) }],
+  }));
+
+test("a trusted issue-side owner question after reset keeps both holds", () =>
+  look(review(2, ["blocks"]), holdRemains, publishedNotice, {
+    ...splitPark, issueComments: [comment(ago(2.5), "Owner question: Which default theme should ship?")],
+  }));
+
+test("a trusted comment on the other surface after the newest review makes the hold ambiguous", () =>
+  look(review(2, ["blocks"]), holdRemains, publishedNotice, {
+    ...splitPark, prComments: [comment(ago(1.5), "Keep this parked until the investigation finishes.")],
+  }));
+
+test("a newer Manager reset prevents reusing earlier reviews for a fresh cap", () =>
+  look(review(2, ["blocks"]), holdRemains, publishedNotice, {
+    ...splitPark, prComments: [{ ...splitPark.reset, createdAt: ago(1.6) }],
+  }));
 
 await runCases();
