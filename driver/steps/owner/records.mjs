@@ -168,39 +168,107 @@ export function compareVersions(a, b) {
 // ---------------------------------------------------------------- release records
 export class ReleaseHistoryError extends Error {
   constructor(repository, file, cause) {
-    super(`The Forge could not read the release history for ${repository} at ${file}. Restore access to the release history and try again.`, { cause });
+    const remedy = cause ? "Restore access to the release history" : "Restore a known-good copy of the release history";
+    super(`The Forge could not read the release history for ${repository} at ${file}. ${remedy} and try again.`, { cause });
   }
 }
 
-function missingReleasePath(file, error) {
-  return error.code === "ENOENT" && !fs.lstatSync(file, { throwIfNoEntry: false });
+const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const text = value => typeof value === "string" && value.trim() !== "";
+const id = value => Number.isSafeInteger(value) && value > 0;
+const commit = value => typeof value === "string" && /^[0-9a-f]{40}$/i.test(value);
+
+function validRelease(record, repository, version) {
+  if (!object(record) || record.repository !== repository || record.version !== version || cleanVersion(version) !== version) return false;
+  const { state, items, candidate, previous, liveBefore, prerelease, public: published, go, takenBack, failed, staging } = record;
+  if (!ACTIVE.has(state) && state !== "public" && state !== "taken-back") return false;
+  if (!text(record.filedAt) || !Number.isFinite(Date.parse(record.filedAt)) || !text(record.summary)) return false;
+  if (!Array.isArray(items) || !items.length || !items.every((item, index) =>
+    object(item) && item.n === index + 1 && text(item.title) && text(item.outcome) && text(item.why)
+    && ["light", "full", "large"].includes(item.size)
+    && (item.done == null || object(item.done))
+    && (item.closedUndone == null || object(item.closedUndone))
+    && (item.issue == null ? state === "filing" : object(item.issue) && id(item.issue.number)))) return false;
+  if (candidate == null ? !["filing", "building"].includes(state) :
+    !object(candidate) || !commit(candidate.commit) || (candidate.tag !== undefined && candidate.tag !== `candidate/${version}`)) return false;
+  if (staging != null && (!object(staging) || (staging.link != null && !text(staging.link)))) return false;
+  if (failed != null && (!object(failed) || (failed.staging !== undefined && typeof failed.staging !== "boolean"))) return false;
+  if (prerelease != null && (!object(prerelease) || !id(prerelease.id))) return false;
+  if (previous != null && (!object(previous) || !id(previous.releaseId) || !text(previous.version)
+    || (previous.commit != null && !commit(previous.commit)))) return false;
+  if (liveBefore != null && !commit(liveBefore)) return false;
+  if (go != null && (!object(go) || typeof go.despiteFailedChecks !== "boolean")) return false;
+  if (takenBack != null && !object(takenBack)) return false;
+  if (state === "public" || state === "taken-back") {
+    if (!object(published) || !id(published.releaseId) || !text(published.url)
+      || (published.notes !== undefined && typeof published.notes !== "string")) return false;
+  }
+  return true;
+}
+
+function historyEntry(repository, file) {
+  try {
+    return fs.lstatSync(file, { throwIfNoEntry: false });
+  } catch (error) {
+    throw new ReleaseHistoryError(repository, file, error);
+  }
+}
+
+export function ownerReleaseRecord(state, repository, version, { missing = false } = {}) {
+  const P = forgePaths(state);
+  const dir = P.releaseDir(repository, version);
+  const file = path.join(dir, "release.json");
+  for (const folder of [P.releasesDir(repository), dir]) {
+    const entry = historyEntry(repository, folder);
+    if (!entry && missing) return null;
+    if (!entry?.isDirectory()) throw new ReleaseHistoryError(repository, folder);
+  }
+  const entry = historyEntry(repository, file);
+  if (!entry && missing) return null;
+  if (!entry?.isFile()) throw new ReleaseHistoryError(repository, file);
+  let data;
+  try {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+    try {
+      if (!fs.fstatSync(fd).isFile()) throw new ReleaseHistoryError(repository, file);
+      data = fs.readFileSync(fd, "utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    if (error instanceof ReleaseHistoryError) throw error;
+    if (error.code === "ENOENT" && missing) return null;
+    throw new ReleaseHistoryError(repository, file, ["ENOENT", "ELOOP"].includes(error.code) ? undefined : error);
+  }
+  let record;
+  try { record = JSON.parse(data); }
+  catch { throw new ReleaseHistoryError(repository, file); }
+  if (!validRelease(record, repository, version)) throw new ReleaseHistoryError(repository, file);
+  return record;
 }
 
 export function releaseRecords(state, repository, { strict = false } = {}) {
-  const P = forgePaths(state);
-  const dir = P.releasesDir(repository);
-  let names;
-  try {
-    names = fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name);
-  } catch (error) {
-    if (strict && !missingReleasePath(dir, error)) throw new ReleaseHistoryError(repository, dir, error);
+  const dir = forgePaths(state).releasesDir(repository);
+  if (strict) {
+    const entry = historyEntry(repository, dir);
+    if (!entry) return [];
+    if (!entry.isDirectory()) throw new ReleaseHistoryError(repository, dir);
+  }
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+  catch (error) {
+    if (strict) throw new ReleaseHistoryError(repository, dir, error);
     return [];
   }
-  const read = version => {
-    const file = path.join(P.releaseDir(repository, version), "release.json");
-    if (!strict) return readJson(file);
-    try {
-      const record = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (record?.version !== version || typeof record.state !== "string" || !Array.isArray(record.items)) {
-        throw new Error("invalid release record");
-      }
-      return record;
-    } catch (error) {
-      if (missingReleasePath(file, error)) return null;
-      throw new ReleaseHistoryError(repository, file, error);
+  const records = entries.flatMap(entry => {
+    if (!strict) return entry.isDirectory() ? [releaseRecord(state, repository, entry.name)] : [];
+    if (entry.name === ".lock" && entry.isFile()) return [];
+    if (!entry.isDirectory() || cleanVersion(entry.name) !== entry.name) {
+      throw new ReleaseHistoryError(repository, path.join(dir, entry.name));
     }
-  };
-  return names.map(read).filter(r => r && r.version)
+    return [ownerReleaseRecord(state, repository, entry.name, { missing: true })];
+  });
+  return records.filter(r => r && r.version)
     .sort((a, b) => String(a.filedAt || "").localeCompare(String(b.filedAt || "")) || compareVersions(a.version, b.version));
 }
 export const releaseRecord = (state, repository, version) => readJson(path.join(forgePaths(state).releaseDir(repository, version), "release.json"));
@@ -271,6 +339,13 @@ export async function updateFacts(gs, repository, change) {
   const next = (await change(facts)) || facts;
   await writeWorkspaceJson(gs, rel, next);
   return next;
+}
+
+// A rebuild needs no fields from the previous file, but still honors read access failures.
+export async function replaceFacts(gs, repository, facts) {
+  const rel = factsFile(repository);
+  await gs.readWorkspaceFile(rel);
+  await writeWorkspaceJson(gs, rel, facts);
 }
 
 // What the facts file says about a release record: its state for the chat, in the same words "release status" uses.

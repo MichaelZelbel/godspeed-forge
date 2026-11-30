@@ -1674,7 +1674,7 @@ const appGoneStops = {
   gone: (kind, repository) => [`Setup stopped because the ${kind} App for ${repository} is no longer on your GitHub account. Try setup again, which creates it again; if your GitHub App settings still list a ${kind} App for ${repository}, delete it first.`, 'app-missing'],
   uninstalled: (kind, repository) => [`Setup stopped because the ${kind} App is no longer installed on ${repository}. Try setup again, which asks you to install it again.`, 'app-not-installed'],
   unchecked: (kind, repository) => [`Setup stopped because GitHub could not be reached to check the ${kind} App for ${repository}. Restore this server's access to GitHub before trying setup again.`, 'github-check'],
-  refused: (kind, repository) => [`Setup stopped because GitHub refused setup's request to check the ${kind} App for ${repository}, so setup changed nothing. Try setup again; if GitHub refuses again, check in your GitHub settings that the ${kind} App is still installed on ${repository}.`, 'github-refused'],
+  refused: (kind, repository) => [`Setup stopped because GitHub refused setup's request to check the ${kind} App for ${repository}. Setup kept any App choices it had already verified and saved. Try setup again; if GitHub refuses again, check in your GitHub settings that the ${kind} App is still installed on ${repository}.`, 'github-refused'],
   clock: CLOCK_STOP,
   keyRejected: KEY_REJECTED_STOP,
   buildTools: repository => [`Setup stopped because the build tools setup installed in the project folder for ${repository} on this server are missing. Try setup again, which installs them again.`, 'factory-missing']
@@ -2062,7 +2062,7 @@ testCase('an App on setup\'s list that GitHub refuses to be asked about stops se
   await rm(join(project.credentialDirectory, 'builder-app.json'));
   const before = await readFile(appRecordPath(project), 'utf8');
   project.standIn.onGithub.refused.add('builder');
-  const refusedStop = [`Setup stopped because GitHub refused setup's request to check whether the builder App "Forge builder" for ${project.repository} is still on your GitHub account, so setup changed nothing. Check that this server's GitHub sign-in is the GitHub account that owns "Forge builder", then try setup again.`, 'app-record-refused'];
+  const refusedStop = [`Setup stopped because GitHub refused setup's request to check whether the builder App "Forge builder" for ${project.repository} is still on your GitHub account. Setup kept any App choices it had already verified and saved. Check that this server's GitHub sign-in is the GitHub account that owns "Forge builder", then try setup again.`, 'app-record-refused'];
   assertStopped(await project.attempt(), refusedStop, project.retryState);
   assertStopped(await project.attempt(), refusedStop, project.retryState);
   assert.deepEqual(project.standIn.counts, { builder: 1, release: 1 });

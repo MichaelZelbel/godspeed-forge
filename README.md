@@ -46,8 +46,11 @@ and one to eight items. Each item has text fields `title`, `outcome`, `why`, and
 Run `godspeed-forge go owner/repository` to publish an eligible release immediately, or
 `godspeed-forge take-back owner/repository` to take it back immediately when eligible. Both accept
 an optional `--request FILE` containing your exact words as a JSON string in `words` for the private
-release record. The command and repository come from the terminal arguments. Forge prints its reply
-and exits with code 0 for success or 1 for a refusal or failure.
+release record. For any of these commands, supply request JSON in a readable regular file.
+The command and repository come from the terminal arguments. Forge prints its reply and exits with
+code 0 for success or 1 for a refusal, failure, or an action that completed but could not refresh
+project facts or the list of requests waiting for you. Read the reply before retrying. It names
+the completed action and any file the Forge could not refresh.
 
 Say "set up the Forge for owner/repository" in Godspeed's chat: the whole setup below happens there, with each link and question as a chat message, a link for each GitHub App (GitHub sends your browser back to the page where you watch the factory, so you paste no address), the project's purpose and users drafted for you to confirm, and a yes before anything is pushed. The one step that stays in the server's terminal is Claude Code's own sign-in (`claude auth login`), because the code it shows must never be typed into a chat; a chat setup also needs the watch page up to date (`godspeed-forge watch`, as root, says so when it is not). Without the chat, type `godspeed-forge setup owner/repository` in the server's terminal, as root; that works as before. Before it downloads anything, setup signs the
 server in to GitHub (with permission to change workflow files) and to Claude Code or Codex when either is
@@ -85,11 +88,12 @@ Setup keeps a list of the GitHub Apps it made for a repository, with each App's 
 and never a key, in that repository's project checkout at `.git/godspeed-forge-apps.json`, which git never
 commits or pushes. The list outlasts the private state being lost or restored from an older copy. Before
 setup creates an App, it asks GitHub, through this server's `gh` sign-in, about the App the list names for
-that role; when that App is still on GitHub but this server can no longer use it, setup creates nothing and
-stops, naming the App to delete. Before setup uses an App whose details or keys this server holds, it also
+that role. If that App still exists and this server has no usable replacement key, setup stops and
+names the App to delete before retrying. If the server holds another App's key, follow the
+[confirmation instructions below](#confirming-an-app). Before setup uses an App whose details or keys this server holds, it also
 asks GitHub whether that App is still there and installed, so a deleted App is created again and an
 uninstalled one is installed again instead of being reported as set up. When GitHub cannot be reached or
-refuses either question, setup changes nothing and stops, and the next run asks again.
+refuses either question, setup stops at that check, keeps confirmed App choices, and asks GitHub again on the next run.
 
 Setup reads every file it saved for a repository, and the project's `MISSION.md`, once at the start of
 each run, before it opens a GitHub page or asks a question. It never writes over, empties, moves or
@@ -103,6 +107,8 @@ a setup request with `afresh` set to that part. Setup replaces only the file or 
 permissions or a read failure keep setup from reading is never treated as damaged: setup stops, replaces
 nothing, and asks the owner to let it read the file. A finished setup with a file setup cannot read is never reported as already set
 up.
+### Confirming an App
+
 When the list names one App and this server holds the key of another that is also still on GitHub,
 setup waits for you to confirm the App whose key the server holds by entering its short name. Setup
 can then finish with both Apps still on GitHub. An App already on

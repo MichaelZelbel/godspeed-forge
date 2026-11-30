@@ -300,6 +300,7 @@ testCase('the facts list the newest public release, what merged since, the open 
   appRepo.pulls.push({ number: 90, title: 'Tidy the list', body: '', state: 'closed', merged_at: '2026-11-10T00:00:00Z', merge_commit_sha: co.first, base: { ref: 'main' }, user: { login: 'forge-builder[bot]', type: 'Bot' }, created_at: '2026-11-09T00:00:00Z' });
   appRepo.pulls.push({ number: 91, title: 'Try a new sort', body: '', state: 'open', base: { ref: 'main' }, labels: [{ name: 'needs-owner' }], user: { login: 'stranger', type: 'User' }, author_association: 'NONE', created_at: new Date(T - DAY).toISOString() });
   appRepo.checkRuns.push({ name: 'required', conclusion: 'failure' }, { name: 'lint', conclusion: 'success' });
+  await bridge.writeWorkspaceFile(factsFile(REPO), '{');
   const w = gh.S.calls.length;
   const r = await releasesStep.run(ctxFor([appProject]));
   assert.equal(r.ok, true, r.error);

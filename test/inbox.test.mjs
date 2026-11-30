@@ -182,6 +182,24 @@ testCase('two runs never overlap, and a lock left by a run that is gone is taken
   await t.run();
   assert.equal(t.outbox('u').say, SAY.unknown);
   assert.ok(!fs.existsSync(lock), 'the lock is given back');
+
+  const module = new URL('../lib/inbox.mjs', import.meta.url);
+  const dead = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import fs from 'node:fs'; import { takeInboxLock } from ${JSON.stringify(module.href)};
+     if (!takeInboxLock(fs, process.argv[1])) process.exitCode = 1;`, lock], { timeout: 5000 });
+  assert.equal(dead.status, 0, dead.stderr?.toString());
+  let successor;
+  const contender = takeInboxLock({ ...fs, readdirSync(dir, options) {
+    const observed = fs.readdirSync(dir, options);
+    successor = takeInboxLock(fs, lock);
+    return observed;
+  } }, lock);
+  assert.ok(successor, 'the first contender recovers the dead owner');
+  assert.equal(contender, null, 'a stale observation cannot evict the successor');
+  release();
+  assert.equal(takeInboxLock(fs, lock), null, 'an earlier cleanup cannot release the successor');
+  successor();
+  assert.ok(!fs.existsSync(lock));
 }
 
 testCase('answers and taken requests older than 30 days are tidied away');

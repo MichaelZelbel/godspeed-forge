@@ -332,6 +332,14 @@ testCase('a move of live GitHub refuses the release App because it brings in a w
   assert.deepEqual(refused, { ok: false, say: 'I could not finish making wf2 1.0.0 public: GitHub refused a step. Say go again in a few minutes and I will finish it.' });
   assert.equal(gh.repo('acme/wf2').refs['heads/live'], L0, 'live did not move');
   assert.equal(ownerGh.calls().length, 2, 'another refusal never uses the owner\'s sign-in');
+  const waitingFailure = { ...bridge, writeWorkspaceFile(rel, value) {
+    if (rel === WAITING_FILE) throw new Error('waiting path is unavailable');
+    return bridge.writeWorkspaceFile(rel, value);
+  } };
+  const published = await go({ kind: 'go', project: 'wf2' }, { ...c, gs: waitingFailure });
+  const version = releaseRecord(state, 'acme/wf2', '1.0.0');
+  assert.deepEqual(published, { ok: false, say: `wf2 1.0.0 is public now: ${version.public.url} The Forge could not update the list of requests waiting for you at ${WAITING_FILE}. Restore access so the Forge can refresh it.` });
+  assert.equal(bridge.json(factsFile('acme/wf2')).public.version, '1.0.0');
 }
 
 testCase('taking back the first public version, with nothing before it, changes nothing on GitHub and says so plainly; go recorded where live was');

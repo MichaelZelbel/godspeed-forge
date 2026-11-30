@@ -53,7 +53,10 @@ globalThis.forgeCliTest = {
         return app;
       },
       appExists: async ({ slug }) => Boolean((await readWorld()).apps[slug]),
-      appStatus: async ({ credentials }) => (await readWorld()).apps[credentials.slug] ? 'installed' : 'app-missing',
+      appStatus: async ({ credentials: { slug } }) => {
+        const world = await readWorld();
+        return world.appChecks?.[slug] ?? (world.apps[slug] ? 'installed' : 'app-missing');
+      },
       install: async () => true,
     };
   },
