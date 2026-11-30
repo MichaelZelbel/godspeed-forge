@@ -297,7 +297,7 @@ for (const [provider, files] of [
         }
       };
 
-      for (const outcome of ["normal", "SIGTERM", "restart"]) {
+      for (const outcome of ["normal", "SIGTERM", "restart", "remount"]) {
         let scope, unit;
         const world = { actLogins: { [provider]: {} } };
         const result = await housekeep({ ACT: act }, world, {
@@ -336,7 +336,7 @@ for (const [provider, files] of [
               assert.equal(run.signal, "SIGTERM", run.stderr);
               for (const [file] of files) assert.equal(fs.statSync(path.join(home, file)).uid, 0);
             }
-            if (outcome !== "restart") {
+            if (outcome === "normal" || outcome === "SIGTERM") {
               const cleanup = spawnSync(node, args, { encoding: "utf8", timeout: 5000 });
               assert.equal(cleanup.status, 0, cleanup.stderr);
               assertFactoryRead(outcome);
@@ -353,12 +353,27 @@ for (const [provider, files] of [
           assert.equal(world.actLoginsRepaired, undefined);
           assert.match(result.failed.join("\n"), /unit did not finish/);
           assert.ok(fs.existsSync(scope), "interrupted unit leaves a record for the next round");
-          assert.throws(() => recoverSigninFolders(act, "systemctl", () => ({ status: 1 })), /could not confirm/);
+          const unconfirmed = recoverSigninFolders(act, "systemctl", () => ({ status: 1 }));
+          assert.equal(unconfirmed.length, 1);
+          assert.match(unconfirmed[0], new RegExp(`${provider} sign-in cleanup.*could not confirm`));
           assert.ok(fs.existsSync(scope), "an unconfirmed stop retains the record");
-          recoverSigninFolders(act, "systemctl", argv => {
+          if (outcome === "remount") {
+            // Model the old device numbers in the saved record after a mount has been recreated.
+            const jobFile = path.join(scope, "job.json");
+            const targetsFile = path.join(scope, "login-targets.json");
+            const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+            const targets = JSON.parse(fs.readFileSync(targetsFile, "utf8"));
+            for (const identity of [job.loginIdentity, targets.directory]) {
+              assert.ok(BigInt(identity.birthtimeNs) > 0n);
+              identity.dev = String(BigInt(identity.dev) + 1n);
+            }
+            fs.writeFileSync(jobFile, JSON.stringify(job));
+            fs.writeFileSync(targetsFile, JSON.stringify(targets));
+          }
+          assert.deepEqual(recoverSigninFolders(act, "systemctl", argv => {
             assert.deepEqual(argv, ["systemctl", "stop", unit]);
             return { status: 0 };
-          });
+          }), []);
           assertFactoryRead(outcome);
           assert.equal(fs.existsSync(scope), false);
         }

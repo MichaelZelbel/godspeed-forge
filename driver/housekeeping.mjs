@@ -96,16 +96,22 @@ function runSigninUnit(act, provider, login, dir, exec) {
 }
 
 export function recoverSigninFolders(act, systemctl, exec = run) {
-  if (!isRoot() || !act?.ACT_DIR) return;
+  if (!isRoot() || !act?.ACT_DIR) return [];
   let entries;
   try { entries = fs.readdirSync(act.ACT_DIR, { withFileTypes: true }); }
-  catch (error) { if (error.code === "ENOENT") return; throw error; }
+  catch (error) {
+    return error.code === "ENOENT" ? [] : [`could not read the saved sign-in recovery folders: ${error.code || error.message}`];
+  }
   const failures = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^signin-[A-Za-z0-9]+$/.test(entry.name)) continue;
     const dir = path.join(act.ACT_DIR, entry.name);
+    let provider = "";
     try {
-      if (fs.existsSync(path.join(dir, "job.json"))) {
+      const jobFile = path.join(dir, "job.json");
+      if (fs.existsSync(jobFile)) {
+        const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+        if (job.provider === "codex" || job.provider === "claude") provider = `${job.provider} `;
         const unit = signinUnit(dir);
         // A transient unit can outlive the interrupted driver. Stop it and wait for its hook first.
         const stopped = exec([systemctl, "stop", unit], { timeout: 75000 });
@@ -113,12 +119,12 @@ export function recoverSigninFolders(act, systemctl, exec = run) {
           const state = exec([systemctl, "show", "-p", "LoadState", "--value", unit], { timeout: 10000 });
           if (String(state.stdout || "").trim() !== "not-found") throw new Error(`could not confirm ${unit} stopped`);
         }
-        if (restoreLoginOnStop(dir) !== 0) throw new Error(`could not restore the factory account's sign-in files from ${dir}`);
+        if (restoreLoginOnStop(dir, { job, allowRemount: true }) !== 0) throw new Error("could not restore the factory account's sign-in files");
       }
       fs.rmSync(dir, { recursive: true, force: true });
-    } catch (error) { failures.push(error.message); }
+    } catch (error) { failures.push(`${provider}sign-in cleanup in ${dir}: ${error.message}`); }
   }
-  if (failures.length) throw new Error(failures.join("\n"));
+  return failures;
 }
 
 // deps: {run(argv, {maxBuffer}) -> {status, stdout, stderr}, sleep(ms), now(), readFile, writeFile, root, exists(path)}

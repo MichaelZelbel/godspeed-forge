@@ -157,7 +157,7 @@ export async function round(env, deps = {}) {
   const stateFile = path.join(env.STATE_DIR, "state.json"), ledgerFile = path.join(env.STATE_DIR, "ledger.json"), decisionsFile = path.join(env.STATE_DIR, "decisions.jsonl");
   const record = e => { if (!dry) fs.appendFileSync(decisionsFile, JSON.stringify({ at: iso(deps.now ? deps.now() : Date.now()), ...e }) + "\n"); };
   try {
-    if (!dry) recoverSigninFolders(env.ACT, env.SYSTEMCTL, deps.hkDeps?.run);
+    const signinFailures = dry ? [] : recoverSigninFolders(env.ACT, env.SYSTEMCTL, deps.hkDeps?.run);
     const state = readJson(stateFile, {});
     for (const k of ["firstSeen", "history", "helpers", "seq", "toldAt", "cleared", "timerRounds", "told", "chain", "acts"]) state[k] ||= {};
     state.actRuns ||= []; state.stageWatch ||= null;
@@ -822,8 +822,8 @@ ${body}` }, `${rel.id}: item ${t.item} is done, merge ${sha.slice(0, 7)} (factor
     world.timersToStart = steps.filter(s => s.do === "housekeeping" && s.ob.kind === "factory-stopped" && s.ob.timer).map(s => s.ob.timer);
     if (!dry) {
       const { repairs = [], ...hk } = await (deps.housekeep || housekeep)(env, world, deps.hkDeps || {});
-      out.housekeeping = hk;
-      if (hk.done.length || hk.failed.length) record({ kind: "housekeeping", ...hk });
+      out.housekeeping = { ...hk, failed: [...signinFailures, ...hk.failed] };
+      if (hk.done.length || out.housekeeping.failed.length) record({ kind: "housekeeping", ...out.housekeeping });
       // what housekeeping repaired alone (a checkout given back to the factory user): on the record as the driver's own repair, no hand rescue
       for (const r of repairs) record({ kind: "repaired alone", by: "housekeeping", handRescue: false, ...r });
       for (const p of world.actLoginsRepaired || []) if (state.actLogin) delete state.actLogin[p]; // the sign-in check answered: the login obstacle clears

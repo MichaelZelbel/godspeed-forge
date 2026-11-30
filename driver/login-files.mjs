@@ -38,9 +38,18 @@ function openDirectory(dir) {
 }
 
 const directoryIdentity = dir => {
-  const { dev, ino } = fs.fstatSync(dir, { bigint: true });
-  return { dev: String(dev), ino: String(ino) };
+  const { dev, ino, birthtimeNs } = fs.fstatSync(dir, { bigint: true });
+  return { dev: String(dev), ino: String(ino), birthtimeNs: String(birthtimeNs) };
 };
+
+function sameDirectory(current, saved, allowRemount = false) {
+  if (current.ino !== saved.ino) return false;
+  // An inode number alone is only meaningful on the original device. After a remount,
+  // also require the saved creation time. Old records and filesystems without it stay device-bound.
+  const hasBirthtime = !!saved.birthtimeNs && saved.birthtimeNs !== "0";
+  if (hasBirthtime && current.birthtimeNs !== saved.birthtimeNs) return false;
+  return current.dev === saved.dev || (allowRemount && hasBirthtime);
+}
 
 function openProviderDirectory(home, folder) {
   if (!folder || folder === "." || path.isAbsolute(folder) || path.normalize(folder) !== folder || folder.startsWith("../") || folder === "..") {
@@ -61,12 +70,12 @@ function openProviderDirectory(home, folder) {
   }
 }
 
-function openBoundProviderDirectory(home, login, provider, folder, binding) {
+function openBoundProviderDirectory(home, login, provider, folder, binding, allowRemount) {
   const external = path.isAbsolute(folder);
   const dir = external ? openDirectory(folder) : openProviderDirectory(home, folder);
   try {
     const identity = directoryIdentity(dir);
-    if (binding && (identity.dev !== binding.dev || identity.ino !== binding.ino)) {
+    if (binding && !sameDirectory(identity, binding, allowRemount)) {
       throw new Error("provider directory was replaced");
     }
     if (external) {
@@ -140,22 +149,23 @@ export function prepareLogin({ factoryHome, factoryUser, loginIdentity }) {
   const resolved = fs.realpathSync(factoryHome);
   const home = openDirectory(resolved);
   try {
-    const { uid: owner, dev, ino } = fs.fstatSync(home, { bigint: true });
+    const { uid: owner } = fs.fstatSync(home, { bigint: true });
     // A root-owned home is as safe as the factory's own: only root can swap its entries.
     if (owner !== BigInt(uid) && owner !== 0n) throw new Error("factory home belongs to a different user");
-    return { factoryHome: resolved, loginIdentity: { uid, gid, homeUid: Number(owner), dev: String(dev), ino: String(ino) } };
+    return { factoryHome: resolved, loginIdentity: { uid, gid, homeUid: Number(owner), ...directoryIdentity(home) } };
   } finally { fs.closeSync(home); }
 }
 
-function withLoginHome({ factoryHome, loginIdentity }, visit) {
+function withLoginHome({ factoryHome, loginIdentity }, visit, allowRemount) {
   if (process.getuid?.() !== 0 || !loginIdentity) return;
   const home = openDirectory(factoryHome);
   try {
-    const { uid, dev, ino } = fs.fstatSync(home, { bigint: true });
+    const { uid } = fs.fstatSync(home, { bigint: true });
     // The home must still have the owner it had when the run was prepared.
     if (uid !== BigInt(loginIdentity.homeUid ?? loginIdentity.uid)) throw new Error("factory home belongs to a different user");
-    if (String(dev) !== loginIdentity.dev || String(ino) !== loginIdentity.ino) throw new Error("factory home was replaced");
-    visit(home);
+    const identity = directoryIdentity(home);
+    if (!sameDirectory(identity, loginIdentity, allowRemount)) throw new Error("factory home was replaced");
+    visit(home, identity.dev !== loginIdentity.dev);
   } finally { fs.closeSync(home); }
 }
 
@@ -215,14 +225,14 @@ export function savedLoginTargets(dir) {
   catch (error) { if (error.code !== "ENOENT") throw error; return {}; }
 }
 
-export function restoreLogins(login, provider, targets = {}) {
+export function restoreLogins(login, provider, targets = {}, { allowRemount = false } = {}) {
   let ok = true;
   const failed = (file, error) => {
     ok = false;
     console.error(`Could not restore ${provider} sign-in ${file}: ${error.code || error.message}`);
   };
   try {
-    withLoginHome(login, home => {
+    withLoginHome(login, (home, remounted) => {
       const { uid, gid } = login.loginIdentity;
       for (const [file] of loginTargets(provider)) {
         const folder = path.dirname(file);
@@ -232,7 +242,10 @@ export function restoreLogins(login, provider, targets = {}) {
           const target = targets[file] || file;
           const expectedFolder = binding?.path || folder;
           if (path.dirname(target) !== expectedFolder) throw new Error("credential target is outside its directory");
-          if (folder !== ".") dir = openBoundProviderDirectory(home, login, provider, expectedFolder, binding).dir;
+          if (folder !== ".") {
+            if (remounted && !binding) throw new Error("provider directory was not recorded before the remount");
+            dir = openBoundProviderDirectory(home, login, provider, expectedFolder, binding, allowRemount).dir;
+          }
           withLoginFile(dir, path.basename(target), (entry, st) => {
             if (path.basename(target) !== path.basename(file) && st.uid !== 0 && st.uid !== uid) {
               throw new Error("credential target belongs to a different user");
@@ -243,7 +256,7 @@ export function restoreLogins(login, provider, targets = {}) {
           if (error.code !== "ENOENT" || (binding && dir === home)) failed(file, error);
         } finally { if (dir !== home) fs.closeSync(dir); }
       }
-    });
+    }, allowRemount);
   } catch (error) { failed(login.factoryHome, error); }
   return ok;
 }
@@ -256,10 +269,10 @@ export function cleanupLoginAfterStop(node, source, dir) {
 }
 
 export const LOGIN_RESTORE_FAILED = "login-restore-failed";
-export function restoreLoginOnStop(dir) {
+export function restoreLoginOnStop(dir, { job, allowRemount = false } = {}) {
   try {
-    const job = JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
-    if (restoreLogins(prepareLogin(job), job.provider, savedLoginTargets(dir))) return 0;
+    job ??= JSON.parse(fs.readFileSync(path.join(dir, "job.json"), "utf8"));
+    if (restoreLogins(prepareLogin(job), job.provider, savedLoginTargets(dir), { allowRemount })) return 0;
   } catch (error) {
     console.error(`Could not prepare sign-in restoration: ${error.code || error.message}`);
   }
