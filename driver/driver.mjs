@@ -793,7 +793,7 @@ ${body}` }, `${rel.id}: item ${t.item} is done, merge ${sha.slice(0, 7)} (factor
     if (L && !dry) {
       const names = list.map(p => p.name).filter(n => !signedOut(n)), first = [...(L.c.tries || [])].reverse().find(t => t.rung === 1); // the latest rung 1 try
       provider = L.rung === 2
-        ? (() => { const w = (first && first.provider) === "claude" ? "codex" : "claude"; return names.includes(w) ? w : (env.CLAUDE_ONLY_WHEN_CODEX_LIMITED && names.includes("codex") ? "codex" : null); })() // never the provider rung 1 used
+        ? (() => { const w = (first && first.provider) === "claude" ? "codex" : "claude"; return names.includes(w) ? w : (env.CLAUDE_ONLY_WHEN_CODEX_LIMITED ? ["codex", "claude"].find(n => names.includes(n)) || null : null); })() // never the provider rung 1 used
         : names.includes("codex") ? "codex" : names.includes("claude") ? "claude" : null;
       // a sign-in fault is part of why no provider is left (even one the provider list dropped for its limit): wait, count nothing
       if (!provider && ["codex", "claude"].some(signedOut)) { record({ kind: "acting run waits", entry: L.entry.id, rung: L.rung, why: `its AI cannot sign in right now (${Object.keys(state.actLogin).join(", ")}); housekeeping links the sign-in again first` }); L = null; }

@@ -863,19 +863,20 @@ test("ticket 04: a rung that needs the AI that cannot sign in waits, also when t
 });
 
 test("claude_only_when_codex_limited: rung 2 of an acting run goes to Codex while Codex is free, never to Claude; with the setting off it still needs the other AI", async () => {
-  const run2 = async on => {
+  const run2 = async (on, listed = ["codex"], rung1 = "codex") => {
     const fx = fixture(); fx.env.CLAUDE_ONLY_WHEN_CODEX_LIMITED = on;
     fx.deps.stageLook = async () => null; fx.deps.pauses = () => []; fx.deps.expireLocks = () => []; fx.deps.fallbacks = async () => [];
     fx.deps.clockCheck = () => ({ ok: false, ghNow: NOW - 20 * 60000, skewMs: 20 * 60000 });
-    fx.deps.providers = async () => [{ name: "codex", model: "gpt-5.6-terra", strong: "gpt-5.6-sol" }]; // the setting on: Codex alone
+    fx.deps.providers = async () => listed.map(name => ({ name, model: "m", strong: "m-strong" })); // the setting on: Codex alone, or Claude alone while Codex is limited
     fs.mkdirSync(fx.env.STATE_DIR, { recursive: true });
-    fs.writeFileSync(path.join(fx.env.STATE_DIR, "state.json"), JSON.stringify({ actLogin: {}, chain: { clock: { rung: 2, rungSince: NOW - 70 * 60000, milestone: NOW + 24 * 3600000, firstSeenAt: NOW - 3 * 3600000, launched: false, told: false, tries: [{ rung: 1, at: "x", provider: "codex", result: "unresolved" }] } }, acts: {}, actRuns: [] }));
+    fs.writeFileSync(path.join(fx.env.STATE_DIR, "state.json"), JSON.stringify({ actLogin: {}, chain: { clock: { rung: 2, rungSince: NOW - 70 * 60000, milestone: NOW + 24 * 3600000, firstSeenAt: NOW - 3 * 3600000, launched: false, told: false, tries: [{ rung: 1, at: "x", provider: rung1, result: "unresolved" }] } }, acts: {}, actRuns: [] }));
     const acts = []; fx.deps.launchAct = (e, a, o) => acts.push(o);
     await round(fx.env, fx.deps);
     return acts.map(a => a.provider);
   };
   assert.deepEqual(await run2(true), ["codex"], "rung 2 on Codex (its strong model), not Claude");
   assert.deepEqual(await run2(false), [], "the setting off: rung 2 wants the other AI and none is reachable");
+  assert.deepEqual(await run2(true, ["claude"], "claude"), ["claude"], "Codex limited and rung 1 ran on Claude: rung 2 still has a provider, the only one allowed");
 });
 
 

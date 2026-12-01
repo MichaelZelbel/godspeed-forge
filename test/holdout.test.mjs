@@ -126,5 +126,10 @@ testCase('short titles are withheld too, and a scenario file the run removed sti
   assert.equal(await runHoldoutCommand(args, { env: {}, out: c.say, err: c.warn, run: async () => { fs.rmSync(short); return { code: 0, last: 'H-01 | FAIL | Sign in is broken\nH-01 | FAIL | the page shows an error', stderr: '' }; } }), 0);
   assert.deepEqual(c.out, ['H-01 | FAIL | the page shows an error']);
 }
+{
+  const odd = '## H-03 Sign in ##\n## H-04 Two   spaces here\n';
+  assert.equal(withholdTitles('H-03 | FAIL | sign in', odd).withheld, 1, 'a closing heading marker is not part of the title');
+  assert.equal(withholdTitles('H-04 | FAIL | two spaces here', odd).withheld, 1, 'runs of spaces are one space');
+}
 
 await rm(tmp, { recursive: true, force: true });
