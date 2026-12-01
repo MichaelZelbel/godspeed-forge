@@ -23,3 +23,7 @@ fresh-environment evidence and open integration limits here after testing.
 - The local coding-agent and GitHub stand-ins and all three proving scenario specifications exist.
   `bash scenarios/run.sh` currently fails at each named missing product step because the installer,
   release path and question relay have not landed yet.
+
+Holdout agents on Codex: the manager runs `godspeed-forge holdout verify` and `godspeed-forge holdout write`
+(see `factory/WORKFLOW_POLICY.md`), never `claude`. The scenarios are read only by the Codex process that
+command starts.

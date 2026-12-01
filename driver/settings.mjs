@@ -64,6 +64,7 @@ export const CORE = [
   { key: "ai.models.act_claude", env: ["FD_ACT_CLAUDE_MODEL"], meaning: "Claude model of acting runs" },
   { key: "ai.models.login_check_claude", env: ["FD_LOGIN_CHECK_CLAUDE_MODEL"], meaning: "the smallest Claude model, for the sign-in check after an acting run could not sign in (haiku when unset)" },
   { key: "ai.models.login_check_codex", env: ["FD_LOGIN_CHECK_CODEX_MODEL"], meaning: "the smallest Codex model, for that sign-in check (the helpers' Codex model when unset)" },
+  { key: "ai.claude_only_when_codex_limited", def: () => false, env: ["FD_CLAUDE_ONLY_WHEN_CODEX_LIMITED"], fmt: String, meaning: "true: every helper, acting run and repair uses Codex first and Claude only while Codex has reported its usage limit (and the hidden tests run on Codex); false (the default) keeps the other subscription first" },
   { key: "ai.openrouter_allow", def: () => [], env: ["FD_OPENROUTER_ALLOW"], fmt: csv, meaning: "free OpenRouter models a helper may use" },
   { key: "ai.act_brain_dir", required: true, env: ["FD_ACT_BRAIN", "FD_GODSPEED_DIR", "RD_GODSPEED_DIR", "DM_BRAIN"], meaning: "the folder acting runs work in" },
   { key: "budget.act_runs_per_day", def: () => 8, env: ["FD_ACT_RUNS_PER_DAY"], meaning: "acting runs a day" },

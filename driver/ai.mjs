@@ -77,6 +77,8 @@ export const aiDefaults = (e = process.env) => ({
   EXHAUSTED_MINUTES: Number(e.FD_EXHAUSTED_MINUTES || 30), // a subscription that reported its limit is tried again after this
   MODEL_BUSY_MINUTES: Number(e.FD_MODEL_BUSY_MINUTES || 15), // one free model that answered 429
   HELPER_MEMORY_MAX: e.FD_HELPER_MEMORY_MAX || "8G", // the owner's own services come first
+  // Off by default (the order below stays as it was). On: every helper and repair tries Codex first and Claude only while Codex carries a limit mark.
+  CLAUDE_ONLY_WHEN_CODEX_LIMITED: /^(1|true|yes|on)$/i.test(String(e.FD_CLAUDE_ONLY_WHEN_CODEX_LIMITED || "")),
   FORCE_EXHAUSTED: e.FD_FORCE_EXHAUSTED || "", // the drill: "codex" makes every codex helper report its limit
   // The factory account lives in its own network namespace (2026-11-18): every helper unit joins it,
   // and every plain command as that user runs through `ip netns exec` (forgeArgv). "" turns it off.
@@ -179,7 +181,10 @@ export async function providers(env, factoryProv, deps = {}) {
   const second = first === "codex" ? "claude" : "codex";
   const sub = name => (name === "codex" ? { name, model: env.CODEX_MODEL, strong: env.CODEX_STRONG_MODEL } : { name, model: env.CLAUDE_MODEL, strong: env.CLAUDE_STRONG_MODEL });
   const marks = readMarks(env);
-  const subs = [sub(first), sub(second)].filter(p => !marked(marks, p, now));
+  // claude_only_when_codex_limited: Codex alone while it is free; Claude takes over only while Codex reports its limit.
+  const order = env.CLAUDE_ONLY_WHEN_CODEX_LIMITED ? ["codex", "claude"] : [first, second];
+  const subs = order.map(sub).filter(p => !marked(marks, p, now));
+  if (env.CLAUDE_ONLY_WHEN_CODEX_LIMITED && subs.length === 2) subs.pop();
   if (subs.length) return subs;
   if (!(deps.key || openrouterKey)(env)) return [];
   return (await freeModels(env, deps)).map(model => ({ name: "openrouter", model })).filter(p => !marked(marks, p, now));

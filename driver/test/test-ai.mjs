@@ -112,6 +112,25 @@ test("the factory's own subscription is never first; the other one, then it, and
   assert.deepEqual(ladderCandidates(await providers(s.env, "claude", s.deps)).map(c => `${c.provider} ${c.model}`), ["codex gpt-5.6-terra", "claude claude-sonnet-5-5", "codex gpt-5.6-sol", "claude claude-opus-5-5"]);
 });
 
+test("claude_only_when_codex_limited: Codex alone while it answers, Claude only while Codex carries a limit mark, then the free models", async () => {
+  const s = setup({ factory: "codex" });
+  assert.equal(aiDefaults(TEST_ENV).CLAUDE_ONLY_WHEN_CODEX_LIMITED, false, "off unless turned on");
+  assert.deepEqual((await providers(s.env, "codex", s.deps)).map(p => p.name), ["claude", "codex"], "the setting off: the old order, Claude first");
+  for (const v of ["true", "1", "yes", "on"]) assert.equal(aiDefaults({ FD_CLAUDE_ONLY_WHEN_CODEX_LIMITED: v }).CLAUDE_ONLY_WHEN_CODEX_LIMITED, true, v);
+  assert.equal(aiDefaults({ FD_CLAUDE_ONLY_WHEN_CODEX_LIMITED: "false" }).CLAUDE_ONLY_WHEN_CODEX_LIMITED, false);
+  const on = { ...s.env, CLAUDE_ONLY_WHEN_CODEX_LIMITED: true };
+  for (const factory of ["codex", "claude", null]) {
+    const list = await providers(on, factory, s.deps);
+    assert.deepEqual(list.map(p => p.name), ["codex"], `factory on ${factory}: Codex only`);
+    assert.deepEqual(ladderCandidates(list).map(c => `${c.provider} ${c.model}`), ["codex gpt-5.6-terra", "codex gpt-5.6-sol"], "the strong rung is Codex's strong model");
+  }
+  markExhausted(on, { name: "codex" }, CODEX_LIMIT, NOW);
+  assert.deepEqual((await providers(on, "codex", s.deps)).map(p => p.name), ["claude"], "Codex limited: Claude takes over");
+  markExhausted(on, { name: "claude" }, CLAUDE_LIMIT, NOW);
+  assert.deepEqual((await providers(on, "codex", s.deps)).map(p => p.name), ["openrouter"], "both limited: the free models, as before");
+  assert.deepEqual((await providers(on, "codex", { ...s.deps, now: () => NOW + 31 * 60 * 1000 })).map(p => p.name), ["codex"], "the mark runs out and Codex is first again");
+});
+
 test("both subscriptions used up: only the allowlisted free models; without an OpenRouter key, none", async () => {
   const s = setup();
   markExhausted(s.env, { name: "codex" }, "You've hit your usage limit", NOW);
