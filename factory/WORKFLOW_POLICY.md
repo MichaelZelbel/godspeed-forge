@@ -42,3 +42,20 @@ genuine review by an independent human, or an external independent report format
 that project guidance accepts. In every case it must identify the PR's current head,
 be credible and independent of the implementer, state a ready verdict, and contain
 no unresolved blocking findings. Stale, ambiguous, or self-attested evidence holds.
+
+## Holdout agents when the factory runs on Codex
+
+Codex cannot run the workflow's inline agents (`holdout-verifier`, `holdout-writer`), and the
+fence hook is a Claude Code hook. A manager that runs on Codex therefore never starts `claude`
+for them, and never reads the scenario file itself. It runs
+
+    godspeed-forge holdout verify --scenarios <the holdout input> --brief-file <dispatch text>
+    godspeed-forge holdout write  --scenarios <the holdout input> --brief-file <dispatch text>
+
+The dispatch text says what the agent's instructions say the dispatcher names (target checkout,
+base commit, scope, runtime, evidence folder, known default-branch results; for the writer, why it
+is writing). The command starts one separate `codex exec` that carries the agent's instructions
+from `$ARTIFACTS_DIR/agents/`, so the scenarios stay in that process, and prints only the report
+lines. A line that quotes a scenario title is withheld. If Codex has reported its usage limit the
+command exits with 3: report the scenarios as not run, never as passed, and never fall back to
+Claude. `FORGE_HOLDOUT_MODEL` names a model; unset, Codex uses its own default.

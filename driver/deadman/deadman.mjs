@@ -42,6 +42,7 @@ export const defaults = (e = process.env) => ({
   DRIVER_DIR: e.FD_LIB || "/usr/local/lib/godspeed/forge/driver",
   KEEPER_HOME: e.FD_KEEPER_HOME || "/usr/local/lib/godspeed/forge/keeper",
   STATE_DIR: e.FD_STATE_DIR || "/var/lib/godspeed/forge/driver",
+  CLAUDE_ONLY_WHEN_CODEX_LIMITED: /^(1|true|yes|on)$/i.test(String(e.FD_CLAUDE_ONLY_WHEN_CODEX_LIMITED || "")), // Claude only while Codex has reported its limit
   PLAN_PATTERN: e.FD_PLAN_PATTERN || "",
   TG_ENV: e.DM_TG_ENV || ((e.TG_MACHINE_ENV && fs.existsSync(e.TG_MACHINE_ENV)) ? e.TG_MACHINE_ENV : (e.TG_ENV || "")),
   WATCH_REPO: e.DM_WATCH_REPO || e.WATCH_ISSUES_REPO || e.WATCH_REPO || "",
@@ -151,6 +152,22 @@ export function repairStep(rep, health, now, rules = RULES) {
   return { step: null, rep: r };
 }
 const REPAIR_BRIEF = (why, tried, cfg = defaults()) => `You are the factory dead-man's repair run: root on this server, in Mission Control's brain folder (AGENTS.md and rules/ bind you). The software factory's driver (${cfg.DRIVER_DIR}, one round every 5 minutes, unit factory-driver.service; state ${cfg.STATE_DIR}) is not healthy: ${why}. ${tried ? `Earlier repair attempts: ${tried}\n` : ""}Make it healthy: read its journal (journalctl -u factory-driver.service), its decisions log and status, fix the cause, and leave a good round behind within 30 minutes (the keeper rolls an install back by itself otherwise). You may write the driver's install; you may NEVER touch the dead-man (${cfg.KEEPER_HOME}/deadman.mjs and its units), the journal (${cfg.STATE_DIR}/journal.jsonl) or the outside watcher.${(cfg.CHECKOUTS || []).length ? ` The factory's checkouts (${cfg.CHECKOUTS.join(", ")}) are read-only for you: never write in them by any route (not with git or any other program, not through systemd-run or another unit, not as another user), since that makes their files root's and the factory cannot fetch; work on code in a clone of your own (mktemp -d).` : ""} GitHub in this run is the release App (its token is in GH_TOKEN, for ${[cfg.REPO, cfg.DEV_REPO].filter(Boolean).join(", ") || "the factory's repositories"}): never use root's own gh login or ssh key, and never post, push or comment as the owner. Never anything outward to people, never spend money, never loosen a check. Never pass --owner-said or --owner-ref, never write the owner's words or his go anywhere, and never clear a halt that says it needs the owner's yes: say it is the owner's step. Your last line: RESULT: resolved | RESULT: unresolved`;
+// claude_only_when_codex_limited: the ladder's second rung runs on Codex again unless the driver has marked Codex as used up
+// (its own copy of the check: the dead-man shares no code with the driver).
+export function repairProvider(cfg, step, now = Date.now()) {
+  if (step !== "claude" || !cfg.CLAUDE_ONLY_WHEN_CODEX_LIMITED) return step;
+  const m = readJson(path.join(cfg.STATE_DIR, "exhausted.json"), {}).codex;
+  return (m && Date.parse(m.until) > now) || codexRepairHitLimit(cfg, now) ? "claude" : "codex";
+}
+// The newest Codex repair run, if it ended on Codex's usage limit within the last six hours (the repair unit cannot write the driver's marks).
+function codexRepairHitLimit(cfg, now) {
+  try {
+    const last = fs.readdirSync(cfg.ACTS).filter(n => /^factory-repair-(?:codex|claude)-\d+$/.test(n)).sort((x, y) => Number(x.split("-").pop()) - Number(y.split("-").pop())).pop();
+    if (!last) return false;
+    const r = readJson(path.join(cfg.ACTS, last, "result.json"), null);
+    return !!(r && r.limit === true && now - Date.parse(r.at) < 6 * HOUR);
+  } catch { return false; }
+}
 // a driver-repair run: writable driver install, read-only dead-man, journal and units
 export function launchRepair(cfg, unit, provider, why, tried, run = sys) {
   const dir = path.join(cfg.ACTS, unit); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -188,7 +205,9 @@ export function runJob(dir, deps = {}) { // inside the repair unit (this file's 
     linkLogin(`${job.factoryHome}/.codex/auth.json`, path.join(home, "auth.json"));
     r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"], { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: root, HOME: "/root", CODEX_HOME: home, ...github } });
   }
-  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ at: new Date().toISOString(), said: (fs.existsSync(last) ? fs.readFileSync(last, "utf8") : "").slice(-3000) }));
+  const limit = job.provider !== "claude" && /usage limit|plan limit|limit reached|hit your .{0,30}limit|rate[- ]limit|quota|too many requests|\b429\b/i.test(`${r && r.stderr || ""}
+${r && r.stdout || ""}`);
+  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ at: new Date().toISOString(), ...(limit ? { limit: true } : {}), said: (fs.existsSync(last) ? fs.readFileSync(last, "utf8") : "").slice(-3000) }));
 }
 
 // ---------------------------------------------------------------- telling Michael: two transports, a receipt each (its own senders)
@@ -268,7 +287,7 @@ export async function run(cfg, now = Date.now(), log = console.log, deps = {}) {
     const kr = (deps.run || sys)(cfg.NODE, [cfg.KEEPER_BIN, "repair"]);
     if (!kr || kr.status !== 0) { if (state.repair) delete state.repair.rollbackAt; done.push({ keeper: "repair failed", why: String((kr && (kr.stderr || (kr.error && kr.error.message))) || "no answer").trim().split(String.fromCharCode(10)).pop().slice(0, 200) }); }
   }
-  else if (rs.step === "codex" || rs.step === "claude") launched = launchRepair(cfg, `factory-repair-${rs.step}-${Math.floor(now / 1000)}`, rs.step, health.reasons.join("; ") + health.spool.map(f => { try { return ` | request: ${fs.readFileSync(path.join(cfg.SPOOL, f), "utf8").slice(0, 1500)}`; } catch { return ""; } }).join(""), rs.step === "claude" ? "a Codex repair run did not make the driver healthy" : "the keeper's rollback did not make the driver healthy", deps.run);
+  else if (rs.step === "codex" || rs.step === "claude") launched = launchRepair(cfg, `factory-repair-${rs.step}-${Math.floor(now / 1000)}`, repairProvider(cfg, rs.step, now), health.reasons.join("; ") + health.spool.map(f => { try { return ` | request: ${fs.readFileSync(path.join(cfg.SPOOL, f), "utf8").slice(0, 1500)}`; } catch { return ""; } }).join(""), rs.step === "claude" ? "a Codex repair run did not make the driver healthy" : "the keeper's rollback did not make the driver healthy", deps.run);
   if ((rs.step === "codex" || rs.step === "claude") && !launched && state.repair) { const fk = rs.step + "Fails"; state.repair[fk] = (state.repair[fk] || 0) + 1; if (state.repair[fk] < 3) delete state.repair[rs.step + "At"]; } // the run did not start: that rung is tried again, up to 3 times; after that it counts, so the ladder always reaches the owner
   else if (tellStep && sure.has(health.key)) { const rc = await tell(cfg, `The program that keeps your software factory moving is still broken after an automatic rollback and two repair attempts (${health.reasons.join("; ")}). The dead-man keeps checking; nothing is needed from you unless a later message says so.`, deps); done.push({ say: health.key, receipts: rc }); if (!Object.keys(rc).length && state.repair) state.repair.toldAt = null; }
   else if (tellStep && state.repair) state.repair.toldAt = null; // not through the gate yet: the step is taken again next run

@@ -24,6 +24,7 @@ import { spawnSync } from "node:child_process";
 import { ANONYMOUS_UNIT, isLegacy } from "./world.mjs";
 import { forgeArgv } from "./release-driver/release-driver-owner-steps.mjs";
 import { linkLogins, signinCheck, actDefaults } from "./onduty.mjs";
+import { readMarks } from "./ai.mjs";
 import { isRoot, inside } from "./checkout-guard.mjs";
 
 export const ALLOWED_RESTART = String(process.env.FD_RESTART_UNITS || "").split(",").map(x => x.trim()).filter(Boolean);
@@ -72,6 +73,7 @@ const unitOf = u => {
 
 // deps: {run(argv, {maxBuffer}) -> {status, stdout, stderr}, sleep(ms), now(), readFile, writeFile, root, exists(path)}
 // -> {done: [string], failed: [string], repairs: [what a repair changed, for the round's record]}
+const codexLimited = (env, deps) => { const m = readMarks(env).codex; return !!(m && Date.parse(m.until) > (deps.now ? deps.now() : Date.now())); };
 export async function housekeep(env0, world, deps = {}) {
   const env = { ...hkDefaults(process.env), ...env0 };
   const exec = (argv, opts) => {
@@ -153,6 +155,8 @@ export async function housekeep(env0, world, deps = {}) {
   const act = (env0 && env0.ACT) || actDefaults(process.env);
   for (const provider of Object.keys((world && world.actLogins) || {})) {
     if (!["claude", "codex"].includes(provider)) continue;
+    // claude_only_when_codex_limited: no Claude call, not even the tiny sign-in check, while Codex has not reported its limit
+    if (provider === "claude" && env0 && env0.CLAUDE_ONLY_WHEN_CODEX_LIMITED && !codexLimited(env0, deps)) continue;
     try {
       const links = (deps.linkLogins || linkLogins)(act.FACTORY_HOME, act.ACT_DIR, provider);
       const moved = links.filter(l => l.did !== "kept");
