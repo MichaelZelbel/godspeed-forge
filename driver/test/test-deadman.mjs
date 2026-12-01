@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { approvedNewer, runningVersion, releaseSays, driverHealth, repairStep, run, RULES } from "../deadman/deadman.mjs";
+import { approvedNewer, runningVersion, releaseSays, driverHealth, repairStep, repairProvider, run, RULES } from "../deadman/deadman.mjs";
 
 const HOUR = 3600000, MIN = 60000, NOW = Date.parse("2026-11-21T22:00:00Z");
 function world() {
@@ -247,4 +247,15 @@ test("#163: the dead-man still shares no code with the driver", () => {
   const src = fs.readFileSync(new URL("../deadman/deadman.mjs", import.meta.url), "utf8");
   const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map(m => m[1]);
   assert.ok(imports.every(i => i.startsWith("node:")), imports.join(", "));
+});
+
+test("claude_only_when_codex_limited: the ladder's Claude rung runs on Codex again until the driver has marked Codex as used up", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-marks-"));
+  const on = { CLAUDE_ONLY_WHEN_CODEX_LIMITED: true, STATE_DIR: dir };
+  assert.equal(repairProvider({ STATE_DIR: dir }, "claude", NOW), "claude", "the setting off: as before");
+  assert.equal(repairProvider(on, "codex", NOW), "codex");
+  assert.equal(repairProvider(on, "claude", NOW), "codex", "no limit mark: Codex");
+  fs.writeFileSync(path.join(dir, "exhausted.json"), JSON.stringify({ codex: { at: new Date(NOW - 5 * MIN).toISOString(), until: new Date(NOW + 20 * MIN).toISOString(), why: "limit" } }));
+  assert.equal(repairProvider(on, "claude", NOW), "claude", "Codex used up: Claude");
+  assert.equal(repairProvider(on, "claude", NOW + 30 * MIN), "codex", "the mark ran out");
 });

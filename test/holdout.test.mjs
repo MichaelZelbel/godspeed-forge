@@ -1,6 +1,6 @@
 // `godspeed-forge holdout verify|write` (lib/holdout.mjs): the hidden scenarios run on Codex, in their own process, and the
 // caller gets only the report. The codex program is a stand-in: nothing here starts a real AI or reaches the network.
-// test cases: 7
+// test cases: 8
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -116,6 +116,15 @@ testCase('titles the writer added during the run, a title in a failure message, 
   assert.equal(await runHoldoutCommand(args, { env: {}, out: all.say, err: all.warn, run: async () => ({ code: 0, last: 'An old scenario title here', stderr: '' }) }), 1);
   assert.deepEqual(all.out, []);
   assert.match(all.err.join('\n'), /no usable report/);
+}
+
+testCase('short titles are withheld too, and a scenario file the run removed still has its earlier titles withheld');
+{
+  const short = write('holdouts/short/HOLDOUT.md', '## H-01 Sign in\nSteps.\n');
+  const args = ['verify', '--scenarios', short, '--brief', 'x', '--instructions', INSTRUCTIONS];
+  const c = capture();
+  assert.equal(await runHoldoutCommand(args, { env: {}, out: c.say, err: c.warn, run: async () => { fs.rmSync(short); return { code: 0, last: 'H-01 | FAIL | Sign in is broken\nH-01 | FAIL | the page shows an error', stderr: '' }; } }), 0);
+  assert.deepEqual(c.out, ['H-01 | FAIL | the page shows an error']);
 }
 
 await rm(tmp, { recursive: true, force: true });
