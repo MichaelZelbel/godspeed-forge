@@ -157,7 +157,16 @@ const REPAIR_BRIEF = (why, tried, cfg = defaults()) => `You are the factory dead
 export function repairProvider(cfg, step, now = Date.now()) {
   if (step !== "claude" || !cfg.CLAUDE_ONLY_WHEN_CODEX_LIMITED) return step;
   const m = readJson(path.join(cfg.STATE_DIR, "exhausted.json"), {}).codex;
-  return m && Date.parse(m.until) > now ? "claude" : "codex";
+  return (m && Date.parse(m.until) > now) || codexRepairHitLimit(cfg, now) ? "claude" : "codex";
+}
+// The newest Codex repair run, if it ended on Codex's usage limit within the last six hours (the repair unit cannot write the driver's marks).
+function codexRepairHitLimit(cfg, now) {
+  try {
+    const last = fs.readdirSync(cfg.ACTS).filter(n => /^factory-repair-(?:codex|claude)-\d+$/.test(n)).sort((x, y) => Number(x.split("-").pop()) - Number(y.split("-").pop())).pop();
+    if (!last) return false;
+    const r = readJson(path.join(cfg.ACTS, last, "result.json"), null);
+    return !!(r && r.limit === true && now - Date.parse(r.at) < 6 * HOUR);
+  } catch { return false; }
 }
 // a driver-repair run: writable driver install, read-only dead-man, journal and units
 export function launchRepair(cfg, unit, provider, why, tried, run = sys) {
@@ -196,7 +205,9 @@ export function runJob(dir, deps = {}) { // inside the repair unit (this file's 
     linkLogin(`${job.factoryHome}/.codex/auth.json`, path.join(home, "auth.json"));
     r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"], { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: root, HOME: "/root", CODEX_HOME: home, ...github } });
   }
-  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ at: new Date().toISOString(), said: (fs.existsSync(last) ? fs.readFileSync(last, "utf8") : "").slice(-3000) }));
+  const limit = job.provider !== "claude" && /usage limit|rate[- ]limit|quota|too many requests/i.test(`${r && r.stderr || ""}
+${r && r.stdout || ""}`);
+  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ at: new Date().toISOString(), ...(limit ? { limit: true } : {}), said: (fs.existsSync(last) ? fs.readFileSync(last, "utf8") : "").slice(-3000) }));
 }
 
 // ---------------------------------------------------------------- telling Michael: two transports, a receipt each (its own senders)

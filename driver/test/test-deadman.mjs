@@ -259,3 +259,18 @@ test("claude_only_when_codex_limited: the ladder's Claude rung runs on Codex aga
   assert.equal(repairProvider(on, "claude", NOW), "claude", "Codex used up: Claude");
   assert.equal(repairProvider(on, "claude", NOW + 30 * MIN), "codex", "the mark ran out");
 });
+
+test("claude_only_when_codex_limited: a Codex repair run that ended on Codex's usage limit sends the next rung to Claude", async () => {
+  const { runJob } = await import("../deadman/deadman.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dm-limit-")), T = Date.now(); // the run writes its own finish time
+  const cfg = { CLAUDE_ONLY_WHEN_CODEX_LIMITED: true, STATE_DIR: path.join(root, "state"), ACTS: path.join(root, "acts") };
+  const unit = at => { const dir = path.join(cfg.ACTS, `factory-repair-codex-${Math.floor(at / 1000)}`); fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify({ provider: "codex", model: "m", brain: root, factoryHome: path.join(root, "home"), prompt: "p", actsDir: cfg.ACTS, minutes: 1, github: {} })); return dir; };
+  const ran = (dir, stderr) => runJob(dir, { mint: () => "t", spawn: () => ({ stdout: "", stderr }) });
+  assert.equal(repairProvider(cfg, "claude", T), "codex", "no run yet");
+  ran(unit(T - 10 * MIN), "some other error");
+  assert.equal(repairProvider(cfg, "claude", T), "codex", "a repair that failed for another reason: Codex again");
+  ran(unit(T - 5 * MIN), "ERROR: You've hit your usage limit. Try again at 3:05 PM.");
+  assert.equal(repairProvider(cfg, "claude", T), "claude", "the newest run ended on Codex's limit: Claude");
+  assert.equal(repairProvider(cfg, "claude", T + 7 * HOUR), "codex", "six hours later the limit no longer counts");
+});
