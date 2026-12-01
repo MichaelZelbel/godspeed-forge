@@ -1,6 +1,6 @@
 // `godspeed-forge holdout verify|write` (lib/holdout.mjs): the hidden scenarios run on Codex, in their own process, and the
 // caller gets only the report. The codex program is a stand-in: nothing here starts a real AI or reaches the network.
-// test cases: 6
+// test cases: 7
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -99,6 +99,23 @@ testCase('runCodex starts `codex exec` with the prompt on stdin and reads the fi
   const none = await runCodex({ bin: 'codex', cwd: tmp, prompt: 'P', timeoutMs: 5000, spawnFn: (b, a) => { seen = { args: a }; return spawnFn(b, a); } });
   assert.equal(seen.args.includes('-m'), false, 'no model named: Codex uses its own default');
   assert.equal(none.code, 0);
+}
+
+testCase('titles the writer added during the run, a title in a failure message, and a report with every line withheld never reach the caller');
+{
+  const own = write('holdouts/own/HOLDOUT.md', '## H-01 An old scenario title here\nSteps.\n');
+  const args = ['write', '--scenarios', own, '--brief', 'why', '--instructions', INSTRUCTIONS];
+  const added = async () => { fs.appendFileSync(own, '\n## H-02 A brand new scenario the writer made\nSteps.\n'); return { code: 0, last: 'H-01 | WRITTEN | ok\nH-02 | WRITTEN | A brand new scenario the writer made', stderr: '' }; };
+  const c = capture();
+  assert.equal(await runHoldoutCommand(args, { env: {}, out: c.say, err: c.warn, run: added }), 0);
+  assert.deepEqual(c.out, ['H-01 | WRITTEN | ok'], 'the title the writer just added is withheld too');
+  const failed = capture();
+  assert.equal(await runHoldoutCommand(args, { env: {}, out: failed.say, err: failed.warn, run: async () => ({ code: 1, last: '', stderr: 'crashed\nreading: An old scenario title here' }) }), 1);
+  assert.doesNotMatch(failed.err.join('\n'), /old scenario title/i);
+  const all = capture();
+  assert.equal(await runHoldoutCommand(args, { env: {}, out: all.say, err: all.warn, run: async () => ({ code: 0, last: 'An old scenario title here', stderr: '' }) }), 1);
+  assert.deepEqual(all.out, []);
+  assert.match(all.err.join('\n'), /no usable report/);
 }
 
 await rm(tmp, { recursive: true, force: true });

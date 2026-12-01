@@ -264,3 +264,19 @@ test("ticket 04: housekeeping links the acting runs' sign-in again and checks it
   assert.ok(out.failed.some(d => /still cannot sign in to claude/.test(d) && /OAuth session expired/.test(d)));
   assert.deepEqual(world.actLoginsRepaired, ["codex"], "only the provider that answered is repaired");
 });
+
+test("claude_only_when_codex_limited: the Claude sign-in check waits until Codex carries a limit mark", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fd-hk-marks-"));
+  const calls = [];
+  const deps = { run: () => ({ status: 0, stdout: "", stderr: "" }), sleep: async () => {}, now: () => Date.parse("2026-12-01T10:00:00Z"),
+    linkLogins: (home, d, provider) => { calls.push(["link", provider]); return []; }, signinCheck: (a, provider) => { calls.push(["check", provider]); return { ok: true, why: "answered" }; } };
+  const env = { STATE_DIR: dir, CLAUDE_ONLY_WHEN_CODEX_LIMITED: true, ACT: { FACTORY_HOME: "/home/factory", ACT_DIR: "/var/acts" } };
+  await housekeep(env, { server: {}, actLogins: { claude: { at: "t", said: "y" } } }, deps);
+  assert.deepEqual(calls, [], "Codex is not limited: no Claude call at all, not even the sign-in check");
+  fs.writeFileSync(path.join(dir, "exhausted.json"), JSON.stringify({ codex: { at: "2026-12-01T09:50:00Z", until: "2026-12-01T10:20:00Z", why: "limit" } }));
+  await housekeep(env, { server: {}, actLogins: { claude: { at: "t", said: "y" } } }, deps);
+  assert.deepEqual(calls, [["link", "claude"], ["check", "claude"]], "Codex reported its limit: Claude may be checked");
+  calls.length = 0;
+  await housekeep({ ...env, CLAUDE_ONLY_WHEN_CODEX_LIMITED: false, STATE_DIR: path.join(dir, "none") }, { server: {}, actLogins: { claude: { at: "t", said: "y" } } }, deps);
+  assert.deepEqual(calls, [["link", "claude"], ["check", "claude"]], "the setting off: as before");
+});
