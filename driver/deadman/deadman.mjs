@@ -205,7 +205,7 @@ export function runJob(dir, deps = {}) { // inside the repair unit (this file's 
     linkLogin(`${job.factoryHome}/.codex/auth.json`, path.join(home, "auth.json"));
     r = spawn("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access", "-m", job.model, "-C", job.brain, "-o", last, "-"], { input: job.prompt, encoding: "utf8", timeout: job.minutes * 60000, maxBuffer: 64 << 20, env: { PATH: root, HOME: "/root", CODEX_HOME: home, ...github } });
   }
-  const limit = job.provider !== "claude" && /usage limit|rate[- ]limit|quota|too many requests/i.test(`${r && r.stderr || ""}
+  const limit = job.provider !== "claude" && /usage limit|plan limit|limit reached|hit your .{0,30}limit|rate[- ]limit|quota|too many requests|\b429\b/i.test(`${r && r.stderr || ""}
 ${r && r.stdout || ""}`);
   fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ at: new Date().toISOString(), ...(limit ? { limit: true } : {}), said: (fs.existsSync(last) ? fs.readFileSync(last, "utf8") : "").slice(-3000) }));
 }

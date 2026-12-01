@@ -35,13 +35,13 @@ testCase('the agent instructions come from --instructions, else from the run\'s 
   assert.match(prompt, /^INSTR\n\n## Dispatch[\s\S]*Scenarios: \/h\/HOLDOUT\.md[\s\S]*Target: \/x/);
 }
 
-testCase('a report line that quotes a scenario title is withheld, the other lines pass; short titles are not matched');
+testCase('a report line that quotes a scenario title is withheld, the other lines pass; a short title only as a whole field');
 {
   const report = 'H-01 | FAIL | the link A shared link stops working after it is revoked still opens | evidence: /e\nH-02 | PASS | a user sees the page | evidence: /e';
   const { text, withheld } = withholdTitles(report, fs.readFileSync(SCENARIOS, 'utf8'));
   assert.equal(withheld, 1);
   assert.equal(text, 'H-02 | PASS | a user sees the page | evidence: /e');
-  assert.equal(withholdTitles('H-02 | PASS | Short', fs.readFileSync(SCENARIOS, 'utf8')).withheld, 0);
+  assert.equal(withholdTitles('H-02 | PASS | a short wait, then the page', fs.readFileSync(SCENARIOS, 'utf8')).withheld, 0);
 }
 
 testCase('a run: codex is started once with the instructions and the dispatch on its stdin, the chosen model, and only the report is printed');
@@ -130,6 +130,9 @@ testCase('short titles are withheld too, and a scenario file the run removed sti
   const odd = '## H-03 Sign in ##\n## H-04 Two   spaces here\n';
   assert.equal(withholdTitles('H-03 | FAIL | sign in', odd).withheld, 1, 'a closing heading marker is not part of the title');
   assert.equal(withholdTitles('H-04 | FAIL | two spaces here', odd).withheld, 1, 'runs of spaces are one space');
+  const login = '## H-05 Login\n';
+  assert.equal(withholdTitles('H-05 | FAIL | Login | evidence: /e', login).withheld, 1, 'a short title as a whole field is withheld');
+  assert.equal(withholdTitles('H-05 | FAIL | the login page shows an error', login).withheld, 0, 'a short title inside a sentence is not');
 }
 
 await rm(tmp, { recursive: true, force: true });
