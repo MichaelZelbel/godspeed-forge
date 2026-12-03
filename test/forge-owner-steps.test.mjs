@@ -2,7 +2,7 @@
 // GitHub on 127.0.0.1, a stand-in bridge to Godspeed, a stand-in coding agent, project checkouts with an origin on
 // this machine and a stand-in factory/consumer.py. The acceptance of tickets 03 (questions reach the chat) and 04
 // (a finished release stages itself) of the Forge 0.1.0 plan, and ticket 02's facts. No network, no AI.
-// test cases: 25
+// test cases: 26
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -535,14 +535,45 @@ testCase('a project profile sends its staging address as the link, after its dep
   await releasesStep.run(ctxFor([project]));
   assert.deepEqual(sentSince(n).map(s => s.text), ['hosted 0.1.0 is ready to try: https://staging.example. Shall I make it public? Reply go.']);
   assert.equal(fs.readFileSync(deployed, 'utf8').trim(), `0.1.0 ${commit}`);
+}
+
+testCase('a failed preview refuses both a plain go and a go with a reason, leaving the previous version public');
+{
   const broken = await plannedProject('broken', { unit: 'true' }, { deploy: 'exit 3' });
-  gh.merge('acme/broken', broken.issue, broken.co.commit({ unit: 'true' }, 'change'));
+  const repository = broken.project.repository;
+  const repo = gh.repo(repository);
+  const previous = broken.co.first;
+  repo.refs['heads/live'] = previous;
+  repo.refs['tags/v0.0.9'] = previous;
+  repo.releases.push({ id: 901, tag_name: 'v0.0.9', name: '0.0.9', prerelease: false, draft: false, html_url: 'https://github.example/acme/broken/releases/901' });
+  repo.latestId = 901;
+  const settingsDir = path.join(root, 'broken-settings');
+  const publicCopy = path.join(root, 'broken-public.txt');
+  fs.writeFileSync(publicCopy, previous);
+  fs.mkdirSync(path.join(settingsDir, 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(settingsDir, 'projects', 'acme--broken.json'), JSON.stringify({
+    repository, profile: { public: `printf '%s' "$FORGE_CANDIDATE_COMMIT" > "${publicCopy}"` }
+  }));
+  gh.merge(repository, broken.issue, broken.co.commit({ unit: 'true' }, 'change'));
   const m = bridge.sent.length;
   await releasesStep.run(ctxFor([broken.project]));
   assert.deepEqual(sentSince(m).map(s => s.text), ['broken 0.1.0 passed its own checks, but it could not be put on your staging copy, so it is not ready to try.']);
-  assert.equal((await status({ id: 'st', kind: 'status', project: 'broken' }, reqCtx)).say, 'broken 0.1.0 could not be put on your staging copy. Nothing is public yet.');
-  const g = await go({ id: 'g-broken', kind: 'go', project: 'broken', words: 'go, I will fix the staging copy myself' }, reqCtx);
-  assert.match(g.say, /^broken 0\.1\.0 is public now: https:\/\/github\.example\/acme\/broken\/releases\/\d+$/, 'its checks passed, so no "although"');
+  const releases = structuredClone(repo.releases);
+  for (const [id, words] of [['g-broken', 'go'], ['g-broken-reason', 'go, I will fix the staging copy myself']]) {
+    const w = gh.S.calls.length;
+    const g = await go({ id, kind: 'go', project: 'broken', words }, { ...reqCtx, settingsDir });
+    assert.deepEqual(g, { ok: false, say: 'I kept broken 0.1.0 from going public because the preview deployment failed. Ask me to plan a fix before trying again.' });
+    const record = releaseRecord(state, repository, '0.1.0');
+    assert.equal(record.state, 'failed');
+    assert.equal(record.go, undefined, 'no approval was saved');
+    assert.deepEqual(writesSince(w), []);
+    assert.equal(fs.readFileSync(publicCopy, 'utf8'), previous, 'the public deployment did not run');
+    assert.equal(repo.refs['tags/v0.1.0'], undefined);
+    assert.deepEqual(repo.releases, releases);
+    assert.equal(repo.latestId, 901);
+    assert.equal(repo.refs['heads/live'], previous);
+  }
+  assert.equal((await status({ id: 'st', kind: 'status', project: 'broken' }, reqCtx)).say, 'broken 0.1.0 could not be put on your staging copy. 0.0.9 is public.');
 }
 
 testCase('a profile with build, extra checks and a staging command runs them at their places, and a failing staging command stops staging with its output as the cause');
