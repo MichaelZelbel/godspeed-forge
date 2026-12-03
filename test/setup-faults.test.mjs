@@ -54,6 +54,7 @@ const NOT_SETUP = {
   'godspeed.mjs': 'the bridge to Godspeed, used by the installer, the chat inbox and the driver steps, never by setup',
   'inbox.mjs': 'the chat inbox, which its own service runs, never setup',
   'holdout.mjs': 'the holdout command the factory manager on Codex manager runs (godspeed-forge holdout), never setup; test/holdout.test.mjs covers it',
+  'manager-gate.mjs': 'the scheduled factory manager gate, never setup; test/manager-gate.test.mjs covers its file and command failures',
   'watch.mjs': 'the page where the owner watches the factory, which the install line, godspeed-forge watch and its hourly timer set up, and the setup command only once setup finished, as it installs the driver; test/watch.test.mjs makes its commands fail',
   'watch-prepare.mjs': 'what the watching page\'s service makes before each start, run by bun from that service, never by setup'
 };

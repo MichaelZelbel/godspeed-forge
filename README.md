@@ -50,6 +50,11 @@ assistant may write only the journeys and the checks: every other file of the fa
 it runs. It reports the setup checks. It completes only after both installations are confirmed
 and the checks succeed, and it leaves automatic work off until you say "plan release" with the project's name,
 then "run one lap" and then "turn on automatic work" in your chat; "pause the factory" stops it starting new work.
+Automatic wakeups first run a deterministic check. An unchanged empty board starts no AI. The project's ordinary
+checks run once nightly without an AI; broad manager judgment runs weekly, or sooner when work, a pull request,
+candidate checks, inputs, tools or active factory work change. A manager receives only a compact current summary,
+runs for at most 45 minutes, and its cache advances only after it finishes successfully. Installing a newer Forge
+puts this gate in front of manager timers that were already running.
 Only one setup
 per repository runs at a time; asking again while one is running says so and changes nothing.
 Asking for setup again after it completed checks that both Apps are still on GitHub and installed on

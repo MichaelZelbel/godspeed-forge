@@ -15,6 +15,13 @@ manager as their `holdout` input; `.factory/holdout/HOLDOUT.md` stays the empty 
 The schedule (`.factory/schedule.json`) is that machine's own setting and is not committed.
 Ordinary checks: `bash test/run.sh` (also `python harness/ci.py`, which runs the same).
 
+The manager timer calls `godspeed-forge manager-gate fire ...`, never
+`run archon-manager` directly. Its deterministic preflight records an unchanged
+idle wake as a no-op, runs the ordinary suite nightly without an AI, and reserves
+the manager for changed factory state, active work, and the weekly
+judgment check. Operator details and the local interval overrides are in
+[factory/MIGRATION.md](factory/MIGRATION.md#scheduled-manager-gate).
+
 Record this application's tested source SHA, candidate, run IDs, coverage,
 fresh-environment evidence and open integration limits here after testing.
 

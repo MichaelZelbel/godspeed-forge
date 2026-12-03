@@ -115,7 +115,7 @@ install_from() {
   # An upgrade keeps the factory driver current: as root where this server has the driver's settings, the install ends
   # with `godspeed-forge driver install`.
   settings_dir="${FORGE_SETTINGS_DIR:-/etc/godspeed-forge}"
-  if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ] && [ -f "$settings_dir/driver.json" ]; then
+  if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ]; then
     if [ -n "${FORGE_INSTALL_ROOT:-}" ]; then
       addon="$FORGE_INSTALL_ROOT/addon"
     else
@@ -123,7 +123,11 @@ install_from() {
     fi
     driver_node="$(host_node || true)"
     [ -n "$driver_node" ] || driver_node="$node"
-    "$driver_node" "$addon/bin/godspeed-forge.mjs" driver install --settings-dir "$settings_dir"
+    if [ -f "$settings_dir/driver.json" ]; then
+      "$driver_node" "$addon/bin/godspeed-forge.mjs" driver install --settings-dir "$settings_dir"
+    fi
+    # Existing manager timers are upgraded even when automatic work is already on.
+    "$driver_node" "$addon/bin/godspeed-forge.mjs" manager-gate install
   fi
   say "The Forge is installed."
   say "$NEXT_STEP"

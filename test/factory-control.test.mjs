@@ -1,12 +1,12 @@
 // The chat's "run one lap", "turn on automatic work" and "pause the factory" (lib/factory-control.mjs), with a
 // stand-in factory/consumer.py in the project's checkout that records how it was called: each handler runs Cole
 // Medin's own command for the project the request names and answers in plain words.
-// test cases: 15
+// test cases: 16
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CONTROL_MESSAGES, KEEP_RUNS_DROPIN, LAP_ARGS, findProject, lap, registeredProjects, scheduleFor, workOff, workOn } from '../lib/factory-control.mjs';
+import { CONTROL_MESSAGES, KEEP_RUNS_DROPIN, MANAGER_GATE_DROPIN, LAP_ARGS, findProject, lap, registeredProjects, scheduleFor, upgradeManagerTimers, workOff, workOn } from '../lib/factory-control.mjs';
 import { run as runProcess } from '../lib/process.mjs';
 import { testCase } from './cases.mjs';
 
@@ -42,7 +42,7 @@ async function server(repositories = ['owner/app']) {
     checkouts[repository] = checkout;
   }
   const logged = [];
-  const ctx = { gs: null, config: { commands: { python: 'python3' } }, paths: { state }, now: () => Date.parse('2026-11-22T12:00:00Z'), log: line => logged.push(line) };
+  const ctx = { gs: null, config: { commands: { python: 'python3' } }, paths: { state, executable: '/opt/forge/bin/godspeed-forge' }, now: () => Date.parse('2026-11-22T12:00:00Z'), log: line => logged.push(line) };
   return { root, state, checkouts, ctx, logged };
 }
 
@@ -115,7 +115,7 @@ testCase('on Linux the timer\'s user gets lingering first, which root must have 
   assert.equal((await workOn(request('work-on'), s.ctx, { ...plainServer, systemd: async () => true, run: recording(true) })).ok, true, 'a user refused lingering keeps the timer while logged in');
 }
 
-testCase("turning on automatic work keeps each lap the factory's timer starts alive after the trigger ends, beside its own unit");
+testCase("turning on automatic work keeps each lap alive and puts the deterministic gate before an existing manager timer");
 {
   const s = await server();
   const home = await mkdtemp(join(tmpdir(), 'forge-home-'));
@@ -124,7 +124,7 @@ testCase("turning on automatic work keeps each lap the factory's timer starts al
   const mine = 'archonfactory-app.service', other = 'archonfactory-other.service';
   await writeFile(join(units, mine), `[Service]\nType=oneshot\nWorkingDirectory=${s.checkouts['owner/app']}\nExecStart=/usr/bin/python3 factory/consumer.py schedule fire\n`);
   await writeFile(join(units, other), '[Service]\nType=oneshot\nWorkingDirectory=/somewhere/else\n');
-  await writeFile(join(units, 'archonfactory-app-manager.service'), `[Service]\nWorkingDirectory=${s.checkouts['owner/app']}\nExecStart=/usr/bin/python3 factory/consumer.py run archon-manager\n`);
+  await writeFile(join(units, 'archonfactory-app-manager.service'), `[Service]\nWorkingDirectory=${s.checkouts['owner/app']}\nExecStart=/usr/bin/python3 factory/consumer.py run archon-manager --input runtime=.factory/runtime.json --detach\n`);
   const ran = [];
   const run = async (command, args, options) => {
     ran.push([command, ...args].join(' '));
@@ -136,8 +136,26 @@ testCase("turning on automatic work keeps each lap the factory's timer starts al
   assert.equal(await readFile(join(units, `${mine}.d`, KEEP_RUNS_DROPIN), 'utf8'), '[Service]\n# The Forge: the lap this trigger starts keeps running after the trigger ends.\nKillMode=process\n');
   await assert.rejects(readFile(join(units, `${other}.d`, KEEP_RUNS_DROPIN), 'utf8'), 'another project\'s unit is left alone');
   await assert.rejects(readFile(join(units, 'archonfactory-app-manager.service.d', KEEP_RUNS_DROPIN), 'utf8'), 'a unit of the same project that is not the timer\'s trigger is left alone');
+  assert.equal(await readFile(join(units, 'archonfactory-app-manager.service.d', MANAGER_GATE_DROPIN), 'utf8'), '[Service]\n# The Forge: deterministic admission before every scheduled manager.\nExecStart=\nExecStart=/opt/forge/bin/godspeed-forge manager-gate fire --input runtime=.factory/runtime.json --detach\nRuntimeMaxSec=45m\nTimeoutStopSec=30s\nKillMode=control-group\n');
   assert.equal(await readFile(join(units, mine), 'utf8').then(t => t.includes('KillMode')), false, 'the factory\'s own unit is never changed');
   assert.deepEqual(ran, ['loginctl enable-linger root', 'python3 factory/consumer.py schedule install --apply', 'systemctl --user daemon-reload', 'python3 factory/consumer.py unpause']);
+}
+
+testCase('an upgrade gates an existing manager timer without waiting for automatic work to be toggled');
+{
+  const s = await server();
+  const home = await mkdtemp(join(tmpdir(), 'forge-upgrade-home-'));
+  const units = join(home, '.config', 'systemd', 'user');
+  await mkdir(units, { recursive: true });
+  await writeFile(join(units, 'archonfactory-app-manager.service'), `[Service]\nWorkingDirectory=${s.checkouts['owner/app']}\nExecStart=/usr/bin/python3 factory/consumer.py run archon-manager --detach\n`);
+  const ran = [];
+  await upgradeManagerTimers(s.ctx.paths, s.ctx.config, {
+    platform: 'linux', uid: () => 0, systemd: async () => true,
+    owner: async () => ({ name: 'root', uid: 0, gid: 0, home }),
+    run: async (command, args) => { ran.push([command, ...args].join(' ')); return { stdout: '' }; }
+  });
+  assert.match(await readFile(join(units, 'archonfactory-app-manager.service.d', MANAGER_GATE_DROPIN), 'utf8'), /manager-gate fire --detach/);
+  assert.deepEqual(ran, ['systemctl --user daemon-reload']);
 }
 
 testCase('pause the factory pauses scheduled laps and lets running ones finish');

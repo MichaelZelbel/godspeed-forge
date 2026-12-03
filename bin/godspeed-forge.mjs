@@ -22,6 +22,15 @@ if (command === '--version') {
   process.exit(0);
 }
 if (command === 'driver') process.exit(await runDriverCommand(process.argv.slice(3)));
+if (command === 'manager-gate') {
+  if (repository === 'fire') process.exit(await (await import('../lib/manager-gate.mjs')).fireManagerGate(rest));
+  if (repository === 'install' && rest.length === 0) {
+    const { upgradeManagerTimers } = await import('../lib/factory-control.mjs');
+    process.exit(await upgradeManagerTimers(defaultPaths()));
+  }
+  console.error('Run godspeed-forge manager-gate fire, or manager-gate install.');
+  process.exit(1);
+}
 if (command === 'holdout') process.exit(await (await import('../lib/holdout.mjs')).runHoldoutCommand(process.argv.slice(3)));
 if (command === 'inbox') process.exit(await (await import('../lib/inbox.mjs')).runInboxCommand());
 if (command === 'watch') process.exit(await (await import('../lib/watch.mjs')).runWatchCommand(process.argv.slice(3)));

@@ -689,8 +689,9 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
     """Whether this tick should start a lap. A workflow without a launch gate always
     launches. With one, the tick first clears runs that never started and claims of runs
     that ended, then launches only when there is workable work and no lap is still
-    choosing its item, plus one lap per idle period for bookkeeping. Any failure to read
-    the board launches, as before the gate existed."""
+    choosing its item. Any failure to read the board launches, as before the gate
+    existed. Empty boards stay quiet unless an operator explicitly configures an idle
+    pick interval."""
     try:
         binding = json.loads((shared_root(root) / TRIGGER).read_text(encoding="utf-8"))["binding"]
         launch_config = binding["launch"]
@@ -718,6 +719,8 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
     try:
         listed = native_json(settings, source, ["workflow", "runs", "--limit", "100"], root)
         runs = [run for run in listed.get("runs", []) if run.get("workflow_name") == workflow]
+        # A loop tick owns only loop runs. Other workflows may contain uncommitted
+        # work and must never be abandoned by this gate.
         swept = sweep_stuck(root, settings, source, runs, write) | sweep_silent(root, settings, source, runs, write)
         ended = [run["id"] for run in runs if run.get("status") in ENDED]
         active = {run["id"] for run in runs if run.get("status") in ACTIVE} - swept
@@ -763,7 +766,7 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
     # later one loses the claim race (seen live). The next tick sees the first lap's claim.
     if workable and not choosing:
         return launch(f"workable {names}; no lap still choosing.")
-    idle = schedule_data.get("idle_pick_minutes", 60)
+    idle = schedule_data.get("idle_pick_minutes", 0)
     if not isinstance(idle, (int, float)) or isinstance(idle, bool) or idle < 0:
         raise ValueError("schedule.json idle_pick_minutes must be a number of minutes (0 turns it off)")
     if idle and not active and time.time() - state.get("last_launch", 0) >= idle * 60:
