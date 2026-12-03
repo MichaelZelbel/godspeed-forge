@@ -22,11 +22,27 @@ first story.
 
 ## Factory-owned workflow inputs
 
-Factory supplies `holdout=.factory/holdout/HOLDOUT.md` to `archon-loop`, `archon-manager` and
-`archon-holdouts`, and the project's `protected_paths` (from `harness/harness.config.json`) to
-`archon-loop` and `archon-merge-queue`, unless the caller supplies them. The holdout scenarios are
+Factory supplies `holdout=.factory/holdout/HOLDOUT.md` to `archon-manager` and `archon-holdouts`
+(never to `archon-loop`), and the project's `protected_paths` (from `harness/harness.config.json`)
+to `archon-loop` and `archon-merge-queue`, unless the caller supplies them. The holdout scenarios are
 read only by the `holdout-verifier` and `holdout-writer` agents; `.factory/hooks/holdout_fence.py`
 refuses every other agent.
+
+Hidden scenarios run once per release candidate, never per lap and never twice on one commit.
+- `archon-loop` never receives a `holdout` input: the consumer removes it whatever supplies it (a
+  caller's `--input`, `schedule.json` inputs, a baked `trigger.json`), so a lap's app check and
+  reviewer run no hidden scenario.
+- `archon-manager` receives `holdout_run`: a full 40-character commit SHA means "run every hidden
+  scenario once on this commit", `none` means "run no hidden scenario this pass". `holdout` itself is
+  still passed, for the holdout-writer. The consumer decides `holdout_run`. The release candidate is the
+  commit of the newest tag (by creator date, after a quiet `git fetch --tags`) matching
+  `schedule.json` `release_tags` (globs, default `["candidate/*", "v[0-9]*"]`), or a commit requested with
+  `python factory/consumer.py holdouts request <ref>` for a project that does not tag releases.
+- The ledger `.factory/holdout-runs.json` lists every commit already handed to a manager. A commit in
+  it is never handed again, so a second pass on the same commit gets `none`; a `holdout_run` a caller
+  supplies goes through the same ledger. The first use (and `schedule install`) seeds it with the
+  current newest candidate as "seeded at install, not run", so installing starts no burst of runs.
+  `python factory/consumer.py holdouts status` shows what the next pass would run and the ledger.
 
 ## Runtime and review evidence
 
@@ -49,13 +65,19 @@ Codex cannot run the workflow's inline agents (`holdout-verifier`, `holdout-writ
 fence hook is a Claude Code hook. A manager that runs on Codex therefore never starts `claude`
 for them, and never reads the scenario file itself. It runs
 
-    godspeed-forge holdout verify --scenarios <the holdout input> --brief-file <dispatch text>
+    godspeed-forge holdout verify --commit <the holdout_run SHA> --scenarios <the holdout input> --brief-file <dispatch text>
     godspeed-forge holdout write  --scenarios <the holdout input> --brief-file <dispatch text>
 
 The dispatch text says what the agent's instructions say the dispatcher names (target checkout,
 base commit, scope, runtime, evidence folder, known default-branch results; for the writer, why it
 is writing). The command starts one separate `codex exec` that carries the agent's instructions
 from `$ARTIFACTS_DIR/agents/`, so the scenarios stay in that process, and prints only the report
-lines. A line that quotes a scenario title is withheld. If Codex has reported its usage limit the
+lines. A line that quotes a scenario title is withheld. `verify` requires `--commit <40-hex sha>` (the
+manager's `holdout_run`) and keeps a ledger (`~/.archon/holdout-verified.json`, by the scenario file's
+real path and the commit): a second verify of the same scenarios on the same commit is refused with a
+one-line message naming when it ran, and exit code 4. `write` is not limited. The verifier is also told
+that if the shared setup every scenario needs fails (building or starting the app, the browser, a
+fixture or a login), it stops at once and reports every remaining scenario INCOMPLETE with that one
+cause instead of trying them one by one. If Codex has reported its usage limit the
 command exits with 3: report the scenarios as not run, never as passed, and never fall back to
 Claude. `FORGE_HOLDOUT_MODEL` names a model; unset, Codex uses its own default.

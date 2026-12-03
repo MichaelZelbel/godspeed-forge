@@ -21,3 +21,5 @@ harness/.results/
 secrets.json
 credentials.json
 .factory/schedule.json
+.factory/holdout-runs.json
+.factory/holdout-request.json

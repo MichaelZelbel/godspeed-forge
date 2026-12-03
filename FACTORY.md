@@ -27,3 +27,6 @@ fresh-environment evidence and open integration limits here after testing.
 Holdout agents on Codex: the manager runs `godspeed-forge holdout verify` and `godspeed-forge holdout write`
 (see `factory/WORKFLOW_POLICY.md`), never `claude`. The scenarios are read only by the Codex process that
 command starts.
+Hidden scenarios run once per release candidate: laps never get the `holdout` input, and the manager runs the
+scenarios only on the commit its `holdout_run` input names (`none` means run none). `verify` takes that commit
+as `--commit` and refuses a second run on the same commit (exit 4).
