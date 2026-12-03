@@ -43,6 +43,11 @@ Hidden scenarios run once per release candidate, never per lap and never twice o
   supplies goes through the same ledger. The first use (and `schedule install`) seeds it with the
   current newest candidate as "seeded at install, not run", so installing starts no burst of runs.
   `python factory/consumer.py holdouts status` shows what the next pass would run and the ledger.
+  A manager is launched with `consumer.py run archon-manager` (the host timer's command), which decides
+  `holdout_run` itself; a scheduled `archon-manager` trigger is decided at each `schedule fire` (not on
+  macOS, where Archon's own scheduler fires it). A commit is recorded when it is handed out, so a launch
+  that then fails does not get it again: ask for it with `holdouts request <ref>` after removing its
+  ledger line by hand.
 
 ## Runtime and review evidence
 

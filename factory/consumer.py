@@ -388,6 +388,16 @@ def holdout_ledger(root: Path) -> dict:
 
 
 def holdout_decision(root: Path, requested: str | None = None, *, record: bool = True) -> str:
+    """One decision at a time: two launches at once cannot both be handed the same commit."""
+    for _ in range(150):
+        with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
+            if held:
+                return decide_holdout_run(root, requested, record=record)
+        time.sleep(0.1)
+    raise ValueError("Another launch is still deciding holdout_run; try again")
+
+
+def decide_holdout_run(root: Path, requested: str | None, *, record: bool) -> str:
     """holdout_run for one manager pass: a full commit SHA to run every hidden scenario on once,
     or 'none'. A commit already in the ledger is never handed again, whoever asks for it."""
     ledger = holdout_ledger(root)
@@ -398,6 +408,8 @@ def holdout_decision(root: Path, requested: str | None = None, *, record: bool =
     if requested is not None:
         if not FULL_SHA.fullmatch(requested.strip().lower()):
             raise ValueError("holdout_run must be a full 40-character commit SHA or none")
+        if execute(["git", "cat-file", "-e", f"{requested.strip().lower()}^{{commit}}"], root).returncode:
+            raise ValueError("holdout_run names a commit this repository does not have")
         pending = (requested.strip().lower(), "caller")
     else:
         asked = read_json(shared_root(root) / HOLDOUT_REQUEST, {}).get("sha")
@@ -440,7 +452,7 @@ def holdouts(root: Path, args: list[str]) -> int:
         sha = checked(["git", "rev-parse", "--verify", f"{args[1]}^{{commit}}"], root).strip()
         path = shared_root(root) / HOLDOUT_REQUEST
         path.parent.mkdir(parents=True, exist_ok=True)
-        keep_local(root, HOLDOUT_RUNS, HOLDOUT_REQUEST)
+        keep_local(root, HOLDOUT_RUNS, HOLDOUT_REQUEST, ".factory/holdout.lock")
         path.write_text(json.dumps({"sha": sha, "ref": args[1], "at": time.strftime("%Y-%m-%dT%H:%M:%S")},
                                    indent=2) + "\n", encoding="utf-8")
         print(f"Hidden scenarios will run once on {sha} at the next manager pass (never twice on one commit).")
@@ -558,6 +570,8 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
         validate(settings, source, name)
         options = args[:args.index("--")] if "--" in args else args
         resuming = any(arg.split("=", 1)[0] == "--resume" for arg in options)
+        if resuming and name == "archon-loop":
+            args, _ = strip_inputs(args, {"holdout"})  # a lap never gets the holdout, resumed or not
         if not resuming:
             native += ["--workflow-source", str(source)]
             args = with_default_inputs(name, args, options, root)
