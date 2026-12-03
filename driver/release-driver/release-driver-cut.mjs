@@ -272,12 +272,38 @@ export async function devRecords(env, deps = {}) {
   const mod = await import(pathToFileURL(path.join(env.DEV_CHECKOUT, "scripts", "release", "staging.mjs")).href);
   const recordsEnv = { ...process.env, RELEASE_RECORDS_ROOT: env.DEV_CHECKOUT };
   const records = new mod.Records(recordsEnv);
+  // Older Records adapters return null for both a missing path and a failed blob read.
+  const read = records.read.bind(records);
+  records.read = rel => {
+    const text = read(rel);
+    if (text != null || !rel.endsWith("/scope-amendment.json")) return text;
+    const listed = spawnSync("git", ["-C", env.DEV_CHECKOUT, "ls-tree", "--full-tree", "origin/main", "--", rel], { encoding: "utf8" });
+    if (listed.status !== 0 || listed.stdout.trim()) throw new Error(`${rel} could not be read from the records repository's main`);
+    return null;
+  };
+  // The checkout's legacy Records listing can include descendants and non-regular entries.
+  records.ticketFiles = id => {
+    const dir = `releases/${id}/tickets/`;
+    const listed = spawnSync("git", ["-C", env.DEV_CHECKOUT, "ls-tree", "-z", "--full-tree", "origin/main", "--", dir], { encoding: "utf8" });
+    if (listed.status !== 0) throw new Error(`The tickets of ${id} could not be read from the records repository's main.`);
+    return listed.stdout.split("\0").flatMap(entry => {
+      const file = /^100(?:644|755) blob [a-f0-9]+\t([\s\S]+)$/.exec(entry)?.[1];
+      return file?.startsWith(dir) && file.endsWith(".md") && !file.slice(dir.length).includes("/") ? [file] : [];
+    });
+  };
   const write = records.write.bind(records);
   records.write = (files, message) => {
     recordsEnv.RECORDS_PUSH_TOKEN ||= (deps.token || recordsToken)(env);
     return write(files, message);
   };
   return records;
+}
+
+export function readDependencyScope(plan, records) {
+  return {
+    text: records.read(`releases/${plan.id}/scope-amendment.json`),
+    ticketNames: () => records.ticketFiles ? records.ticketFiles(plan.id) : (plan.tickets || releaseTicketFiles(plan.dir)),
+  };
 }
 
 // ---------------------------------------------------------------- one look's cut
@@ -292,7 +318,16 @@ export async function cutLook(env, ctx) {
   const fileOf = item => files.find(f => ticketItem(f) === item) || null;
   const records = ctx.records ? ctx.records : await devRecords(env);
   const rel = `releases/${plan.id}/scope-amendment.json`;
-  let existing = null; try { const t = records.read(rel); existing = t ? JSON.parse(t) : null; } catch (e) { record({ kind: "cut look failed", release: plan.id, why: `scope-amendment.json could not be read: ${String(e.message).slice(0, 200)}` }); return { dead, cutIssues: new Set(), wouldCut: [] }; }
+  let existing = null, dependencyScope;
+  try {
+    dependencyScope = readDependencyScope(plan, records);
+    existing = dependencyScope.text == null ? null : JSON.parse(dependencyScope.text);
+  } catch (e) {
+    const why = `scope-amendment.json could not be read: ${String(e.message).slice(0, 200)}`;
+    log(`${plan.id}: ${why}`);
+    record({ kind: "cut look failed", release: plan.id, why });
+    return { dead, cutIssues: new Set(), wouldCut: [] };
+  }
   const deferred = new Set((existing && existing.deferredTickets) || []);
   const issueOfFile = f => items[ticketItem(f)];
   const cutIssues = new Set([...deferred].map(issueOfFile).filter(Boolean));
@@ -324,10 +359,10 @@ export async function cutLook(env, ctx) {
   if (!toCut.length) {
     if (env.DRY) log(`${plan.version} cut: nothing to cut${deferred.size ? ` (already deferred: ${[...deferred].join(", ")})` : ""}; ${stageWords()}`);
     await ensureOnGitHub(env, ctx, existing, tickets, cutIssues);
-    return { dead, cutIssues, wouldCut: [] };
+    return { dead, dependencyScope, cutIssues, wouldCut: [] };
   }
   const rule = planCutRule(plan.plan);
-  const refuse = (key, why) => { if (perRelease(state, "cut_refused")[plan.id] !== key) { perRelease(state, "cut_refused")[plan.id] = key; record({ kind: "cut not made", release: plan.id, items: toCut.map(c => c.issue), why }); } log(`${plan.version} cut: would cut ${toCut.map(c => `#${c.issue}`).join(", ")}, but ${why}`); return { dead, cutIssues, wouldCut: toCut }; };
+  const refuse = (key, why) => { if (perRelease(state, "cut_refused")[plan.id] !== key) { perRelease(state, "cut_refused")[plan.id] = key; record({ kind: "cut not made", release: plan.id, items: toCut.map(c => c.issue), why }); } log(`${plan.version} cut: would cut ${toCut.map(c => `#${c.issue}`).join(", ")}, but ${why}`); return { dead, dependencyScope, cutIssues, wouldCut: toCut }; };
   if (!rule) return refuse(`norule:${plan.id}`, "the approved plan does not hold the rule \"an item that reaches a dead end leaves the release, the rest ships\"");
   if (existing && existing.decidedBy !== "release-driver") return refuse(`person:${plan.id}`, "the release's scope-amendment.json was written by a person, and the driver never rewrites his decision");
   if (!tickets.some(t => t.it && t.it.state === "CLOSED")) return refuse(`empty:${plan.id}`, "no ticket of the release is done, so a cut would leave nothing to ship");
@@ -339,24 +374,24 @@ export async function cutLook(env, ctx) {
     if (!state.factory_down || state.factory_down.why !== why) { state.factory_down = { since: (state.factory_down && state.factory_down.since) || iso(now), why }; record({ kind: "factory-down", release: plan.id, why, items: toCut.map(c => c.issue) }); }
     notify(`factory-down:${state.factory_down.since}`, `The factory that builds Godspeed is not working right now (${down[0]}), so Mission Control's release program is not moving any stuck item out of ${versionWords(plan.version)} until it works again.`, "The factory is not working");
     log(`${plan.version} cut: would cut ${toCut.map(c => `#${c.issue}`).join(", ")}, but the factory is down: ${why}`);
-    return { dead, cutIssues, wouldCut: toCut, factoryDown: down };
+    return { dead, dependencyScope, cutIssues, wouldCut: toCut, factoryDown: down };
   }
   delete state.factory_down;
   if (env.DRY) {
     if (facts) log(`${plan.version} cut: the factory is working (newest lap ${iso(Math.max(facts.lastLaunch || 0, facts.lastClaim || 0)).slice(0, 16).replace("T", " ")} UTC, no STOP or PAUSE, timer ${facts.timer || "?"}, Codex signed in, no allowance failure in ${FACTORY_QUIET_HOURS} hours, builder token made)`);
     log(`${plan.version} cut: would cut\n${toCut.map(c => `  ${show(c)}`).join("\n")}\n  then ${(() => { const after = tickets.filter(t => !deferred.has(t.file) && !toCut.some(c => c.issue === t.issue) && (!t.it || t.it.state === "OPEN")); return after.length ? `the rest would not stage yet: still open ${after.map(t => `#${t.issue}`).join(", ")}` : `every other ticket is closed, so auto-stage would stage the rest (${rest.map(t => `#${t.issue}`).join(", ")})`; })()}`);
     log(`  the amendment it would write:\n${JSON.stringify(amendment({ existing, plan, rule, cuts: toCut, now, repo: env.REPO }), null, 2)}`);
-    return { dead, cutIssues: new Set([...cutIssues, ...toCut.map(c => c.issue)]), wouldCut: toCut };
+    return { dead, dependencyScope, cutIssues: new Set([...cutIssues, ...toCut.map(c => c.issue)]), wouldCut: toCut };
   }
   const next = amendment({ existing, plan, rule, cuts: toCut, now, repo: env.REPO });
   let commit;
   try { commit = records.write({ [rel]: `${JSON.stringify(next, null, 2)}\n` }, `${plan.version}: ${toCut.map(c => c.file).join(", ")} move to the next release (release driver, the plan's dead-end rule)`); }
-  catch (e) { record({ kind: "cut failed", release: plan.id, items: toCut.map(c => c.issue), why: `scope-amendment.json could not be written: ${String(e.message).slice(0, 300)}` }); return { dead, cutIssues, wouldCut: toCut }; }
+  catch (e) { record({ kind: "cut failed", release: plan.id, items: toCut.map(c => c.issue), why: `scope-amendment.json could not be written: ${String(e.message).slice(0, 300)}` }); return { dead, dependencyScope, cutIssues, wouldCut: toCut }; }
   for (const c of toCut) { record({ kind: "cut", release: plan.id, item: c.issue, ticket: c.file, rule: c.dead.rule, what: c.dead.why, codeMerged: c.dead.codeMerged, commit: commit || null }); cutIssues.add(c.issue); }
   delete perRelease(state, "cut_refused")[plan.id];
   notify(`cut:${plan.id}:${next.deferredTickets.join(",")}`, cutSentence({ plan, cuts: next.deferredTickets.map(f => { const r = next.reasons[f] || {}; return { item: ticketItem(f), title: r.title, dead: { rule: r.rule } }; }), names: planItemNames(plan.plan) }), `Godspeed ${plan.version} ships without some items`);
   await ensureOnGitHub(env, ctx, next, tickets, cutIssues);
-  return { dead, cutIssues, wouldCut: toCut, commit };
+  return { dead, dependencyScope: { ...dependencyScope, text: JSON.stringify(next) }, cutIssues, wouldCut: toCut, commit };
 }
 // Every ticket the driver cut: one comment, the release label off, needs-owner on (again each look
 // until it holds, so a failed call is repaired by the next look).
@@ -384,7 +419,14 @@ function itemIssuesOf(plan) {
   for (const m of line.slice(line.indexOf("Issues:") + 7).matchAll(/(?:items?\s+)?(\d+)\s+#(\d+)/gi)) out[Number(m[1])] = Number(m[2]);
   return out;
 }
+export function releaseTicketFiles(dir) {
+  const tickets = path.join(dir, "tickets");
+  if (!fs.lstatSync(tickets).isDirectory()) throw new Error(`Not a ticket directory: ${tickets}`);
+  return fs.readdirSync(tickets, { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith(".md")).map(entry => entry.name).sort();
+}
+
 function ticketFilesOf(plan) {
   if (plan.tickets) return plan.tickets;
-  try { return fs.readdirSync(path.join(plan.dir, "tickets")).filter(f => f.endsWith(".md")).sort(); } catch { return []; }
+  try { return releaseTicketFiles(plan.dir); } catch { return []; }
 }

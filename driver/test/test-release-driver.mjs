@@ -6,6 +6,8 @@ import { compareVersions, pickPlan, itemIssues, releaseLabel, parseQuestions, st
   refsIssue, markerOf, pickPlans, excludedIssues, validReport, ownerNote, addHeading, liveClaim, driverTrail, planRelifts, reliftBody, run } from "../release-driver/release-driver.mjs";
 import { checkGh, checkPush, isProtected, GIT_SETTINGS, gitCommand } from "../release-driver/release-driver-guard.mjs";
 
+import { pickerDependencies } from "./release-dependencies-fixture.mjs";
+
 const HOUR = 3600 * 1000;
 const NOW = Date.parse("2026-11-15T14:00:00Z");
 const ago = h => new Date(NOW - h * HOUR).toISOString();
@@ -350,6 +352,91 @@ const report = {
   ],
 };
 const ai = async (e, c) => { aiCalls++; assert.ok(c.brief.includes(markerOf(c.runId))); return { code: 0, report, events: ev("/bin/bash -lc 'gh pr view 605'"), guard: JSON.stringify({ tool: "gh", args: "pr merge 605", why: "no merge" }) + "\n", runDir: "/w" }; };
+
+{
+  const re = { ...env, STATE_DIR: path.join(tmp, "dependencies") };
+  const id = "godspeed-2.0.0-beta.25-says-what-is-true";
+  const body = `Owner context\r\n* **Depends on:** [peer #609](https://github.com/${R}/issues/609), [#609](https://github.com/${R}/issues/609#issue-1), https://github.com/${R}/issues/609#609, #750\r\n`;
+  const issues = [609, 583, 900, 573, 596].map(number => ({
+    number, state: number === 596 ? "closed" : "open", body: number === 609 ? "" : body,
+    ...(number === 573 ? { pull_request: {} } : {}),
+  }));
+  const dep = issues[1];
+  const attempted = [];
+  const rule = "An item that reaches a dead end leaves the release, the rest ships.";
+  let failPatch = true, amendment = null;
+  const adapter = (args, input) => {
+    const [first, method, url] = args;
+    if (first !== "-X") {
+      const n = /\/issues\/(\d+)$/.exec(first)?.[1];
+      return n ? { ...issues.find(i => i.number === Number(n)) } : [];
+    }
+    const payload = JSON.parse(input);
+    assert.equal(method, "PATCH");
+    assert.match(url, /\/583$/);
+    assert.deepEqual(Object.keys(payload), ["body"]);
+    attempted.push(payload.body);
+    if (failPatch) { failPatch = false; throw new Error("patch refused"); }
+    dep.body = payload.body;
+    return {};
+  };
+  const deps = {
+    ...base, releases: () => [rel(id, PLAN + rule + "\n")],
+    records: { read: () => { if (amendment instanceof Error) throw amendment; return amendment; }, ticketFiles: () => ["01-peer.md"] },
+    gh: adapter, deadEnds: () => [], ai: async () => assert.fail("no AI needed"),
+    world: () => world({ items: issues.map(i => ({ ...i, state: i.state.toUpperCase(), title: `#${i.number}`,
+      updatedAt: ago(0), labels: i.number === 900 ? ["priority", "beta.25"] : [], prOnly: !!i.pull_request, prs: [] })) }),
+  };
+  const look = (extra = {}, overrides = {}) => run({ ...re, TRUSTED_LOGINS: ["builder[bot]"], ...extra }, { ...deps, ...overrides });
+  await look({ DRY: true });
+  assert.ok(logs.some(line => /would record same-release merge order on #583/.test(line)));
+  await look({}, { trustGh: () => { throw new Error("trust unavailable"); } });
+  const stateFile = path.join(re.STATE_DIR, "state.json");
+  const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  writeJ(stateFile, { ...state, halted: { why: "test halt" } });
+  await look();
+  writeJ(stateFile, state);
+  assert.equal(attempted.length, 0);
+  await look();
+  assert.equal(attempted.length, 1);
+  assert.equal(dep.body, body);
+  dep.body += "Intervening owner edit.\r\n";
+  await look();
+  await look();
+  assert.equal(attempted.length, 2, "one failed patch and one effective patch");
+  assert.match(dep.body, /^Owner context\r\n/);
+  assert.match(dep.body, /Merges after: #609 .*\r\nIntervening owner edit.\r\n$/);
+  assert.deepEqual(pickerDependencies(dep.body), [750]);
+  assert.ok(issues.slice(2).every(i => i.body === body), "unmapped issues, PR-only entries, and closed issues are untouched");
+  amendment = new Error("scope unreadable");
+  await look();
+  amendment = JSON.stringify({ amendments: [{ deferredTickets: ["01-peer.md"] }] });
+  await look();
+  assert.equal(attempted.length, 2, "unreadable or unsigned scope cannot authorize a PATCH");
+  amendment = JSON.stringify({ amendments: [{
+    release: id, version: "2.0.0-beta.25", decidedBy: "factory-driver", authority: "plan-rule", words: rule,
+    approvalRef: "the approved plan", deferredTickets: ["01-peer.md"], reasons: { "01-peer.md": "Its proof reached a dead end." },
+  }] });
+  await look();
+  assert.equal(attempted.length, 3);
+  assert.deepEqual(pickerDependencies(dep.body), [750, 609]);
+
+  amendment = null;
+  dep.body = attempted[1];
+  const newer = rel("godspeed-2.0.0-beta.26-overlapping",
+    `Repository: ${R}\nStatus: approved by Michael on 2026-11-16.\nIssues: item 1 #583\n`);
+  const releases = () => [...deps.releases(), newer];
+  await look({}, { releases });
+  await look({}, { releases });
+  assert.equal(attempted.length, 4, "only the newer approval restores the wait, once");
+  assert.deepEqual(pickerDependencies(dep.body), [750, 609]);
+
+  newer.plan = newer.plan.replace("2026-11-16", "2026-11-14");
+  await look({}, { releases });
+  await look({}, { releases });
+  assert.equal(attempted.length, 5, "a later approval takes precedence over the version number");
+  assert.deepEqual(pickerDependencies(dep.body), [750]);
+}
 
 // dry run: prints the brief, changes nothing
 let r = await run({ ...env, DRY: true }, { ...base, ai });

@@ -14,7 +14,7 @@ The Forge gives anyone who has Godspeed and a GitHub project a whole development
 
 - you plan a release in one sentence ("plan release my-app"),
 - [Cole Medin's AI software factory](https://github.com/coleam00/ai-software-factory) builds it,
-  one ticket at a time,
+  starting eligible tickets as build slots become available, and merging their changes one at a time,
 - the questions only you can answer reach your chat in plain words,
 - a finished release lands on your staging copy by itself,
 - and your "go" makes it public, while "take it back" returns the version before.
@@ -111,6 +111,18 @@ words. A small keeper puts the last good version back when an update goes wrong,
 from outside, so each can repair the other. The jobs that used to run on timers of their own (checking who may decide,
 asking you the product questions, watching that the hidden checks can run, keeping main green, planning and staging
 releases) are now steps of the driver.
+
+Open tickets in an approved release can build together when slots are available. An open prerequisite
+outside that release still holds its dependent ticket back. A `Merges after` note shows the intended
+merge order without blocking a build. Pull requests still land one at a time against current main.
+
+The driver can update dependency declarations on GitHub. To undo those edits, write a reason into
+`HOLD` in the configured keeper directory (`server.keeper_dir`), then stop `factory-driver.timer`.
+Wait for any active driver round and its trust pass to finish before editing issues. Use each issue’s
+edit history to restore only the affected declarations and keep subsequent edits. Check the history
+for edits made between the driver’s final read and update, since GitHub replaces the whole body.
+Once the intended driver version is in place and the issues are restored, remove `HOLD` and start
+the timer again.
 
 A release never stands still for an hour. Once its tickets are built, the driver keeps one clock for it, set by the
 release's own state: what the release step says about it, its stage and its staging record. Work it can check (a GitHub

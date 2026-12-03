@@ -109,6 +109,9 @@ assert.deepEqual(words.map(w => w.body), [T583], "the loop's own words: no claim
 const pw = { items: [{ number: 583, state: "OPEN", body: "Depends on: #700", comments: [{ createdAt: ago(1), author: { login: bot }, body: T583 }], prs: [] }, { number: 9, state: "CLOSED", comments: [{ createdAt: ago(1), author: { login: bot }, body: T583 }], prs: [] }] };
 assert.deepEqual(Object.keys(findPrereqs(pw)).map(Number).sort(), [652, 700], "the loop's newest words and a Depends on line; never from a closed item");
 
+pw.items[0].body += "\nDepends on: #701";
+assert.deepEqual(Object.keys(findPrereqs(pw, new Set([583, 652, 700]))).map(Number), [701], "mapped issue references from the body and loop comments fall away");
+
 // ---- the verifier could not observe
 assert.ok(verifierBlocked(T583), "the #583 triage: the fenced host's missing library");
 assert.ok(verifierBlocked("H-19 — blocks: Chromium closed before the first complete page observation."));

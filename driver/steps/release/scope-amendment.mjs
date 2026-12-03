@@ -19,13 +19,21 @@ import { cfg } from "./config.mjs";
 
 const PLAN_APPROVED = /^status:\s*approved\b/im;
 
-export function amendmentEntries(file) {
-  if (!file || typeof file !== "object") return [];
+export function amendmentEntries(file, problems) {
+  const invalid = () => problems?.push("scope-amendment.json has no valid ticket list");
+  if (!file || typeof file !== "object") {
+    invalid();
+    return [];
+  }
+  const flat = Array.isArray(file.deferredTickets);
+  const nested = Array.isArray(file.amendments);
+  if ((!flat && !nested) || ("deferredTickets" in file && !flat) || ("amendments" in file && !nested)) invalid();
   const out = [];
-  if (Array.isArray(file.deferredTickets)) out.push({ ...file, amendments: undefined });
-  if (Array.isArray(file.amendments)) {
+  if (flat) out.push({ ...file, amendments: undefined });
+  if (nested) {
     for (const a of file.amendments) {
-      if (a && typeof a === "object") out.push({ release: file.release, version: file.version, ...a, fromArray: true });
+      if (problems && !Array.isArray(a?.deferredTickets)) invalid();
+      else if (a && typeof a === "object") out.push({ release: file.release, version: file.version, ...a, fromArray: true });
     }
   }
   return out;
@@ -78,12 +86,12 @@ export function personProblem(e, { id, version }) {
 
 // -> {deferred: [file names that stand], byDriver: whether a driver entry stands, problems: [plain reasons for entries that do not]}
 // strictPerson false: a person's entry is taken as written (auto-stage; freeze checks it itself).
-export function readDeferrals(file, ctx, { strictPerson = true } = {}) {
+export function readDeferrals(file, ctx, { strictPerson = true, strictShape = false } = {}) {
   const deferred = [];
   const problems = [];
   let byDriver = false;
   const ticketNames = ctx.ticketNames.map((n) => path.basename(n));
-  for (const e of amendmentEntries(file)) {
+  for (const e of amendmentEntries(file, strictShape ? problems : undefined)) {
     // An entry in the array that names neither a person nor the driver (a typo in decidedBy) never stands.
     const problem = isDriverEntry(e) ? driverProblem(e, { ...ctx, ticketNames })
       : e.fromArray && !e.approvedBy ? "a scope amendment names no one who decided it"

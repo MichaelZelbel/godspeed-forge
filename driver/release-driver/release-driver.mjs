@@ -65,7 +65,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ownerLogin, isTrusted, blockerRefs, loopWords, capState, codexTrouble, TROUBLE_WORDS, secondCheck, codexJson, forgeArgv, tell, askMichael, pruneQuestions, trustLook, landingLook, genuineRelay, firstWithMarker, asManagerDecision, asQuestion, ownerHeaded, ownerOnlyReason, MANAGER_HEADING, KEEP_CHECKS_DECISION, technicalWords } from "./release-driver-owner-steps.mjs";
 import { isProtected as guardIsProtected, DECISION_BODY } from "./release-driver-guard.mjs";
-import { cutLook, routedToDeadEnd, factoryFacts, recordsToken } from "./release-driver-cut.mjs";
+import { readDeferrals } from "../steps/release/scope-amendment.mjs";
+import { installationEvidence } from "../steps/release/staging.mjs";
+import { cutLook, devRecords, readDependencyScope, routedToDeadEnd, factoryFacts, recordsToken, ticketItem } from "./release-driver-cut.mjs";
+import { rewriteReleaseDependencies } from "./release-dependencies.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOUR = 3600 * 1000;
@@ -178,13 +181,29 @@ export function excludedIssues(plan) {
   }
   return out;
 }
-export function readReleases(dir, autoStage = {}, only = null) { // `only`: a test on the directory name, so another product's plan is never opened
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory() && (!only || only.test(d.name))).map(d => {
-    const plan = path.join(dir, d.name, "plan.md"), st = path.join(dir, d.name, "staging.json");
-    let staging = null; try { staging = fs.existsSync(st) ? JSON.parse(fs.readFileSync(st, "utf8")) : null; } catch { staging = { status: "unreadable" }; }
-    const rs = ((autoStage && autoStage.releases) || {})[d.name] || null;
-    return { id: d.name, dir: path.join(dir, d.name), plan: fs.existsSync(plan) ? fs.readFileSync(plan, "utf8") : "", hasStaging: !!staging, staging, autoStage: rs, done: releaseDone(staging, rs) };
+export function readReleases(dir, autoStage = {}, only = null, onPlanError = null) {
+  let folders;
+  try { folders = fs.readdirSync(dir, { withFileTypes: true }); }
+  catch (e) { if (e.code === "ENOENT") return []; throw e; }
+  return folders.filter(d => d.isDirectory() && (!only || only.test(d.name))).map(d => {
+    const folder = path.join(dir, d.name);
+    const st = path.join(folder, "staging.json");
+    let staging = null, stagingPresent = true;
+    try { staging = JSON.parse(fs.readFileSync(st, "utf8")); }
+    catch (e) {
+      if (e.code === "ENOENT") stagingPresent = false;
+      else staging = { status: "unreadable" };
+    }
+    const rs = autoStage?.releases?.[d.name] || null;
+    let plan = "";
+    try { plan = fs.readFileSync(path.join(folder, "plan.md"), "utf8"); }
+    catch (e) {
+      if (e.code !== "ENOENT") {
+        if (!onPlanError) throw e;
+        onPlanError(d.name, e);
+      }
+    }
+    return { id: d.name, dir: folder, plan, hasStaging: !!staging, staging, stagingPresent, autoStage: rs, done: releaseDone(staging, rs) };
   });
 }
 
@@ -791,17 +810,120 @@ export function decisionTargets(item, world, created = []) {
 export const asDecision = (text) => asManagerDecision(text);
 // Prerequisites the loop's newest words (its last three comments: a later note must not hide them) name
 // for each release item, and "Depends on: #n" in its body; what is closed by now falls away when fetched.
-export function findPrereqs(world) {
+export function findPrereqs(world, planned = new Set()) {
   const out = {};
   for (const it of world.items || []) {
     if (it.state !== "OPEN") continue;
     const own = [it.number, ...(it.prs || []).map(p => p.number)];
     const words = loopWords([...(it.comments || []), ...(it.prs || []).filter(p => p.state === "OPEN").flatMap(p => p.comments || [])]);
     const text = [...words.map(w => w.body), ...String(it.body || "").split("\n").filter(l => /^\s*depends on:/i.test(l))].join("\n");
-    for (const n of blockerRefs(text, own)) if (!out[n]) out[n] = { of: it.number, why: "the loop's newest words on it" };
+    for (const n of blockerRefs(text, own)) if (!planned.has(n) && !out[n]) out[n] = { of: it.number, why: "the loop's newest words on it" };
   }
   return out;
 }
+export function releaseDependencyMembers(plan, { text, ticketNames }) {
+  const mapping = itemIssues(plan.plan);
+  const members = new Set(Object.values(mapping));
+  if (text == null) return members;
+  const files = ticketNames().map(file => path.basename(file)).filter(file => file.endsWith(".md"));
+  const { deferred, problems } = readDeferrals(JSON.parse(text), { ...plan, ticketNames: files }, { strictShape: true });
+  if (problems.length) throw new Error(problems.join(". "));
+  for (const file of deferred) {
+    const issue = files.includes(file) ? mapping[ticketItem(file)] : null;
+    if (!issue) throw new Error(`scope amendment names an unmapped ticket: ${file}`);
+    members.delete(issue);
+  }
+  return members;
+}
+
+export function dependencyPlans(releases, picks, repo, ambiguous) {
+  const repository = repo.toLowerCase();
+  const validRepo = value => typeof value === "string" && /^[\w.-]+\/[\w.-]+$/.test(value) ? value.toLowerCase() : null;
+  const cutoffs = releases.flatMap(plan => {
+    const version = releaseVersion(plan.staging?.version) || releaseVersion(plan.id);
+    const evidence = installationEvidence(plan.staging);
+    const stagedRepo = validRepo(plan.staging?.repository) || validRepo(planRepository(plan.plan));
+    if (!version || !plan.stagingPresent || evidence === "absent" || (stagedRepo && stagedRepo !== repository)) return [];
+    if (evidence === "unknown" || !stagedRepo) ambiguous(plan);
+    return [version];
+  });
+  return picks.filter(plan => !cutoffs.some(version => compareVersions(plan.version, version) <= 0));
+}
+
+export function assignDependencyReleases(scopes, checkout) {
+  const candidates = new Map();
+  const dates = new Map();
+  const assigned = new Map();
+  function approvedAt(plan) {
+    if (!dates.has(plan.id)) {
+      const status = /^\s*status:[ \t]*approved[^\r\n]*/im.exec(plan.plan)?.[0] || "";
+      const date = /\bon (\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z)?)/i.exec(status)?.[1];
+      let at = Date.parse(date);
+      if (!Number.isFinite(at) && checkout) {
+        const result = spawnSync("git", ["log", "--format=%cI", "-i", "-G", "^\\s*status:\\s*approved",
+          "origin/main", "--", `releases/${plan.id}/plan.md`], { cwd: checkout, encoding: "utf8", timeout: 15000 });
+        if (result.status === 0) at = Date.parse(result.stdout.trim().split("\n").at(-1));
+      }
+      dates.set(plan.id, at);
+    }
+    return dates.get(plan.id);
+  }
+  for (const [plan, members] of scopes) {
+    assigned.set(plan, new Set());
+    for (const issue of members) {
+      if (!candidates.has(issue)) candidates.set(issue, []);
+      candidates.get(issue).push(plan);
+    }
+  }
+  for (const [issue, plans] of candidates) {
+    // Records without comparable approval times use the existing release version order.
+    const dated = plans.length > 1 && plans.map(approvedAt).every(Number.isFinite);
+    const newest = plans.reduce((best, plan) => {
+      const order = (dated ? approvedAt(plan) - approvedAt(best) : 0)
+        || compareVersions(plan.version, best.version) || plan.id.localeCompare(best.id);
+      return order > 0 ? plan : best;
+    });
+    assigned.get(newest).add(issue);
+  }
+  return assigned;
+}
+
+export function recordDependencyResult(record, log, entry) {
+  try { record(entry); }
+  catch (e) { log(`could not record dependency result for ${entry.release}: ${e.message}`); }
+}
+
+export function reconcileReleaseDependencies(env, plan, items, planned, { gh, log, record }) {
+  const open = items.filter(i => i?.state?.toLowerCase() === "open" && !i.prOnly && !i.pull_request && planned.has(i.number));
+  const peers = new Set(open.map(i => i.number));
+  const changed = edit => edit.moved.length || edit.restored.length;
+  for (const item of open) {
+    const rewrite = issue => issue?.state?.toLowerCase() === "open" && !issue.pull_request && issue.number === item.number
+      ? rewriteReleaseDependencies(issue.body || "", peers, env.REPO, item.number, planned)
+      : { moved: [], restored: [] };
+    const url = `repos/${env.REPO}/issues/${item.number}`;
+    let entry;
+    try {
+      const candidate = rewrite(item);
+      if (!changed(candidate)) continue;
+      if (env.DRY) {
+        if (candidate.moved.length) log(`would record same-release merge order on #${item.number}`);
+        if (candidate.restored.length) log(`would restore outside prerequisites on #${item.number}`);
+        continue;
+      }
+      const edit = rewrite(gh([url]));
+      if (!changed(edit)) continue;
+      const { body, moved, restored } = edit;
+      gh(["-X", "PATCH", url, "--input", "-"], JSON.stringify({ body }));
+      entry = { kind: "same-release dependencies rewritten", moved, restored };
+    } catch (e) {
+      log(`could not update same-release dependencies on #${item.number}: ${e.message}`);
+      entry = { kind: "same-release dependency rewrite failed", why: String(e.message).slice(0, 200) };
+    }
+    recordDependencyResult(record, log, { ...entry, release: plan.id, item: item.number });
+  }
+}
+
 // After the freeze: what auto-stage could not finish for the release (D-419). -> [] or one entry
 export function stagingEntries(plan) {
   const rs = plan.autoStage, st = plan.staging;
@@ -824,7 +946,11 @@ export function stagingEntries(plan) {
 // Its own lock and state file (trust.json), so the two-minute timer (--trust-only) and a look never write
 // over each other. A failure keeps the cursor where it was and throws. -> {handled} | {busy} | {dry}
 export function trustPass(env, deps, now, record) {
-  if (env.DRY) return { dry: true };
+  const github = deps.trustGh || deps.gh || ((a, i) => gh(env, a, i));
+  if (env.DRY) {
+    deps.afterTrust?.(github);
+    return { dry: true };
+  }
   fs.mkdirSync(env.STATE_DIR, { recursive: true });
   const file = path.join(env.STATE_DIR, "trust.json"), lock = path.join(env.STATE_DIR, "trust.lock");
   try { if (now - fs.statSync(lock).mtimeMs > 30 * 60000) fs.rmSync(lock); } catch {}
@@ -832,8 +958,9 @@ export function trustPass(env, deps, now, record) {
   try { fd = fs.openSync(lock, "wx"); } catch (e) { if (e.code === "EEXIST") return { busy: true }; throw e; }
   try {
     const st = readJson(file, {});
-    const handled = trustLook(env, deps.trustGh || deps.gh || ((a, i) => gh(env, a, i)), st, now, record);
+    const handled = trustLook(env, github, st, now, record);
     writeJson(file, st);
+    deps.afterTrust?.(github);
     return { handled };
   } finally { fs.closeSync(fd); fs.rmSync(lock, { force: true }); }
 }
@@ -906,6 +1033,27 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
   const releases = deps.releases ? deps.releases() : readReleases(env.RELEASES_DIR, autoStage);
   const { picks, why: planWhy } = pickPlans(releases, env.REPO);
   if (!picks.length) { log(planWhy); state.last_look = { at: iso(now), why: planWhy }; save(); return { plan: null, why: planWhy }; }
+  const dependencyScopes = new Map();
+  const dependencyScopeFailed = (plan, e) => {
+    log(`could not read dependency scope for ${plan.id}: ${e.message}`);
+    recordDependencyResult(record, log, { kind: "dependency scope unreadable", release: plan.id, why: e.message });
+  };
+  let records = deps.records;
+  if (!state.halted && !trustFailed) {
+    const active = dependencyPlans(releases, picks, env.REPO, plan => {
+      log(`could not confirm installation for ${plan.id}`);
+      recordDependencyResult(record, log, { kind: "release installation ambiguous", release: plan.id });
+    });
+    if (active.length) {
+      try { records ||= await devRecords(env); }
+      catch (e) { for (const plan of active) dependencyScopeFailed(plan, e); }
+    }
+    if (records) for (const plan of active) {
+      try { dependencyScopes.set(plan, releaseDependencyMembers(plan, readDependencyScope(plan, records))); }
+      catch (e) { dependencyScopeFailed(plan, e); }
+    }
+  }
+  let dependencyAssignments = assignDependencyReleases(dependencyScopes, env.DEV_CHECKOUT);
   // Every approved release not yet on the owner's server is looked at, oldest first, in one look: one
   // lock, one AI-run budget (the gate counts every run), and at most one AI run per look.
   const claimedByOlder = new Set(); // priority issues and prerequisites an older release of this look already drives
@@ -958,7 +1106,7 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
     world = deps.world ? deps.world(plan, scope()) : fetchWorld(env, plan, scope());
     dropExcluded();
     for (let pass = 0; pass < 2; pass++) {
-      const found = findPrereqs(world);
+      const found = findPrereqs(world, planned);
       const fresh = Object.entries(found).filter(([n]) => !isExcluded(n) && !state.prereqs[plan.id][n] && !(world.items || []).some(i => i.number === Number(n) && i.scope === null));
       for (const [n, v] of fresh) { state.prereqs[plan.id][n] = { ...v, at: iso(now) }; record({ kind: "prerequisite found", release: plan.id, item: Number(n), what: `#${n} is something #${v.of} waits on (${v.why}); it is driven as part of the release` }); }
       for (const it of world.items || []) if (it.scope === "prerequisite" && it.state !== "OPEN") delete state.prereqs[plan.id][it.number]; // done
@@ -975,7 +1123,7 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
     let cut = { dead: new Map(), cutIssues: new Set() };
     if (!state.halted) {
       try {
-        cut = await cutLook(env, { plan, world, state, now, log, gh: ghw, records: deps.records, label: world.label || releaseLabel(plan.version),
+        cut = await cutLook(env, { plan, world, state, now, log, gh: ghw, records, label: world.label || releaseLabel(plan.version),
           decisions: deps.allDecisions ? deps.allDecisions() : readDecisions(decisionsFile, 1000000),
           record: e => record(e), notify,
           factory: deps.factory || (() => factoryFacts(env, { now, world, mint: () => mintToken(env) })),
@@ -987,6 +1135,15 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
         for (const [n, v] of Object.entries(state.prereqs[plan.id] || {})) if (v && gone(Number(v.of))) delete state.prereqs[plan.id][n];
       }
       save();
+    }
+    if (!state.halted && dependencyScopes.has(plan) && cut.dependencyScope) {
+      if (cut.commit) {
+        try { dependencyScopes.set(plan, releaseDependencyMembers(plan, cut.dependencyScope)); }
+        catch (e) { dependencyScopes.delete(plan); dependencyScopeFailed(plan, e); }
+        dependencyAssignments = assignDependencyReleases(dependencyScopes, env.DEV_CHECKOUT);
+      }
+      const members = dependencyAssignments.get(plan);
+      if (members) reconcileReleaseDependencies(env, plan, world.items || [], members, { gh: ghw, log, record });
     }
     // a priority issue or prerequisite an older release of this look already drives is driven once, by it
     world.items = (world.items || []).filter(i => !i.scope || !claimedByOlder.has(i.number));

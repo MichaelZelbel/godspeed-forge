@@ -1,4 +1,4 @@
-// test cases: 35
+// test cases: 36
 import "./settings-fixture.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,6 +9,9 @@ import { spawnSync } from "node:child_process";
 import * as P from "../../../steps/release/auto-plan.mjs";
 import * as A from "../../../steps/release/auto-stage.mjs";
 import { PRODUCT_REPO } from "../../../steps/release/staging.mjs";
+
+import { canBuild, pickerDependencies } from "../../release-dependencies-fixture.mjs";
+import { bracketReference, rewriteReleaseDependencies } from "../../../release-driver/release-dependencies.mjs";
 
 const REPO = PRODUCT_REPO;
 const plan = ({ version = "2.0.0-beta.26", status = "approved by Michael on 2026-11-16", issues = "item 1 #679, 2 #590, 3 #667", notDo = "- Contract switching (#379), one home (#90): each still needs Michael's answer.\n- The factory's Telegram questions (#600).", repo = REPO } = {}) =>
@@ -228,7 +231,7 @@ test("the composed plan is approved by the standing decision and readable by aut
 
 test("every ticket gets its first line and the Blocks line in its invariants", () => {
   const t = P.ticketText({ version: "2.0.0-beta.27", item: item(4, { depends_on: "item 2." }), repo: REPO, issue: 679 });
-  assert.ok(t.startsWith(`Ticket for 2.0.0-beta.27 (plan item 4). Size: light. Depends on: item 2. Repository: ${REPO}. Issue: #679.\n\n## Problem`));
+  assert.ok(t.startsWith(`Ticket for 2.0.0-beta.27 (plan item 4). Size: light. Repository: ${REPO}. Issue: #679.\nDepends on: item 2\n\n## Problem`));
   assert.ok(P.section(t, "Invariants").includes(P.BLOCKS_LINE));
   assert.ok(t.indexOf(P.BLOCKS_LINE) < t.indexOf("## Acceptance"));
   assert.equal(P.withBlocksLine(P.withBlocksLine(BODY())), P.withBlocksLine(BODY()), "added once");
@@ -309,13 +312,17 @@ function world({ staged = ready("2.0.0-beta.26"), codexOut = GOOD(), proposed = 
         issues.push(made);
         return { number: made.number };
       }
+      const n = /\/issues\/(\d+)$/.exec(p)?.[1];
+      const current = issues.find(i => i.number === Number(n));
+      if (method === "GET" && current) return { ...current };
+      if (method === "PATCH" && current) Object.assign(current, body);
       return {};
     },
     comments: async () => [],
     ensureLabel: async (name) => calls.labels.push(name),
     notify: (n) => calls.notices.push(n),
   };
-  return { ctx, files, calls, log, state, tick: (ms) => (now += ms) };
+  return { ctx, files, calls, log, state, issues, tick: (ms) => (now += ms) };
 }
 
 test("the full look: it adopts the proposed beta.27, files it in place, and tells him once", async () => {
@@ -438,6 +445,273 @@ test("a new issue is opened for an item without one, and a crash in the filing r
   assert.equal(w.calls.codex.length, 1);
   assert.equal(w.calls.gh.filter((c) => c.method === "POST" && /\/issues$/.test(c.p)).length, 1);
   assert.match(w.calls.commits[0].changes["releases/godspeed-2.0.0-beta.27-sees-it-through/plan.md"], /Issues: item 1 #679, 2 #590, 3 #9\d\d/);
+});
+
+test("same-release dependencies become merge notes during filing and outside blockers remain effective", async () => {
+  const out = GOOD();
+  out.items = [
+    item(1, { issue: "new", depends_on: "item 2 / item 3 and #888 (context #679)", body: BODY("- **Depends on:** #679\n\n") }),
+    item(2, { issue: "new", sources: ["#697"], depends_on: "nothing (see #30 for background)" }),
+    item(3, { issue: "new", sources: ["deferred:02-chat-says-refused-key.md"], depends_on: "#679&item 2 and #888, then see #30 for background", body: BODY(`- **Depends on:** [peer #679](https://github.com/${REPO}/issues/679), [#679](https://github.com/${REPO}/issues/679#issue-1), https://github.com/${REPO}/issues/679#679, #777\n\n`) }),
+    item(4),
+  ];
+  const w = world({ codexOut: out });
+  const originalGh = w.ctx.gh;
+  let failPatch = true;
+  w.ctx.gh = (method, url, body) => {
+    if (method === "PATCH" && failPatch) {
+      failPatch = false;
+      throw new Error("patch refused");
+    }
+    const result = originalGh(method, url, body);
+    if (method === "POST" && url.endsWith("/issues") && result.number === 901) {
+      w.issues.find(i => i.number === 901).body += "Owner edit.\n";
+    }
+    return result;
+  };
+  await assert.rejects(P.autoPlan(w.ctx), /patch refused/);
+  assert.equal(w.calls.gh.filter(c => c.p.endsWith("/labels")).length, 0);
+  const [trigger] = Object.values(w.state.triggers);
+  trigger.opened = {};
+  assert.equal((await P.autoPlan(w.ctx)).outcome, "started", w.log.join("\n"));
+  const creates = w.calls.gh.filter(c => c.method === "POST" && c.p.endsWith("/issues"));
+  assert.equal(creates.length, 3);
+  const [first, second, third] = creates.map(c => c.body.body);
+  assert.match(first, /Merges after: plan item 2 /);
+  assert.match(first, /Merges after: plan item 3 /);
+  assert.match(first, /^Depends on: #888/m);
+  assert.match(first, /Merges after: #679 /);
+  assert.deepEqual(pickerDependencies(third), [888, 777]);
+  assert.deepEqual(pickerDependencies(second), []);
+  assert.match(second, /^Dependency context: nothing \(see #30 for background\)$/m);
+  assert.match(third, /^Depends on: #888$/m);
+  assert.match(third, /^Dependency context: then see #30 for background$/m);
+  assert.match(third, /Merges after: #902 /);
+  assert.equal(third.match(/Merges after: #679 /g).length, 1);
+  const patch = w.calls.gh.find(c => c.method === "PATCH");
+  assert.ok(patch && w.calls.gh.indexOf(patch) < w.calls.gh.findIndex(c => c.p.endsWith("/labels")));
+  assert.match(patch.body.body, /Merges after: #902 /);
+  assert.match(patch.body.body, /Merges after: #903 /);
+  assert.match(patch.body.body, /<!-- auto-plan:.*:item-1 -->\nOwner edit\./);
+  const open = new Set([30, 679, 901, 902, 903, 777, 888]);
+  assert.deepEqual([patch.body.body, second, third].map(body => canBuild(body, open)), [false, true, false]);
+  open.delete(888);
+  assert.deepEqual([patch.body.body, second, third].map(body => canBuild(body, open)), [true, true, false]);
+  open.delete(777);
+  assert.equal(canBuild(third, open), true);
+  const final = Object.values(w.calls.commits[0].changes).find(body => body?.includes("plan item 1). Size:"));
+  assert.match(final, /Merges after: #902 /);
+  assert.match(final, /Merges after: #903 /);
+  assert.deepEqual(pickerDependencies(final), [888]);
+
+  const source = "Before\r\n- **Depends on:** #679, other/repo#679, #777 (owner context)\r\nMerges after: #679 (same release, builds now)\r\nAfter";
+  const rewrite = body => rewriteReleaseDependencies(body, new Set([679, 901]), REPO, 901);
+  const changed = rewrite(source);
+  assert.equal(changed.body, source.replace("** #679, ", "** ").replace("builds now)", "builds now) <!-- forge:release-dependency:#679 -->"));
+  assert.deepEqual(pickerDependencies(changed.body), [679, 777]);
+  assert.deepEqual(rewrite(changed.body), { body: changed.body, moved: [], restored: [] });
+  const cut = rewriteReleaseDependencies(changed.body, new Set(), REPO, 901, new Set([901]));
+  assert.deepEqual(pickerDependencies(cut.body), [679, 777, 679]);
+  assert.deepEqual(cut.restored, [679]);
+  const linked = rewrite(`Depends on: [#679](https://github.com/${REPO}/issues/679), [#679](https://github.com/other/repo/issues/679)`);
+  assert.deepEqual(pickerDependencies(linked.body), [679]);
+  assert.match(linked.body, /\[#679\]\(https:\/\/github\.com\/other\/repo\/issues\/679\)/);
+  const outsideLinks = [
+    "[#679](<https://github.com/other/repo/issues/679>)",
+    "[#679]( https://github.com/other/repo/issues/679 )",
+    `[#679](https://example.com/?next=https://github.com/${REPO}/issues/679)`,
+    `[other/repo#679](https://github.com/${REPO}/issues/679)`,
+    "[#679](https://github.com/other/repo/issues/679)",
+    "[#679](https://github.com/other/repo/issues/679 (outside))",
+    "[#679](<https://github.com/other/repo/issues/679> (outside))",
+    "[escaped \\] #679](https://github.com/other/repo/issues/679)",
+    "[nested [#679]](https://github.com/other/repo/issues/679)",
+    "[![#679](badge.svg)](https://github.com/other/repo/issues/679)",
+    "![#679](https://github.com/other/repo/issues/679)",
+    "[#679](https://github.com/other/repo/issues/679?q=(a(b)))",
+    "[#679](/other/repo/issues/679)",
+    "other/repo#679",
+  ];
+  for (const ref of outsideLinks) {
+    const result = rewrite(`- **Depends on:** ${ref}, #679, #777`);
+    assert.deepEqual(pickerDependencies(result.body), [679, 777], ref);
+    assert.deepEqual(result.moved, [679], ref);
+    assert.ok(result.body.includes(ref), ref);
+    assert.equal(canBuild(result.body, new Set([679])), false, ref);
+  }
+  const localLink = rewrite(`Depends on: [#679]( <https://github.com/${REPO}/issues/679> "peer" ), #777`);
+  assert.deepEqual(pickerDependencies(localLink.body), [777]);
+  for (const destination of [`/${REPO}/issues/679`, `//github.com/${REPO}/issues/679`]) {
+    const result = rewrite(`Depends on: [#679](${destination}), #777`);
+    assert.deepEqual(pickerDependencies(result.body), [777], destination);
+    assert.equal(canBuild(result.body, new Set([679])), true, destination);
+  }
+  const localWithOutsideTitle = rewrite(`Depends on: [#679](https://github.com/${REPO}/issues/679 "other/repo#679"), #777`);
+  assert.deepEqual(localWithOutsideTitle.moved, [679]);
+  assert.deepEqual(pickerDependencies(localWithOutsideTitle.body), [679, 777]);
+  const local = `https://github.com/${REPO}/issues/679`;
+  for (const label of ["#679", "#679 (release peer)", "release peer #679"]) {
+    const bracketed = `Depends on: [${label}], #777`;
+    const bracketedLocal = rewrite(bracketed);
+    assert.deepEqual(bracketedLocal.moved, [679]);
+    assert.deepEqual(pickerDependencies(bracketedLocal.body), [777]);
+    assert.equal(canBuild(bracketedLocal.body, new Set([679, 777])), false);
+    assert.equal(canBuild(bracketedLocal.body, new Set([679])), true);
+    const inlineForeign = `Depends on: [${label}](https://github.com/other/repo/issues/679), #777`;
+    assert.equal(rewrite(inlineForeign).body, inlineForeign);
+    for (const space of [" ", "\n  "]) {
+      const bracketedForeign = `${bracketed}\n\n[${label}]:${space}https://github.com/other/repo/issues/679`;
+      assert.equal(rewrite(bracketedForeign).body, bracketedForeign);
+      assert.equal(canBuild(bracketedForeign, new Set([679])), false);
+    }
+  }
+  for (const [ref, definition, keepsWait] of [
+    ["[#679][outside]", "[outside]: https://github.com/other/repo/issues/679", true],
+    ["[#679][]", "[#679]: https://github.com/other/repo/issues/679", true],
+    ["[peer #679][local]", `[local]: ${local}`, false],
+    ["[peer #679][]", `[peer #679]: ${local}`, false],
+    ["[peer #679]", `[peer #679]: ${local}`, false],
+    ["[#679, #777]", "", false],
+    [`[#679](${local} "https://github.com/other/repo/issues/888#679")`, "", true],
+    ["<https://github.com/other/repo/issues/888?q=(test)#679>", "", true],
+    ["[#679](https&colon;&sol;&sol;github.com/other/repo/issues/888)", "", true],
+    [String.raw`[#679](https\://github.com/other/repo/issues/888)`, "", true],
+  ]) {
+    const result = rewrite(`Depends on: ${ref}\n\n${definition}`);
+    assert.equal(pickerDependencies(result.body).includes(679), keepsWait, ref);
+    if (ref.startsWith("[#679,")) assert.deepEqual(pickerDependencies(result.body), [777]);
+  }
+  const nested = `[`.repeat(10000) + "#679" + `]`.repeat(10000);
+  assert.deepEqual(pickerDependencies(rewrite(`Depends on: [${nested}](${local})`).body), []);
+
+  const localWithOutsideImage = rewrite(`Depends on: [#679 ![#679](https://github.com/other/repo/issues/679)](/${REPO}/issues/679), #777`);
+  assert.deepEqual(localWithOutsideImage.moved, [679]);
+  assert.deepEqual(pickerDependencies(localWithOutsideImage.body), [679, 777]);
+  for (const saved of [
+    "Merges after: #679 (same release, builds now) <!-- forge:release-dependency -->",
+    "Build order guidance <!-- forge:release-dependency:#679 -->",
+  ]) {
+    assert.deepEqual(pickerDependencies(rewriteReleaseDependencies(saved, new Set(), REPO, 901, new Set([901])).body), [679]);
+    assert.equal(rewriteReleaseDependencies(saved, new Set(), REPO, 901, new Set([679, 901])).body, saved);
+  }
+  const restore = body => rewriteReleaseDependencies(body, new Set(), REPO, 901, new Set([901]));
+  for (const marker of ["<!-- forge:release-dependency -->", "<!-- forge:release-dependency:#679 -->"]) {
+    const edited = "Coordinate with #30 first. Merges after: #679 (same release, builds now) — keep the shim";
+    const result = restore(`${edited} ${marker}\r\nDepends on: #679`);
+    assert.equal(result.body, `${edited}\r\nDepends on: #679`);
+    assert.deepEqual(restore(result.body), { body: result.body, moved: [], restored: [] });
+  }
+  const legacyUnknown = "Depends on: #777 <!-- forge:release-dependency -->";
+  assert.equal(restore(legacyUnknown).body, legacyUnknown);
+  const numberedEdit = restore("Depends on: #777 <!-- forge:release-dependency:#679 -->");
+  assert.equal(numberedEdit.body, "Depends on: #777\nDepends on: #679");
+  const firstNote = "Merges after: #679 (same release, builds now)";
+  const secondNote = "Merges after: #680 (same release, builds now)";
+  for (const [first, second] of [
+    ["<!-- forge:release-dependency:#679 -->", "<!-- forge:release-dependency:#680 -->"],
+    ["<!-- forge:release-dependency -->", "<!-- forge:release-dependency:#680 -->"],
+    ["<!-- forge:release-dependency:#679 -->", "<!-- forge:release-dependency -->"],
+    ["<!-- forge:release-dependency -->", "<!-- forge:release-dependency -->"],
+  ]) {
+    const joined = `${firstNote} ${first} ${secondNote} ${second} — keep the shim`;
+    const result = restore(joined);
+    assert.deepEqual(pickerDependencies(result.body), [679, 680]);
+    assert.match(result.body, /keep the shim/);
+    const partial = rewriteReleaseDependencies(joined, new Set(), REPO, 901, new Set([679, 901]));
+    assert.deepEqual(pickerDependencies(partial.body), [680]);
+    assert.deepEqual(pickerDependencies(restore(partial.body).body), [679, 680]);
+  }
+  const filedCut = rewriteReleaseDependencies(patch.body.body, new Set(), REPO, 901, new Set([901]));
+  assert.deepEqual(pickerDependencies(filedCut.body), [888, 902, 903, 679], "filed and finalized waits are restored");
+  const explicitCut = rewriteReleaseDependencies(third, new Set(), REPO, 903, new Set([903]));
+  assert.deepEqual(pickerDependencies(explicitCut.body), [888, 679, 902, 777], "resolved header waits are restored");
+  assert.equal(canBuild(explicitCut.body, new Set([679])), false);
+  assert.equal(canBuild(explicitCut.body, new Set([30])), true, "background references remain advisory");
+  const peers = new Set([10, 11]);
+  const rewriteTicket = body => rewriteReleaseDependencies(body, peers, REPO, 11);
+  const foreign = "https://github.com/other/repo/issues/10";
+  const localPeer = `https://github.com/${REPO}/issues/10`;
+  // Rows use both filing paths: the planner field and authored declarations in the body.
+  for (const [refs, definition, before, after, advisory] of [
+    ["[#10], #30", "", [10, 30], [30]],
+    ["[#10 (release peer)], #30", "", [10, 30], [30]],
+    ["[release peer #10], #30", "", [10, 30], [30]],
+    ["[release peer #10][], #30", "", [10, 30], [30]],
+    ["#10, [#30 (outside approval)]", "", [10, 30], [30]],
+    ["[release peer][#10], #30", "[#10]: " + localPeer, [10, 30], [30]],
+    ["[release peer][#10], #30", "[#10]: " + foreign, [10, 30], [10, 30]],
+    ["[release peer][#10 and #30], #40", "[#10 and #30]: " + localPeer + "#50", [10, 30, 40], [30, 40]],
+    ["[#10 (release peer)]", "", [10], []],
+    ["[release peer #10][], #30", "[release peer #10]: " + foreign, [10, 30], [10, 30]],
+    ["[release peer #10](" + foreign + "), #30", "", [10, 30], [10, 30]],
+    ["nothing (see #30 for background)", "", [], [], true],
+  ]) {
+    const bracketAt = refs.indexOf("[");
+    const reference = bracketAt < 0 ? null : bracketReference(refs, bracketAt);
+    const example = "[" + (reference?.name ?? "unused") + "]: " + foreign;
+    const foreignWaits = reference?.name && refs.slice(bracketAt, reference.end).includes("#10") ? before : after;
+    const fenced = "\x60\x60\x60";
+    const withExample = wrapper => [wrapper + (definition ? "\n\n" + definition : ""), after];
+    const withUnclosedExample = wrapper => [(definition ? definition + "\n\n" : "") + wrapper, after];
+    const cases = [
+      [definition, after, "original"],
+      [...withExample(fenced + "md\n" + example + "\n" + fenced), "backtick fence"],
+      [...withExample("~~~~md\n~~~\n" + example + "\n~~~~"), "tilde fence"],
+      [...withUnclosedExample(fenced + "md\n" + example), "unclosed backtick fence"],
+      [...withUnclosedExample("~~~md\n" + example), "unclosed tilde fence"],
+      [...withExample("## Example\n\n    " + example), "indented code"],
+      [...withExample("## Example\n\n\t" + example), "tab-indented code"],
+      [...withExample("<div>\n" + example + "\n</div>"), "HTML block"],
+      [...withExample("<custom-block data-test='1'>\n" + example + "\n</custom-block>"), "custom HTML block"],
+      [...withExample("<pre>\n\n" + example + "\n\n</pre>"), "raw HTML block"],
+      [...withExample("<!--\n\n" + example + "\n\n-->"), "HTML comment"],
+      [...withExample("> > " + fenced + "md\n> > " + example), "unclosed nested quote fence"],
+      [...withExample("> <!--\n> " + example + "\n> -->"), "quoted comment"],
+      [...withExample(">     " + example), "quoted indented code"],
+      [...withExample("- ~~~md\n  " + example + "\n  ~~~"), "list fence"],
+      [...withExample("Example paragraph\n" + example), "paragraph continuation"],
+      [example, foreignWaits, "actual definition"],
+      ["> " + example, foreignWaits, "actual quoted definition"],
+      ["> " + example.replace(": ", ":\n>   "), foreignWaits, "quoted definition with a continued destination"],
+      ["- " + example, foreignWaits, "actual list definition"],
+    ];
+    for (const [markdown, after, kind] of cases) {
+      const context = refs + " — " + kind;
+      const declaration = "Depends on: " + (advisory ? "nothing" : refs);
+      const existing = declaration + "\n\n" + markdown;
+      assert.deepEqual(pickerDependencies(existing), before, context);
+      const ticket = { version: "0.3.6", repo: REPO, issue: 11, issues: { 1: 10, 2: 11 } };
+      const filed = P.ticketText({ ...ticket, item: item(2, { depends_on: refs, body: markdown }) });
+      const authored = P.ticketText({ ...ticket, item: item(2, { body: existing }) });
+      for (const [path, body] of [["planner field", filed], ["authored body", authored], ["reconciliation", rewriteTicket(existing).body]]) {
+        const check = context + " — " + path;
+        assert.deepEqual(pickerDependencies(body), after, check);
+        assert.deepEqual(rewriteTicket(body), { body, moved: [], restored: [] }, check);
+        for (const issue of before) {
+          assert.equal(canBuild(body, new Set([issue])), !after.includes(issue), check);
+        }
+        if (refs === "[#10 (release peer)]" && !after.includes(10)) {
+          assert.match(body, /^Dependency context: \(release peer\)$/m);
+        }
+        if (refs === "[release peer #10][], #30" && !after.includes(10)) {
+          assert.match(body, /^Depends on: release peer, #30$/m);
+        }
+        if (refs === "[release peer][#10], #30" && definition.endsWith(localPeer) && !after.includes(10)) {
+          assert.ok(body.includes(`[release peer](<${localPeer}>), #30`), body);
+          assert.ok(body.includes(definition), body);
+        }
+      }
+      if (advisory) assert.match(filed, /Dependency context: nothing \(see #30 for background\)/);
+      if (before.includes(10) && !after.includes(10)) {
+        assert.match(filed, /Merges after: #10 \(same release, builds now\)/);
+        assert.equal(canBuild(P.ticketText({ ...ticket, item: item(1) }), new Set([10])), true);
+      }
+    }
+  }
+  const advisory = P.ticketHeader({ version: "0.3.6", item: item(1, { depends_on: "see the rollout (item 2, #679)" }), repo: REPO, issues: { 1: 901, 2: 679 } });
+  assert.match(advisory, /see the rollout \(item 2, #679\)/);
+  assert.deepEqual(pickerDependencies(advisory), []);
+  assert.doesNotMatch(advisory, /Merges after/);
 });
 
 // ---------- the record commit ----------
