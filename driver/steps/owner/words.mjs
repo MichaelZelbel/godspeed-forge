@@ -52,6 +52,7 @@ export const goWords = {
   nothing: repository => `Nothing of ${N(repository)} is waiting for your go right now.`,
   building: (repository, version) => `${N(repository)} ${version} is still being built, so there is nothing to make public yet.`,
   checking: (repository, version) => `${N(repository)} ${version} is still being checked, so there is nothing to make public yet.`,
+  stagingFailed: (repository, version) => `I kept ${N(repository)} ${version} from going public because the preview deployment failed. Ask me to plan a fix before trying again.`,
   moved: (repository, version) => `I did not make ${N(repository)} ${version} public: it changed after it was put up to try, so it has to be tried again first.`,
   tagElsewhere: (repository, version) => `I did not make ${N(repository)} ${version} public: GitHub already has a version ${version} that is something else.`,
   publicStepFailed: (repository, version, cause = "") => `I did not make ${N(repository)} ${version} public: the project's own public step failed, so nothing changed on GitHub.${cause ? ` It said: ${cause}` : ""} Say go again once it is fixed.`,

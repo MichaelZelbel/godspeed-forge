@@ -178,8 +178,8 @@ export const saveRelease = (state, record) => writePrivate(path.join(forgePaths(
 
 // The release the Forge is working on for a repository: the newest approved one not yet public or given up.
 // filing: its issues are being filed; building: the factory builds them; checking: frozen, its checks run;
-// checked: its checks passed, it is being put up to try; staged: it waits for the owner's go; failed: its checks
-// (or its staging copy) failed, and only a go with the owner's reason makes it public.
+// checked: its checks passed, it is being put up to try; staged: it waits for the owner's go.
+// failed: its checks or preview failed. A failed preview blocks publication.
 export const ACTIVE = new Set(["filing", "building", "checking", "checked", "staged", "failed"]);
 // Whether this server holds the App details setup saved for a repository (a cheap look, no GitHub).
 export const hasAppDetails = (state, repository) => ["builder", "release"].every(role => fs.existsSync(path.join(forgePaths(state).credentialDir(repository), `${role}-app.json`)));
