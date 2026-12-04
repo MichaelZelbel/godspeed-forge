@@ -263,6 +263,120 @@ export function stuckSet(world, { now, idleHours = 3, productChoices = {}, reaut
   return { stuck, waiting, working };
 }
 
+// A disposition is read only from a Markdown table's action column. Missing or
+// malformed dispositions leave the review unreadable, even if another review had a table.
+function reviewBlockers(body) {
+  const cells = line => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(cell => cell.trim());
+  let fence = "";
+  const lines = body.split(/\r?\n/).map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!fence && marker) { fence = marker[1]; return ""; }
+    if (!fence) return line;
+    if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = "";
+    return "";
+  });
+  const counts = [];
+  for (let i = 1; i < lines.length; i++) {
+    const delimiter = cells(lines[i]);
+    if (delimiter.length < 2 || !delimiter.every(cell => /^:?-{3,}:?$/.test(cell))) continue;
+    const header = cells(lines[i - 1]);
+    const action = header.findIndex(cell => /^(?:action|disposition|status|verdict)$/i.test(cell));
+    if (action === -1 || header.length !== delimiter.length) continue;
+    const rows = [];
+    while (i + 1 < lines.length && lines[i + 1].includes("|")) rows.push(cells(lines[++i]));
+    if (!rows.length || rows.some(row => row.length !== header.length)) return null;
+    const actions = rows.map(row => row[action].replace(/[*`]/g, "").toLowerCase());
+    if (actions.some(value => !/^(?:blocks|accepted|rechecked|pre-existing|issue(?:\s+#[1-9]\d*)?)$/.test(value))) return null;
+    counts.push(actions.filter(value => value === "blocks").length);
+  }
+  return counts.length === 1 ? counts[0] : null;
+}
+
+const progressMarker = "review-progress:";
+const sentBackReview = /^\s*Loop review:\s*sent back\b/i;
+const needsOwnerReview = /^\s*Loop review:\s*needs owner\b/i;
+
+const loopClaim = /^\s*Loop claim(?::| released\b| withdrawn\b)\s*(?:[^\n]*?\s)?run ([0-9a-f-]{8,})\b/i;
+const withdrawnClaim = /^\s*Loop claim withdrawn\b/i;
+const capReset = /\bcount attempts and `?(?:Loop review:\s*)?send-backs`? only from this comment\b/i;
+const ownerHold = /\?|\b(?:owner (?:question|decision)|product (?:choice|decision)|final say)\b|\b(?:Michael|(?:the )?owner)\b[^.!?\n]*\b(?:decid(?:e|es|ing)|choos(?:e|es|ing)|pick|sign off|approv(?:e|al))\b/i;
+
+function attemptCount(comments) {
+  const claims = comments.flatMap(c => {
+    const body = c.body || "";
+    const id = loopClaim.exec(body)?.[1];
+    return id ? [{ id: id.toLowerCase(), withdrawn: withdrawnClaim.test(body) }] : [];
+  });
+  const withdrawn = new Set(claims.filter(claim => claim.withdrawn).map(claim => claim.id));
+  return new Set(claims.map(claim => claim.id).filter(id => !withdrawn.has(id))).size;
+}
+
+// Each sentence must describe a reached cap for this PR. Counts come from trusted loop records.
+function namesCapPark(body, prNumber, sendBacks, attempts) {
+  const pr = `(?:PR|pull request) #${prNumber}`;
+  const sendBackCap = "(?:two|2)[ -](?:review[ -])?send[ -]backs?";
+  const attemptCap = "(?:three|3)[ -]attempts?";
+  const sendBackReason = `(?:${pr} (?:reached|hit) (?:its |the )?${sendBackCap}(?: (?:cap|limit))?|The loop (?:has )?reached its cap of ${sendBackCap} on ${pr})`;
+  const attemptReason = `${pr} (?:used (?:all )?${attemptCap}|reached (?:its |the )?(?:loop )?(?:cap|limit) after ${attemptCap})`;
+  const sinceReset = "(?: since the latest Mission Control reset)?";
+  const sendBackSentence = new RegExp(`^${sendBackReason}${sinceReset}$`, "i");
+  const attemptSentence = new RegExp(`^${attemptReason}${sinceReset}$`, "i");
+
+  return short(body).replace(/\.$/, "").split(/\.\s+/).every(sentence =>
+    (sendBacks >= 2 && sendBackSentence.test(sentence)) || (attempts >= 3 && attemptSentence.test(sentence)));
+}
+
+function progressLap(it, now, productChoices, ownerQuestions) {
+  if (it.state !== "OPEN" || productChoices[it.number]) return null;
+  if (it.claimedAt && now - Date.parse(it.claimedAt) < CLAIM_HOURS * HOUR) return null;
+  const prs = (it.prs || []).filter(p => p.state === "OPEN");
+  // Compare reviews of the same change, and leave ambiguous or unrelated parks to the existing path.
+  if (prs.length !== 1) return null;
+  const [pr] = prs;
+  const targets = it.number === pr.number ? [pr] : [it, pr];
+  const parked = targets.filter(target => (target.labels || []).includes("needs-owner"));
+  if (!parked.length || parked.some(target => !Number.isFinite(Date.parse(target.parkedAt)))) return null;
+  const comments = targets.flatMap(target => target.comments || []).filter(c => isTrusted(c.author) && c.createdAt)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const reviews = comments.filter(c => /^\s*Loop review:/i.test(c.body || ""));
+  const [before, latest] = reviews.slice(-2);
+  if (!before || !latest || ![before, latest].every(c => (pr.comments || []).includes(c))) return null;
+  if (!sentBackReview.test(latest.body) || before.createdAt >= latest.createdAt) return null;
+  const parkTimes = parked.map(target => target.parkedAt).sort();
+  const park = parkTimes.at(-1);
+  if (parkTimes[0] < latest.createdAt) return null;
+
+  // Look for the one notice across both surfaces. The dispatcher may write it
+  // between label writes. A partial renewal can retry only with the same marker.
+  const afterReview = comments.filter(c => c !== latest && c.createdAt >= latest.createdAt && !loopClaim.test(c.body || ""));
+  const isRenewal = c => (c.body || "").startsWith(MANAGER_HEADING + ": The last review reduced the blocking findings from ")
+    && c.body.includes(MARKER_PREFIX + progressMarker);
+  const notes = afterReview.filter(c => !isRenewal(c));
+  const [note] = notes;
+  if (notes.length !== 1 || note.createdAt < parkTimes[0]) return null;
+  const marker = markerOf(progressMarker + sha(JSON.stringify([it.number, pr.number, note.createdAt, latest.createdAt, latest.url])));
+  if (afterReview.some(c => isRenewal(c) && (!c.body.includes(marker) || c.createdAt < park))) return null;
+  if (parked.length !== targets.length && !afterReview.some(isRenewal)) return null;
+
+  const reset = comments.findLast(c => !isRenewal(c) && (c.body || "").trimStart().startsWith(MANAGER_HEADING)
+    && capReset.test(c.body));
+  const current = comments.filter(c => !reset || c.createdAt > reset.createdAt);
+  if (!current.includes(latest) || current.some(c => {
+    const body = c.body || "";
+    return !loopClaim.test(body) && (needsOwnerReview.test(body) || ownerHold.test(body));
+  })) return null;
+  const questionRef = new RegExp(`#(?:${it.number}|${pr.number})\\b`);
+  if ((ownerQuestions || []).some(q => questionRef.test(q.heading))) return null;
+
+  const sendBacks = current.filter(c => (pr.comments || []).includes(c) && sentBackReview.test(c.body || "")).length;
+  const attempts = attemptCount(current);
+  if (sendBacks < 2 && attempts < 3) return null;
+  if (!namesCapPark(note.body || "", pr.number, sendBacks, attempts)) return null;
+  const from = reviewBlockers(before.body), to = reviewBlockers(latest.body);
+  if (from === null || to === null || to >= from) return null;
+  return { it, pr, targets, parked, from, to, marker };
+}
+
 // ---------------------------------------------------------------- a park before any lap (pure)
 // The beta.25 trial (2026-11-15 14:44): the driver's decisions lifted three parks, and two minutes
 // later one of the loop's eight parallel dispatchers parked all three again "for the cap", before
@@ -870,6 +984,7 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
   state.acted ||= []; state.runs ||= []; state.product_choices ||= {}; state.owner_notes ||= []; state.prereqs ||= {}; state.told ||= {}; state.refused ||= {};
   let breached = false; // an AI run's audit found a breach: nothing is posted after it
   let sweepFailed = false; // the check for decisions posted around the guard could not be made
+  const postedIds = new Set(); // decisions this look posted, including before the helper starts
   let created = []; // the pull requests and issues the AI run itself opened
   let world = null;
   const save =() => { if (!env.DRY) writeJson(stateFile, state); };
@@ -972,10 +1087,37 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
 
     // ---- the cut (release-driver-cut.mjs): an item that reached a dead end leaves the release under the
     // approved plan's own rule, the rest ships; what was cut is no longer driven for this release
+    const resuming = new Set();
+    if (!state.halted && !trustFailed) {
+      for (const it of world.items || []) {
+        if (!planned.has(it.number)) continue;
+        const lap = progressLap(it, now, state.product_choices, world.owner?.questions);
+        if (!lap) continue;
+        const { pr, targets, parked, from, to, marker } = lap;
+        const what = `The last review reduced the blocking findings from ${from} to ${to}. Mission Control authorizes another lap under the existing acceptance criteria and checks. Count attempts and send-backs only from this comment (up to 3 more attempts or 2 more send-backs).`;
+        const body = `${asManagerDecision(what)}\n\nHold cleared, review for merge: ${pr.url}\n${marker}`;
+        resuming.add(it.number);
+        if (env.DRY) { log(`would authorize another lap on #${it.number} (blocking findings fell from ${from} to ${to})`); continue; }
+        try {
+          for (const target of targets) {
+            if ((target.comments || []).some(c => isTrusted(c.author) && (c.body || "").includes(marker))) continue;
+            const comment = ghw(["-X", "POST", `repos/${env.REPO}/issues/${target.number}/comments`, "--input", "-"], JSON.stringify({ body }));
+            if (comment?.id) postedIds.add(comment.id);
+          }
+          // Keep the issue parked until the pull request has its decision and can run again.
+          for (const target of [...parked].reverse()) {
+            ghw(["-X", "DELETE", `repos/${env.REPO}/issues/${target.number}/labels/needs-owner`]);
+            target.labels = (target.labels || []).filter(label => label !== "needs-owner");
+          }
+          it.lastCommentAt = pr.lastCommentAt = iso(now);
+          record({ kind: "decided", release: plan.id, item: it.number, pr: pr.number, handled: true, reviewProgress: true, what });
+        } catch (e) { record({ kind: "review progress authorization failed", release: plan.id, item: it.number, why: String(e.message).slice(0, 200) }); }
+      }
+    }
     let cut = { dead: new Map(), cutIssues: new Set() };
     if (!state.halted) {
       try {
-        cut = await cutLook(env, { plan, world, state, now, log, gh: ghw, records: deps.records, label: world.label || releaseLabel(plan.version),
+        cut = await cutLook(env, { plan, world: { ...world, items: world.items.filter(it => !resuming.has(it.number)) }, state, now, log, gh: ghw, records: deps.records, label: world.label || releaseLabel(plan.version),
           decisions: deps.allDecisions ? deps.allDecisions() : readDecisions(decisionsFile, 1000000),
           record: e => record(e), notify,
           factory: deps.factory || (() => factoryFacts(env, { now, world, mint: () => mintToken(env) })),
@@ -1002,6 +1144,7 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
     // the second check when it was posted, so it adds nothing a check could refuse.
     state.relifts ||= {};
     for (const rl of planRelifts(world, state.relifts, plan.id, state.product_choices)) {
+      if (resuming.has(rl.item)) continue;
       const key = `${plan.id}#${rl.item}`;
       if (env.DRY) { log(`would lift the park on #${rl.item} again (parked at ${utc(rl.park)}, after the driver's decision and before any run)`); continue; }
       const reliftText = reliftBody(rl, now, `relift:${iso(now)}`);
@@ -1032,7 +1175,6 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
     const runCodex = deps.codex || ((p, s) => codexJson(env, p, s));
     // Every owner decision the driver posts (the AI run's, the repair's) is first judged by a second,
     // independent read-only AI run against the never-loosen rules (D-419); a refusal posts nothing.
-    const postedIds = new Set(); // the comments the driver itself posted in this look
     // why the second check refused the last decision ("" when it did not refuse: it approved, or could not answer)
     let refusal = "";
     async function postDecision({ item, title, decision, targets, context, runId: rid, noCheck = false }) {
@@ -1066,7 +1208,7 @@ async function runLocked(env, deps, { now, log, stateFile, decisionsFile }) {
       if (results.length) save();
     }
 
-    const { stuck, waiting, working } = stuckSet(world, { now, idleHours: env.IDLE_HOURS, productChoices: state.product_choices, reauthorized, refused: state.refused });
+    const { stuck, waiting, working } = stuckSet({ ...world, items: world.items.filter(it => !resuming.has(it.number)) }, { now, idleHours: env.IDLE_HOURS, productChoices: state.product_choices, reauthorized, refused: state.refused });
 
     // a product choice the manager has since put on the owner issue goes to the plain-words path (a
     // choice the driver asked through the questions helper directly is already there)
