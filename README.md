@@ -2,6 +2,10 @@
 
 An add-on for [Godspeed Mission Control](https://github.com/MichaelZelbel/godspeed-mission-control).
 
+**Why a factory like this works:** the video [The Blueprint Is Public: How Anthropic Lets AI Write Serious Code](https://www.youtube.com/watch?v=Vmqb_fUorCI).
+
+**Set one up on your own project:** the chapter "Let a Software Factory Build Your Project" in my book [Teach It Once](https://leanpub.com/teachitonce) (free sample on the page).
+
 Install it on a Godspeed server, as root, with:
 
 ```bash
@@ -15,7 +19,8 @@ The Forge gives anyone who has Godspeed and a GitHub project a whole development
 - you plan a release in one sentence ("plan release my-app"),
 - [Cole Medin's AI software factory](https://github.com/coleam00/ai-software-factory) builds it,
   one ticket at a time,
-- the questions only you can answer reach your chat in plain words,
+- the factory decides its own questions and never stops to ask you, and it takes no choice that
+  spends money, publishes or deletes anything,
 - a finished release lands on your staging copy by itself,
 - and your "go" makes it public, while "take it back" returns the version before.
 
@@ -24,7 +29,7 @@ The Forge gives anyone who has Godspeed and a GitHub project a whole development
 The Forge does not contain Cole Medin's factory and never changes it. His repository carries no
 license, so his code is not ours to hand out. The Forge installs his factory from his own repository
 at one pinned revision, the way his README asks a coding agent to, and everything the Forge adds
-(planning, the questions, staging, the go and take-back) sits beside it.
+(planning, deciding the factory's questions, staging, the go and take-back) sits beside it.
 
 The Forge installs Cole Medin's AI software factory with his installer. The Archon code it runs comes from
 [a public copy of his](https://github.com/MichaelZelbel/Archon), under his MIT license with his name: his
@@ -109,7 +114,7 @@ The factory driver keeps the factory and every approved release moving without y
 stopped, starts a fixed number of AI helpers to unstick it, and tells you only what truly needs you, once, in plain
 words. A small keeper puts the last good version back when an update goes wrong, and a dead-man watches the driver
 from outside, so each can repair the other. The jobs that used to run on timers of their own (checking who may decide,
-asking you the product questions, watching that the hidden checks can run, keeping main green, planning and staging
+deciding the product questions, watching that the hidden checks can run, keeping main green, planning and staging
 releases) are now steps of the driver.
 
 A release never stands still for an hour. Once its tickets are built, the driver keeps one clock for it, set by the
@@ -201,9 +206,11 @@ the Forge through files in your Godspeed workspace (`.godspeed/forge/`).
 - **Plan:** "plan release my-app" proposes one release in plain words, from what is wrong for the people using it
   first, then what you found, then features. On your yes the Forge files each item as an issue through the builder App,
   where Cole Medin's factory picks it up, and keeps the plan and which issue is which item on this server.
-- **Questions:** when the factory needs a decision only you can make, you get it once in your chat, with a short
-  handle (F1, F2, ...), an example, one sentence per choice, what happens if you do not answer, and the words to reply
-  with. Questions of how it is built stay with the factory. Your answer goes back to the factory in your own words.
+- **Questions:** the factory's questions never reach you. Each one is decided at once: the recommended choice when it
+  spends no money, publishes or sends nothing to other people and deletes nothing, otherwise the first choice that does
+  none of these. When every choice would, the item is held: it stays parked, and nothing is spent, published or
+  deleted. Each decision is posted on the item's issue, and `godspeed-forge driver status --decisions` lists them.
+  The go for a finished release is not such a question and stays yours.
 - **Staging:** when every item of the release is merged, the Forge freezes it as `candidate/<version>`, pauses the
   factory while the project's own checks run on it, makes a GitHub pre-release to try, moves the branch `staging` to it
   and sends you one message: the link and "Shall I make it public? Reply go.", or the checks that failed.
