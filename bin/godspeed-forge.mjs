@@ -45,8 +45,8 @@ runSetupCommand(repository, async () => {
     signIn: context => signIn({ ...context, start }),
     factorySetup: createFactorySetup(),
     // Setup ends with the page where the owner watches the factory: its address and sign-in are the last lines.
-    afterSetup: async (repo, config, result) => {
-      await driverAfterSetup(repo, { paths: defaultPaths(), config, agent: result?.agent, output: message => console.log(message) });
+    afterSetup: async (repo, config) => {
+      await driverAfterSetup(repo, { paths: defaultPaths(), config, output: message => console.log(message) });
       const { watchLines } = await import('../lib/watch.mjs');
       for (const line of (await watchLines({ paths: defaultPaths(), say: message => console.log(message) })).lines) console.log(line);
     }
