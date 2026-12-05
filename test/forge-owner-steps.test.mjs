@@ -1,8 +1,9 @@
 // The driver's two owner steps (driver/steps/owner-questions.mjs, driver/steps/owner-releases.mjs), with a stand-in
-// GitHub on 127.0.0.1, a stand-in bridge to Godspeed, a stand-in coding agent, project checkouts with an origin on
-// this machine and a stand-in factory/consumer.py. The acceptance of tickets 03 (questions reach the chat) and 04
-// (a finished release stages itself) of the Forge 0.1.0 plan, and ticket 02's facts. No network, no AI.
-// test cases: 25
+// GitHub on 127.0.0.1, a stand-in bridge to Godspeed, a stand-in for the factory's gh sign-in, project checkouts with
+// an origin on this machine and a stand-in factory/consumer.py. The factory answering its own questions (the Forge
+// 0.4.0: plain rules, nothing sent to the owner), ticket 04 of the Forge 0.1.0 plan (a finished release stages
+// itself) and ticket 02's facts. No network, no AI.
+// test cases: 21
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +12,7 @@ import { fakeGithub, standInBridge, setUpProject, projectCheckout, standInGh, tm
 import * as questionsStep from '../driver/steps/owner-questions.mjs';
 import * as releasesStep from '../driver/steps/owner-releases.mjs';
 import { plan, go, takeBack, status } from '../lib/owner/releases.mjs';
-import { answer } from '../lib/owner/questions.mjs';
+import { parseQuestions } from '../driver/steps/owner/questions.mjs';
 import { releaseRecord, saveRelease, readQuestions, factsFile, WAITING_FILE } from '../driver/steps/owner/records.mjs';
 import { loadSettings, CORE } from '../driver/settings.mjs';
 
@@ -21,18 +22,24 @@ const state = path.join(root, 'state');
 const REPO = 'acme/my-app', SIDE = 'acme/side';
 const appApps = setUpProject(state, gh, REPO);
 setUpProject(state, gh, SIDE);
-// the gh sign-in the factory runs as (its login is the-owner): a project's questions issue opened by it is trusted
-const factoryGh = standInGh(gh);
+// the gh sign-in the factory runs as (its login is the-owner), in the process: `gh api [-X <method>] <path> [-f k=v] [--jq .login]`
+// against the stand-in GitHub with the owner's token. A project's questions issue opened by it is trusted.
+const ghRun = async (_settings, _cmd, args) => {
+  let method = 'GET', target = '', jq = null;
+  const body = {};
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === '-X') method = args[++i];
+    else if (args[i] === '--jq') jq = args[++i];
+    else if (args[i] === '-f' || args[i] === '-F') { const raw = args[++i]; const at = raw.indexOf('='); body[raw.slice(0, at)] = raw.slice(at + 1); }
+    else target = args[i];
+  }
+  const r = await fetch(`${gh.url}/${target}`, { method, headers: { authorization: 'Bearer owner-user-token', 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body) });
+  const text = await r.text();
+  if (!r.ok) return { status: 1, stdout: '', stderr: `gh: ${text} (HTTP ${r.status})` };
+  return { status: 0, stdout: jq === '.login' ? `${JSON.parse(text).login}\n` : text, stderr: '' };
+};
 const bridge = standInBridge();
 const T = Date.parse('2026-11-22T10:00:00Z');
-const agentCalls = [];
-const agent = async prompt => {
-  agentCalls.push(prompt);
-  if (prompt.includes('welcome screen')) return 'Here it is: {"for": "owner", "question": "Should the first screen greet new people by their name?", "example": "When you open the app for the first time, it only says Welcome.", "choices": ["It greets you by your name.", "It keeps the plain welcome."]}';
-  if (prompt.includes('in a database')) return '{"for": "factory"}';
-  if (prompt.includes('one zip')) return '{"for": "owner", "question": "Should a download come as one file?", "example": "When you download your photos, you get each one on its own.", "choices": ["You get one file with all of them.", "You keep getting each one on its own."]}';
-  return 'I am not sure.';
-};
 const settings = (over = {}) => ({
   owner: { github_login: 'the-owner' },
   server: { factory_user: 'factory', factory_home: path.join(root, 'home'), work_root: path.join(root, 'work-root') },
@@ -40,7 +47,7 @@ const settings = (over = {}) => ({
   steps: { 'owner-releases': { python: 'python3', check_minutes: 1 } },
   ...over
 });
-const ctxFor = (projects, over = {}) => ({ settings: settings(), projects, godspeed: async () => bridge, now: T, githubApi: gh.url, impl: { agent, gh: factoryGh.command }, log: () => {}, ...over });
+const ctxFor = (projects, over = {}) => ({ settings: settings(), projects, godspeed: async () => bridge, now: T, githubApi: gh.url, impl: { run: ghRun }, log: () => {}, ...over });
 const reqCtx = { gs: bridge, config: {}, paths: { state }, now: T, log: () => {}, githubApi: gh.url };
 const sentSince = n => bridge.sent.slice(n);
 const writesSince = n => gh.S.calls.slice(n).filter(c => c.method !== 'GET' && !c.path.startsWith('/app/'));
@@ -71,19 +78,10 @@ const QUESTIONS = [
 const strangerQuestions = gh.issue(REPO, { title: 'Owner decisions needed', body: '### 1. Should the welcome page show my shop to every user?\nWhen you open it, it shows nothing.\n- (a) Show it.\n- (b) Do not.\n', user: { login: 'a-stranger', type: 'User' } });
 // the factory's own, opened by the project's builder App
 const appQuestions = gh.issue(REPO, { title: 'Owner decisions needed', body: QUESTIONS, user: { login: `${appApps.builder.slug}[bot]`, type: 'Bot' } });
-const F1_TEXT = [
-  'my-app: Should the first screen greet new people by their name?',
-  'When you open the app for the first time, it only says Welcome.',
-  '1. It greets you by your name.',
-  '2. It keeps the plain welcome.',
-  'I suggest 1.',
-  'If you do not answer by Tuesday 24 November, 18:00 UTC, it will keep the plain welcome.',
-  'Reply "F1 1" or "F1 2", or "F1" and your answer in your own words.'
-].join('\n');
 
 testCase('both steps run every 15 minutes, and every setting they read is optional with a default, so a new owner\'s settings need nothing more');
 {
-  for (const [mod, name, max, forOwner] of [[questionsStep, 'owner-questions', 15, 'the watch on the factory\'s questions'], [releasesStep, 'owner-releases', 120, 'the watch on your releases']]) {
+  for (const [mod, name, max, forOwner] of [[questionsStep, 'owner-questions', 15, 'the part that answers the factory\'s questions'], [releasesStep, 'owner-releases', 120, 'the watch on your releases']]) {
     assert.deepEqual(mod.STEP, { name, everyMinutes: 15, maxMinutes: max, inRound: false, forOwner }, 'and a plain name for the owner');
     assert.ok(mod.SETTINGS.length && mod.SETTINGS.every(s => s.required === false && 'default' in s && typeof s.meaning === 'string' && s.meaning), `${name}: every setting is optional, says its default and what it is`);
   }
@@ -103,183 +101,128 @@ testCase('both steps run every 15 minutes, and every setting they read is option
   assert.doesNotThrow(() => loadSettings(dir, { steps }), 'the two steps ask for nothing a new owner\'s settings lack');
 }
 
-testCase('an issue with a question of what and one of how gives exactly one message, for the question of what, with an example, the choices, the default, a handle and the reply words');
+testCase('the factory answers its own questions at once by its fixed rules: the recommended option, posted once as a Manager decision on the item a question names (on the questions issue when it names none); a note is left alone, nothing reaches the owner and no AI is asked');
 {
   const n = bridge.sent.length, w = gh.S.calls.length;
-  const r = await questionsStep.run(ctxFor([{ repository: REPO }]));
+  const driverState = path.join(root, 'driver-state');
+  const r = await questionsStep.run({ ...ctxFor([{ repository: REPO }]), settings: settings({ server: { ...settings().server, state_dir: driverState } }) });
   assert.equal(r.ok, true, r.error);
-  const sent = sentSince(n);
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].text, F1_TEXT);
-  assertPlain(assert, sent[0].text);
-  assert.equal(agentCalls.length, 1, 'the agent is asked once, for the words of the owner\'s question, and never about the question of how');
+  assert.deepEqual(sentSince(n), [], 'the owner is told nothing');
+  const posts = writesSince(w).filter(c => c.method === 'POST');
+  assert.deepEqual(posts.map(c => c.path), ['/repos/acme/my-app/issues/12/comments', `/repos/acme/my-app/issues/${appQuestions.number}/comments`], 'one decision on the item question 1 names, one on the questions issue for question 2, none for the note');
+  const [first, second] = posts.map(c => c.body.body);
+  assert.ok(first.startsWith(`${questionsStep.decisionHeading()} on the question "Should the welcome screen greet new users by name?" (${appQuestions.html_url}): option (a): Greet them by name.\n`), first);
+  assert.match(first, /\nWhy: it is the manager's recommendation, and taking it spends no money/);
+  const [q1, q2] = parseQuestions(QUESTIONS);
+  assert.ok(first.endsWith(questionsStep.decisionMarker(q1.key)));
+  assert.match(second, /^Manager decision \(Mission Control, on the owner's standing instruction: the Forge's fixed rules for the factory's questions\) on the question "Which test runner should the unit checks use\?": option \(a\): Keep the built-in runner\.\nWhy: the question gives no recommendation, and this is the option that is easiest to undo\./);
+  assert.ok(second.endsWith(questionsStep.decisionMarker(q2.key)));
+  const recs = readQuestions(state).questions.filter(x => x.repository === REPO);
+  assert.deepEqual(recs.map(x => [x.number, x.status, x.decided.how]), [[1, 'decided', 'recommended'], [2, 'decided', 'most reversible']]);
+  const journal = fs.readFileSync(path.join(driverState, 'journal.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(journal.map(j => [j.t, j.repo, j.how, j.targets]), [['decision', REPO, 'recommended', [12]], ['decision', REPO, 'most reversible', [appQuestions.number]]]);
+}
+
+testCase('running the step again posts nothing, and a decision already on the item (a run that stopped half way, or the Forge 0.3.x) is never posted twice');
+{
+  const w = gh.S.calls.length;
+  assert.equal((await questionsStep.run(ctxFor([{ repository: REPO }]))).ok, true);
   assert.deepEqual(writesSince(w), [], 'GitHub is only read');
-  assert.deepEqual(bridge.json(WAITING_FILE).items, [{ handle: 'F1', kind: 'question', project: REPO, text: 'my-app: Should the first screen greet new people by their name?' }]);
-  const q = readQuestions(state);
-  assert.deepEqual(q.questions.map(x => [x.number, x.status, x.handle || null]), [[1, 'told', 'F1'], [2, 'kept', null]]);
+  const HALF = 'acme/half-way';
+  const apps = setUpProject(state, gh, HALF);
+  const body = '### 1. Should the tour start by itself? (#5)\nWhen you open the app, nothing starts.\n- (a) Start it.\n- (b) Wait for a tap.\n\nRecommendation: (b).\n';
+  gh.issue(HALF, { title: 'Owner decisions needed', body, user: { login: `${apps.builder.slug}[bot]`, type: 'Bot' } });
+  const [q] = parseQuestions(body);
+  gh.repo(HALF).comments['5'] = [{ id: 77, body: `Manager decision (Mission Control, not the owner): wait for a tap.\n${questionsStep.decisionMarker(q.key)}`, user: { login: 'the-owner' } }];
+  const w2 = gh.S.calls.length;
+  assert.equal((await questionsStep.run(ctxFor([{ repository: HALF }]))).ok, true);
+  assert.deepEqual(writesSince(w2), [], 'the marker of the earlier decision is found, so nothing is posted');
+  const rec = readQuestions(state).questions.find(x => x.repository === HALF);
+  assert.equal(rec.status, 'decided');
+  assert.equal(rec.decided.posted, false);
 }
 
-testCase('running the step again tells nothing new');
+testCase('a recommendation that spends money is never taken, the first harmless option is; when every option would, the item is held and stays parked; needs-owner comes off only an item no open question still holds');
 {
-  const n = bridge.sent.length, calls = agentCalls.length;
-  assert.equal((await questionsStep.run(ctxFor([{ repository: REPO }]))).ok, true);
-  assert.deepEqual(sentSince(n), []);
-  assert.equal(agentCalls.length, calls, 'and asks the agent nothing');
-}
-
-testCase('an unclear question goes to the agent once a run: one of how stays with the factory, one of what is told in the agent\'s words, and one the agent cannot judge is never put to the owner, and nothing is said about it');
-{
+  const MONEY = 'acme/money';
+  const apps = setUpProject(state, gh, MONEY);
+  for (const title of ['A paid plan', 'The next release', 'Prices and old orders']) gh.issue(MONEY, { title, labels: ['needs-owner'] });
   const body = [
-    '### 1. Should the sign-in page keep its tokens in a database?',
-    'People sign in on the page; the tokens are kept in memory today.',
-    '- (a) Keep them in a database.',
-    '- (b) Keep them in memory.',
-    '',
-    '### 2. Should the upload page keep files for a year?',
-    'When you upload a photo, the page keeps it forever. Space runs out after a while, see `storage.mjs`.',
-    '- (a) Keep files for a year.',
-    '- (b) Keep them forever.',
-    '',
-    'No default: the loop waits for the owner.',
-    '',
-    '### 3. Should the export page put the files in one zip?',
-    'Each photo downloads on its own today.',
-    '- (a) One zip.',
-    '- (b) One by one.',
-    ''
+    '### 1. Should the shop use a paid plan? (#1)', 'The shop runs on the free plan.', '- (a) Upgrade to the paid plan.', '- (b) Stay on the free plan.', '', 'Recommendation: (a).', '',
+    '### 2. Should the release go out now? (#2)', 'It is ready.', '- (a) Publish the release now.', '- (b) Upgrade to the paid plan first.', '', 'Recommendation: (a).', '',
+    '### 3. Should the shop show prices? (#3)', 'It shows none.', '- (a) Show them.', '- (b) Hide them.', '', 'Recommendation: (a).', '',
+    '### 4. What happens to old orders? (#3)', 'They pile up.', '- (a) Permanently delete the old orders.', '- (b) Email all users about them first.', '', 'Recommendation: (a).', '',
   ].join('\n');
-  // opened by the gh sign-in the factory runs as (a factory that has no App token writes as the owner's own login)
-  gh.issue(SIDE, { title: 'Owner decisions needed', body, user: { login: 'the-owner', type: 'User' }, author_association: 'OWNER' });
-  gh.issue(SIDE, { title: 'Parked work', labels: ['needs-owner'] });
-  const projects = [{ repository: REPO }, { repository: SIDE }];
-  const n = bridge.sent.length;
-  await questionsStep.run(ctxFor(projects));
-  assert.deepEqual(sentSince(n).map(s => s.text), [[
-    'side: Should a download come as one file?',
-    'When you download your photos, you get each one on its own.',
-    '1. You get one file with all of them.',
-    '2. You keep getting each one on its own.',
-    'It waits for your answer.',
-    'Reply "F2 1" or "F2 2", or "F2" and your answer in your own words.'
-  ].join('\n')]);
-  assertPlain(assert, bridge.sent.at(-1).text);
-  for (let i = 0; i < 3; i++) await questionsStep.run(ctxFor(projects));
-  assert.equal(sentSince(n).length, 1, 'the question the agent could not judge was never sent');
-  const side = readQuestions(state).questions.filter(x => x.repository === SIDE);
-  assert.deepEqual(side.map(x => [x.number, x.status, x.kind]), [[1, 'kept', 'how'], [2, 'kept', 'unclear'], [3, 'told', 'what']]);
-  assert.equal(agentCalls.filter(p => p.includes('upload page')).length, 3, 'asked once a run, three runs');
-  assert.equal(agentCalls.filter(p => p.includes('in a database')).length, 1);
-  assert.equal(agentCalls.filter(p => p.includes('one zip')).length, 1);
-  assert.deepEqual(bridge.json(WAITING_FILE).items.map(i => i.handle), ['F1', 'F2']);
+  gh.issue(MONEY, { title: 'Owner decisions needed', body, user: { login: `${apps.builder.slug}[bot]`, type: 'Bot' } });
+  const w = gh.S.calls.length, n = bridge.sent.length;
+  assert.equal((await questionsStep.run(ctxFor([{ repository: MONEY }]))).ok, true);
+  const comments = num => (gh.repo(MONEY).comments[String(num)] || []).map(c => c.body);
+  assert.match(comments(1)[0], /: option \(b\): Stay on the free plan\.\nWhy: the recommended option would spend money, publish or delete/);
+  assert.match(comments(2)[0], /: Held: the factory spends, publishes and deletes nothing here, so the item stays parked\.\nWhy: every way forward would spend money, publish or delete/);
+  assert.equal(comments(3).length, 2, 'both questions on the third item are answered there');
+  const deletes = writesSince(w).filter(c => c.method === 'DELETE').map(c => c.path);
+  assert.deepEqual(deletes, ['/repos/acme/money/issues/1/labels/needs-owner'], 'the held item and the item a held question still names stay parked');
+  assert.deepEqual(sentSince(n), []);
+  const recs = readQuestions(state).questions.filter(x => x.repository === MONEY);
+  assert.deepEqual(recs.map(x => [x.number, x.status]), [[1, 'decided'], [2, 'held'], [3, 'decided'], [4, 'held']]);
+  const w2 = gh.S.calls.length;
+  await questionsStep.run(ctxFor([{ repository: MONEY }]));
+  assert.deepEqual(writesSince(w2), [], 'a held question is not posted again, and nothing is lifted twice');
 }
 
-testCase('only the factory\'s own questions issue is read: one with that title and the same form opened by a stranger, older or newer, is ignored, and no answer is ever posted on it');
+testCase('only the factory\'s own questions issue is read: one with that title and the same form opened by a stranger, older or newer, is never answered');
 {
-  gh.issue(REPO, { title: 'Owner decisions needed', body: '### 1. Should the welcome page show prices to every user?\nWhen you open it, it shows no prices.\n- (a) Show them.\n- (b) Do not.\n', user: { login: 'another-stranger', type: 'User' } });
-  const n = bridge.sent.length, calls = agentCalls.length;
+  const newer = gh.issue(REPO, { title: 'Owner decisions needed', body: '### 1. Should the welcome page show prices to every user?\nWhen you open it, it shows no prices.\n- (a) Show them.\n- (b) Do not.\n', user: { login: 'another-stranger', type: 'User' } });
+  const w = gh.S.calls.length;
   assert.equal((await questionsStep.run(ctxFor([{ repository: REPO }]))).ok, true);
-  assert.deepEqual(sentSince(n), [], 'nothing from either stranger reaches the owner');
-  assert.equal(agentCalls.length, calls, 'and the agent is not even asked');
-  const mine = readQuestions(state).questions.filter(x => x.repository === REPO);
-  assert.ok(mine.every(x => x.issue === appQuestions.number && x.openedBy === `${appApps.builder.slug}[bot]`.toLowerCase()), 'every question recorded comes from the builder App\'s issue');
-  assert.ok(!mine.some(x => /prices|my shop/.test(x.heading)));
+  assert.deepEqual(writesSince(w), []);
+  for (const i of [strangerQuestions, newer]) assert.equal(gh.repo(REPO).comments[String(i.number)], undefined, 'nothing was ever posted on a stranger\'s issue');
+  assert.ok(!readQuestions(state).questions.some(x => x.repository === REPO && /prices|my shop/.test(x.heading || '')));
   assert.equal(readQuestions(state).ghLogin, 'the-owner', 'the login of the gh sign-in the factory runs as');
-  assert.equal(gh.repo(REPO).comments[String(strangerQuestions.number)], undefined, 'nothing was ever posted on a stranger\'s issue');
 }
 
-testCase('a reply with the handle is posted once as an Owner decision with the words verbatim; a second reply and an unclear one post nothing, and the step itself never posts');
-{
-  const posts = () => gh.S.calls.filter(c => c.method === 'POST' && c.path === `/repos/acme/my-app/issues/${appQuestions.number}/comments`).length;
-  const r = await answer({ id: 'a1', kind: 'answer', handle: 'F1', words: 'F1 1, and use the name they signed up with.', at: '2026-11-22T10:20:00Z' }, reqCtx);
-  assert.deepEqual(r, { ok: true, say: 'Your answer to F1 is passed on to the my-app factory.' });
-  const comment = gh.repo(REPO).comments[String(appQuestions.number)][0].body;
-  assert.ok(comment.startsWith('Owner decision (question 1: Should the welcome screen greet new users by name? (#12))\n\n> F1 1, and use the name they signed up with.\n\n'), comment);
-  assert.ok(!comment.includes('picked option'), 'words beyond a bare choice are left as they are');
-  await questionsStep.run(ctxFor([{ repository: REPO }]));
-  assert.equal(posts(), 1);
-  assert.equal((await answer({ id: 'a2', kind: 'answer', handle: 'F1', words: 'F1 2' }, reqCtx)).ok, false);
-  assert.equal((await answer({ id: 'a3', kind: 'answer', words: 'sounds good' }, reqCtx)).ok, false);
-  assert.equal(posts(), 1, 'posted once, also after a second and an unclear reply');
-}
-
-testCase('the step says once when the questions issue disappears while the factory waits for the owner');
-{
-  const sideIssue = gh.repo(SIDE).issues.find(i => i.title === 'Owner decisions needed');
-  sideIssue.state = 'closed';
-  const n = bridge.sent.length;
-  await questionsStep.run(ctxFor([{ repository: SIDE }]));
-  await questionsStep.run(ctxFor([{ repository: SIDE }]));
-  assert.deepEqual(sentSince(n).map(s => s.text), ['The side factory is waiting for a decision from you, but its list of questions for you is gone, so I cannot pass the question on. I will tell you as soon as it asks again.']);
-  assertPlain(assert, bridge.sent.at(-1).text);
-  assert.equal(readQuestions(state).questions.find(x => x.handle === 'F2').status, 'withdrawn');
-  assert.deepEqual(bridge.json(WAITING_FILE).items, [], 'nothing waits on the owner any more');
-  // the list comes back, and goes again while the factory still waits: said once more, under its own message id
-  sideIssue.state = 'open';
-  await questionsStep.run(ctxFor([{ repository: SIDE }]));
-  assert.equal(sentSince(n).length, 1, 'nothing is said when it comes back');
-  sideIssue.state = 'closed';
-  await questionsStep.run(ctxFor([{ repository: SIDE }]));
-  await questionsStep.run(ctxFor([{ repository: SIDE }]));
-  const gone = sentSince(n);
-  assert.equal(gone.length, 2, 'the second disappearance reached the owner through a bridge that says each id once');
-  assert.equal(gone[1].text, gone[0].text);
-  assert.notEqual(gone[1].id, gone[0].id);
-  assert.equal(bridge.attempts.filter(a => a.text === gone[0].text).length, 2, 'and nothing was sent a third time');
-}
-
-testCase('a question already decided on GitHub is never sent and one sent is withdrawn; a technical question is never sent and a product question is');
+testCase('a question settled on GitHub by the owner or the manager is not decided again, and a stranger\'s decision does not count');
 {
   const DEC = 'acme/decided';
-  const decApps = setUpProject(state, gh, DEC);
-  const bot = `${decApps.builder.slug}[bot]`;
+  const apps = setUpProject(state, gh, DEC);
+  const bot = `${apps.builder.slug}[bot]`;
   const body = [
-    '### 1. Should the welcome screen show a tour? (#21)', 'When you open it, there is no tour.', '- (a) Show it.', '- (b) Do not.', 'Recommendation: (b).', '',
-    '### 2. Should the welcome screen say good morning? (#22)', 'When you open it, it says hello.', '- (a) Say it.', '- (b) Keep hello.', '',
-    '### 3. Should the welcome screen use the owner answer? (#23)', 'When you open it, it says hello.', '- (a) Yes.', '- (b) No.', '',
-    '### 4. Which test runner should the unit checks use?', 'The unit checks use the built-in runner.', '- (a) Keep it.', '- (b) Switch.', '',
+    '### 1. Should the welcome screen show a tour?', 'There is no tour.', '- (a) Show it.', '- (b) Do not.', '', 'Recommendation: (b).', '',
+    '### 2. Should the welcome screen say good morning?', 'It says hello.', '- (a) Say it.', '- (b) Keep hello.', '', 'Recommendation: (b).', '',
+    '### 3. Should the welcome screen use a photo?', 'It has none.', '- (a) Yes.', '- (b) No.', '', 'Recommendation: (b).', '',
   ].join('\n');
   const issue = gh.issue(DEC, { title: 'Owner decisions needed', body, user: { login: bot, type: 'Bot' } });
-  const comments = gh.repo(DEC).comments[String(issue.number)] = [
-    { id: 1, body: 'Manager decision (Mission Control, not Michael) (question 1: Should the welcome screen show a tour?)\n\nNo tour.', user: { login: bot } },
-    { id: 2, body: 'Owner decision (question 3: Should the welcome screen use the owner answer?)\n\n> yes', user: { login: 'the-owner' } },
+  gh.repo(DEC).comments[String(issue.number)] = [
+    { id: 1, body: 'Manager decision (question 1: Should the welcome screen show a tour?)\n\nNo tour.', user: { login: bot } },
+    { id: 2, body: 'Owner decision (question 2: Should the welcome screen say good morning?)\n\n> yes', user: { login: 'the-owner' } },
+    { id: 3, body: 'Owner decision (question 3: Should the welcome screen use a photo?)\n\n> yes', user: { login: 'a-stranger' } },
   ];
-  const n = bridge.sent.length;
-  const ctx = ctxFor([{ repository: DEC }]);
-  assert.equal((await questionsStep.run(ctx)).ok, true);
-  const sent = sentSince(n);
-  assert.equal(sent.length, 1, 'only the undecided product question is sent');
-  assert.match(sent[0].text, /^decided: Should the first screen greet new people by their name\?\n/);
+  assert.equal((await questionsStep.run(ctxFor([{ repository: DEC }]))).ok, true);
   const recs = readQuestions(state).questions.filter(x => x.repository === DEC);
-  assert.deepEqual(recs.map(x => [x.number, x.status]), [[1, 'answered-elsewhere'], [2, 'told'], [3, 'answered-elsewhere'], [4, 'kept']]);
-  // question 2 is decided afterwards: it is withdrawn and the owner is told once
-  comments.push({ id: 3, body: 'Manager decision (Mission Control, not Michael): question 2: keep hello.', user: { login: bot } });
-  await questionsStep.run(ctx);
-  await questionsStep.run(ctx);
-  const after = sentSince(n);
-  assert.equal(after.length, 2);
-  assert.equal(after[1].text, `decided no longer needs your answer to ${recs[1].handle}: it was already decided, so you can leave it.`);
-  assertPlain(assert, after[1].text);
-  assert.equal(readQuestions(state).questions.find(x => x.repository === DEC && x.number === 2).status, 'withdrawn');
-  assert.ok(!bridge.json(WAITING_FILE).items.some(i => i.project === DEC));
+  assert.deepEqual(recs.map(x => [x.number, x.status]), [[1, 'answered-elsewhere'], [2, 'answered-elsewhere'], [3, 'decided']]);
+  const mine = gh.repo(DEC).comments[String(issue.number)].filter(c => c.body.startsWith(questionsStep.DECISION_PREFIX));
+  assert.equal(mine.length, 1);
+  assert.match(mine[0].body, /use a photo\?": option \(b\): No\./);
 }
 
-testCase('a project the Forge has not set up, or without App details here, is skipped quietly, and the older questions step keeps its projects to itself');
+testCase('a project not set up with the Forge is read and written with the factory\'s gh sign-in; with neither that nor App details it is skipped quietly');
 {
-  setUpProject(state, gh, 'acme/no-keys');
-  fs.rmSync(path.join(state, 'credentials', 'acme', 'no-keys'), { recursive: true, force: true });
-  const n = bridge.sent.length, calls = gh.S.calls.length;
-  const r = await questionsStep.run(ctxFor([{ repository: 'acme/never-set-up' }, { repository: 'acme/no-keys' }]));
-  assert.equal(r.ok, true);
-  assert.match(r.summary, /skipped \(no App details\): acme\/no-keys/);
-  const rr = await releasesStep.run(ctxFor([{ repository: 'acme/no-keys' }]));
-  assert.equal(rr.ok, true);
-  const older = await questionsStep.run({ ...ctxFor([{ repository: REPO }]), settings: settings({ steps: { questions: { godspeed_dir: '/srv/godspeed' } } }) });
-  assert.equal(older.ok, true);
-  assert.match(older.summary, /the questions step answers/);
-  assert.deepEqual(sentSince(n), []);
-  assert.equal(gh.S.calls.slice(calls).filter(c => !c.path.startsWith('/app/') && !c.path.endsWith('/installation')).length, 0, 'GitHub was not asked about any of them');
-  const none = await releasesStep.run(ctxFor([]));
-  assert.deepEqual(none, { ok: true, summary: 'owner-releases: no project here is set up with the Forge' });
+  const PLAIN = 'acme/plain';
+  gh.repo(PLAIN);
+  gh.issue(PLAIN, { title: 'Needs a decision', labels: ['needs-owner'] });
+  const issue = gh.issue(PLAIN, { title: 'Owner decisions needed', body: '### 1. Should the list be sorted by name? (#1)\nIt is sorted by date.\n- (a) By name.\n- (b) By date.\n\nRecommendation: (a).\n', user: { login: 'the-owner', type: 'User' } });
+  const w = gh.S.calls.length;
+  const r = await questionsStep.run(ctxFor([{ repository: PLAIN }]));
+  assert.equal(r.ok, true, r.error);
+  assert.match(r.summary, /acme\/plain: decided "Should the list be sorted by name\? \(#1\)" \(recommended\)/);
+  assert.match(gh.repo(PLAIN).comments['1'][0].body, /: option \(a\): By name\./);
+  assert.ok(writesSince(w).some(c => c.method === 'DELETE' && c.path === '/repos/acme/plain/issues/1/labels/needs-owner'), 'its item is freed');
+  assert.equal(gh.repo(PLAIN).comments[String(issue.number)], undefined);
+  const noFactory = settings({ server: {} });
+  const calls = gh.S.calls.length;
+  const skipped = await questionsStep.run({ ...ctxFor([{ repository: 'acme/never-set-up' }]), settings: noFactory });
+  assert.deepEqual(skipped, { ok: true, summary: 'owner-questions: nothing new; skipped (no way to reach GitHub): acme/never-set-up' });
+  assert.equal(gh.S.calls.length, calls, 'GitHub was not asked');
 }
 
 // ---------------------------------------------------------------- releases
@@ -648,81 +591,6 @@ testCase('the add-on finds the profile in the folder the driver was given (FD_SE
   } finally {
     if (was === undefined) delete process.env.FD_SETTINGS_DIR; else process.env.FD_SETTINGS_DIR = was;
   }
-}
-
-testCase('without an agent rewrite, open-ended and link-only decision notices accept a written reply using the displayed handle');
-{
-  const repository = 'acme/sample';
-  const apps = setUpProject(state, gh, repository);
-  const issue = gh.issue(repository, {
-    title: 'Owner decisions needed',
-    user: { login: `${apps.builder.slug}[bot]`, type: 'Bot' },
-    body: [
-      '### 1. What should new people see on the first screen?',
-      'When you open the app, the first screen is empty.',
-      '',
-      '### 2. What should people see on screen #12?',
-      'See the details in design.md.'
-    ].join('\n')
-  });
-  const n = bridge.sent.length;
-  const result = await questionsStep.run(ctxFor([{ repository }], { impl: { agent: async () => null, gh: factoryGh.command } }));
-  assert.equal(result.ok, true, result.error);
-  const sent = sentSince(n).map(notice => notice.text);
-  assert.equal(sent.length, 2);
-
-  const cases = [
-    ['sample: What should new people see on the first screen?\nWhen you open the app, the first screen is empty.', 'Show a welcome message.'],
-    [`sample: Read the original question on GitHub at ${issue.html_url}`, 'Show a list of recent photos.']
-  ];
-  for (const [i, [opening, reply]] of cases.entries()) {
-    const handle = /^Reply "(F\d+)"/m.exec(sent[i])?.[1];
-    assert.ok(handle, sent[i]);
-    assert.equal(sent[i], `${opening}\nIt waits for your answer.\nReply "${handle}" and your answer in your own words.`);
-    assertPlain(assert, sent[i]);
-    const response = await answer({ id: `sample-answer-${i}`, kind: 'answer', handle, words: `${handle} ${reply}` }, reqCtx);
-    assert.equal(response.ok, true, response.say);
-    const relayed = gh.repo(repository).comments[String(issue.number)][i].body;
-    assert.ok(relayed.startsWith(`Owner decision (question ${i + 1}:`), relayed);
-    assert.ok(relayed.includes(`\n> ${handle} ${reply}\n`), relayed);
-  }
-}
-
-testCase('with only plain choices and no agent rewrite, the notice links to the original question before the choices and accepts a reply');
-{
-  const repository = 'acme/choices-only';
-  const apps = setUpProject(state, gh, repository);
-  const issue = gh.issue(repository, {
-    title: 'Owner decisions needed',
-    user: { login: `${apps.builder.slug}[bot]`, type: 'Bot' },
-    body: [
-      '### 1. What should people see on screen #12?',
-      'See the details in design.md.',
-      '- (a) A photo',
-      '- (b) A map'
-    ].join('\n')
-  });
-  const n = bridge.sent.length;
-  const ctx = ctxFor([{ repository }], { impl: { agent: async () => null, gh: factoryGh.command } });
-  const result = await questionsStep.run(ctx);
-  assert.equal(result.ok, true, result.error);
-  assert.equal(sentSince(n).length, 1);
-  const { text } = sentSince(n)[0];
-  const handle = /^Reply "(F\d+) 1"/m.exec(text)?.[1];
-  assert.ok(handle, text);
-  assert.equal(text, [
-    `choices-only: Read the original question on GitHub at ${issue.html_url}`,
-    '1. A photo.',
-    '2. A map.',
-    'It waits for your answer.',
-    `Reply "${handle} 1" or "${handle} 2", or "${handle}" and your answer in your own words.`
-  ].join('\n'));
-  assertPlain(assert, text);
-  const response = await answer({ id: 'choices-only-answer', kind: 'answer', handle, words: `${handle} 2` }, reqCtx);
-  assert.equal(response.ok, true, response.say);
-  const [relayed] = gh.repo(repository).comments[String(issue.number)];
-  assert.match(relayed.body, /^Owner decision \(question 1:/);
-  assert.ok(relayed.body.includes(`\n> ${handle} 2\n`), relayed.body);
 }
 
 await gh.close();

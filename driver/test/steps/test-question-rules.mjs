@@ -1,13 +1,13 @@
 // node driver/test/steps/test-question-rules.mjs
 // test cases: 6
-// The plain rules of 2026-11-24: which factory question pages the owner (severity.mjs, page-words.json) and which
-// option Mission Control takes for every other one (choices.mjs). No model anywhere: the same text gives the same answer.
+// The plain rules the factory answers its own questions by (since 2026-11-28 nothing pages the owner): severity.mjs and
+// page-words.json say what an answer would spend, publish or delete, choices.mjs which option is taken. No model anywhere.
 import { testCase } from "../../../test/cases.mjs";
 import fs from "node:fs"; import path from "node:path"; import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { parseOptions, parseRecommendation, pickOption, leadingLabel, itemsOf } from "../../steps/questions/choices.mjs";
 import { severityOf, categoryOf, CATEGORIES, WORDS } from "../../steps/questions/severity.mjs";
-import { parseQuestions } from "../../steps/questions/factory-owner-questions.mjs";
+import { parseQuestions } from "../../steps/owner/questions.mjs";
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "questions-2026-11-24");
 const issue = f => JSON.parse(fs.readFileSync(path.join(FIX, f), "utf8"));
@@ -56,7 +56,7 @@ testCase("today's second project: 4 numbered questions, none pages (privacy word
   for (const q of second) assert.equal(severityOf(q).page, false, `"${q.heading}" is decided by Mission Control`);
   assert.equal(severityOf(find(second, "A closed account")).pick.option.label, "a");
   assert.equal(severityOf(find(second, "May an assistant")).pick.option.label, "a", "the option that keeps the mission");
-  assert.match(severityOf(find(second, "#60")).pick.text, /privacy §6 and §8 reworded/, "privacy wording is Mission Control's; its going live is behind the owner's release go");
+  assert.match(severityOf(find(second, "#60")).pick.text, /privacy §6 and §8 reworded/, "privacy wording is the factory's to decide; its going live is behind the owner's release go");
 }
 
 testCase("a mission change is never taken for him, and with no recommendation the most reversible option is");
@@ -65,7 +65,7 @@ testCase("a mission change is never taken for him, and with no recommendation th
   assert.equal(mission.how, "keeps the mission"); assert.equal(mission.option.label, "a");
   const none = pickOption({ heading: "Old notes", body: "Options: (a) delete the old notes; (b) keep them for now; (c) move them elsewhere." });
   assert.equal(none.how, "most reversible"); assert.equal(none.option.label, "b");
-  assert.equal(pickOption({ heading: "Status", body: "For your information, no decision needed." }), null, "nothing to pick from: the driver's decide helper");
+  assert.equal(pickOption({ heading: "Status", body: "For your information, no decision needed." }), null, "nothing to pick from: the item is held");
 }
 
 testCase("nothing pages (2026-11-28): a recommendation that spends, publishes or deletes is never taken, the first harmless option is, or the item is held; the word list is one file");

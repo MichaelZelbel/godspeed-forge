@@ -1,7 +1,8 @@
 // test cases: 12
 // node driver/test/steps/test-steps-release.mjs
-// The three release steps (stage, plan, keep-main-green) as the driver calls them: what they ask of the
-// settings, what run() returns, and that a halt is returned and never sent. The helpers' own behaviour is
+// The two release steps (stage, keep-main-green) as the driver calls them: what they ask of the settings, what
+// run() returns, and that a halt is returned and never sent. (The plan step, which started an AI to plan a release
+// on its own, is gone since the Forge 0.4.0: the owner plans a release from the chat.) The helpers' own behaviour is
 // tested by the moved tests beside this file (driver/test/steps/release/).
 import { test, runCases } from "./case-test.mjs";
 import assert from "node:assert/strict";
@@ -10,12 +11,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as stage from "../../steps/stage.mjs";
-import * as plan from "../../steps/plan.mjs";
 import * as kmg from "../../steps/keep-main-green.mjs";
 import { prepare } from "../../steps/release/from-settings.mjs";
 import { clearCommandFor, makeHalt, plainHaltWords } from "../../steps/release/halts.mjs";
 import * as A from "../../steps/release/auto-stage.mjs";
-import { parseStage } from "../../inventory.mjs";
 import { cfg } from "../../steps/release/config.mjs";
 import * as S from "./release/stand-ins.mjs";
 
@@ -26,12 +25,11 @@ const shipped = path.join(here, "..", "..", "steps");
 const ctxFor = (over = {}) => ({
   settings: {
     owner: { github_login: "the-owner" },
-    server: { name_in_messages: "Sam", factory_user: "factory", factory_home: "/home/factory", archon_config: "/home/factory/models.yaml", driver_dir: "/opt/driver" },
+    server: { name_in_messages: "Sam", factory_user: "factory", factory_home: "/home/factory", driver_dir: "/opt/driver" },
     keys: { token_script: "/opt/keys/token.mjs", env_file: "" },
     notices: { godspeed_notices_file: "/srv/product/.godspeed/notices.json" },
     steps: {
       stage: { state_dir: "/var/lib/x/stage" },
-      plan: { state_dir: "/var/lib/x/plan", standing_decision: 'Sam, 2026-01-01: "bug fixes may start"' },
       "keep-main-green": { state_dir: "/var/lib/x/kmg" },
     },
     ...over.settings,
@@ -50,8 +48,8 @@ const ctxFor = (over = {}) => ({
 });
 
 test("each step names itself, its timing and the settings it reads", () => {
-  assert.deepEqual([stage.STEP, plan.STEP, kmg.STEP].map((s) => [s.name, s.everyMinutes, s.maxMinutes, s.inRound]), [["stage", 15, 200, false], ["plan", 15, 60, false], ["keep-main-green", 10, 15, false]]);
-  for (const mod of [stage, plan, kmg]) {
+  assert.deepEqual([stage.STEP, kmg.STEP].map((s) => [s.name, s.everyMinutes, s.maxMinutes, s.inRound]), [["stage", 15, 200, false], ["keep-main-green", 10, 15, false]]);
+  for (const mod of [stage, kmg]) {
     assert.ok(mod.SETTINGS.length > 3);
     for (const s of mod.SETTINGS) {
       assert.equal(typeof s.key, "string");
@@ -61,11 +59,10 @@ test("each step names itself, its timing and the settings it reads", () => {
     }
   }
   // no key is required for the collector (it reads every step, enabled or not); a step refuses by key name itself
-  for (const mod of [stage, plan, kmg]) assert.ok(mod.SETTINGS.every((s) => s.required === false));
+  for (const mod of [stage, kmg]) assert.ok(mod.SETTINGS.every((s) => s.required === false));
   assert.ok(stage.SETTINGS.some((s) => s.key === "releases.kit_bootstrap_repo"));
-  assert.ok(plan.SETTINGS.some((s) => s.key === "steps.plan.standing_decision"));
   assert.ok(kmg.SETTINGS.some((s) => s.key === "main.apps.release"));
-  for (const [mod, name] of [[stage, "stage"], [plan, "plan"], [kmg, "keep-main-green"]]) {
+  for (const [mod, name] of [[stage, "stage"], [kmg, "keep-main-green"]]) {
     const own = mod.SETTINGS.find((s) => s.key === `steps.${name}.state_dir`);
     assert.equal(own.required, false, "a step's state folder has the core's default under the driver's state folder");
   }
@@ -79,18 +76,13 @@ test("a missing required setting is refused by its name and nothing runs", async
   assert.equal(r.ok, false);
   assert.match(r.error, /releases\.kit_bootstrap_repo/);
   assert.match(r.error, /keys\.token_script/);
-  const p = ctxFor();
-  p.settings.server.factory_user = "";
-  delete p.settings.steps.plan.standing_decision;
-  assert.match((await plan.run(p)).error, /server\.factory_user, |server\.factory_user$|steps\.plan\.standing_decision/);
-  assert.match((await plan.run(p)).error, /server\.factory_user/);
   const k = ctxFor();
   k.main.apps = {};
   assert.match((await kmg.run(k)).error, /main\.apps\.builder/);
 });
 
 test("the helpers are configured from the settings alone, with no value of any installation", () => {
-  const { env, missing } = prepare(ctxFor(), { need: ["repository", "checkout", "server", "godspeedDir", "builderApp", "releaseApp", "tokenScript"], stepName: "plan", withKeysEnv: false });
+  const { env, missing } = prepare(ctxFor(), { need: ["repository", "checkout", "server", "godspeedDir", "builderApp", "releaseApp", "tokenScript"], stepName: "stage", withKeysEnv: false });
   assert.deepEqual(missing, []);
   assert.equal(cfg.productRepo, "owner/product");
   assert.equal(cfg.recordsRoot, "/srv/records");
@@ -100,7 +92,6 @@ test("the helpers are configured from the settings alone, with no value of any i
   assert.deepEqual(cfg.trustedBots, ["acme-builder[bot]", "acme-release[bot]"]);
   assert.equal(cfg.releaseApp, "acme-release[bot]");
   assert.equal(cfg.ownerName, "Sam");
-  assert.equal(cfg.standingDecision, 'Sam, 2026-01-01: "bug fixes may start"');
   assert.equal(cfg.timezone, "UTC");
   assert.equal(typeof env.HOME, "string");
 });
@@ -130,11 +121,11 @@ test("a halt carries its key, its plain words and the exact command that clears 
   assert.deepEqual(Object.keys(h).sort(), ["clear", "key", "words"]);
   assert.equal(h.words, "the freeze stopped: x");
   assert.equal(h.clear, "node /opt/driver/driver.mjs --step stage --clear-halt freeze-failed --settings-dir /etc/forge");
-  assert.equal(makeHalt({ ...c, settingsDir: undefined }, "plan", "run-failed", "x").clear, "node /opt/driver/driver.mjs --step plan --clear-halt run-failed");
+  assert.equal(makeHalt({ ...c, settingsDir: undefined }, "stage", "run-failed", "x").clear, "node /opt/driver/driver.mjs --step stage --clear-halt run-failed");
   const paid = makeHalt(c, "stage", "scenarios-lost", "another test run costs money from the test key");
   assert.match(paid.clear, /--clear-halt scenarios-lost --settings-dir \/etc\/forge --owner-said "<his words>" --owner-ref "<where he said it>"$/);
   assert.doesNotMatch(h.clear, /owner-said/, "every other halt keeps its plain clear");
-  assert.equal(clearCommandFor({ clearHaltCommand: (s, k) => `forge ${s} ${k}` }, "plan", "run-failed"), "forge plan run-failed", "the runner's own command wins when it gives one");
+  assert.equal(clearCommandFor({ clearHaltCommand: (s, k) => `forge ${s} ${k}` }, "stage", "run-failed"), "forge stage run-failed", "the runner's own command wins when it gives one");
   assert.equal(plainHaltWords("Godspeed 2.0.0-beta.9 is frozen. Nothing is public and I will not try again by myself. Mission Control has to look at it."), "Godspeed 2.0.0-beta.9 is frozen. Nothing is public.");
 });
 
@@ -151,7 +142,7 @@ test("run() returns the halt of a look, and a look's refusal as an error, never 
   assert.equal(refused.ok, false);
   assert.equal(refused.error, "GitHub said 401 to /x.");
   assert.equal(refused.halt, undefined);
-  const thrown = await plan.run({ ...c, impl: { look: async () => { throw new Error("boom"); } } });
+  const thrown = await stage.run({ ...c, impl: { look: async () => { throw new Error("boom"); } } });
   assert.deepEqual([thrown.ok, thrown.error], [false, "boom"]);
   const fine = await kmg.run({ ...c, impl: { lookOnce: async () => ({ result: { outcome: "green" } }) } });
   assert.deepEqual([fine.ok, fine.halt], [true, undefined]);
@@ -216,15 +207,15 @@ test("no shipped file of the release steps names an installation: no person's re
   const files = [];
   const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (/\.(mjs|js|json|md|sh|service|timer)$/.test(e.name)) files.push(p); } };
   walk(path.join(shipped, "release"));
-  for (const f of ["stage.mjs", "plan.mjs", "keep-main-green.mjs"]) files.push(path.join(shipped, f));
-  assert.ok(files.length >= 17);
+  for (const f of ["stage.mjs", "keep-main-green.mjs"]) files.push(path.join(shipped, f));
+  assert.ok(files.length >= 17, String(files.length));
   for (const f of files) {
     const text = fs.readFileSync(f, "utf8");
     for (const b of banned) assert.doesNotMatch(text, b, `${path.relative(shipped, f)} must not contain ${b}`);
   }
 });
 
-test("a real stage run writes look.txt that the driver's parseStage reads; a dry run writes nothing", async () => {
+test("a real stage run writes its lines to look.txt, the record of its last look; a dry run writes nothing", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "steps-look-"));
   const c = ctxFor();
   c.settings.steps.stage.state_dir = dir;
@@ -239,13 +230,15 @@ test("a real stage run writes look.txt that the driver's parseStage reads; a dry
   assert.equal(fs.existsSync(path.join(dir, "look.txt")), false, "a dry run writes nothing");
   const real = await stage.run({ ...c, dry: false, impl: { look } });
   assert.equal(real.ok, true);
-  const st = parseStage(fs.readFileSync(path.join(dir, "look.txt"), "utf8"));
-  assert.deepEqual(st, { id: "godspeed-2.0.0-beta.9-x", reason: "main's newest change has not passed its required check yet", minutes: 75, result: "waiting" });
+  const text = fs.readFileSync(path.join(dir, "look.txt"), "utf8");
+  assert.match(text, /^Release godspeed-2\.0\.0-beta\.9-x \(2\.0\.0-beta\.9\): approved/m);
+  assert.match(text, /^Waiting: main's newest change has not passed its required check yet \(for 75 minutes\)\.$/m);
+  assert.match(text, /^Result: waiting\.$/m);
   const failed = await stage.run({ ...c, dry: false, impl: { look: async ({ log }) => { log("Release r (1.0.0): x."); return { error: "GitHub said 401." }; } } });
   assert.equal(failed.ok, false);
   const after = fs.readFileSync(path.join(dir, "look.txt"), "utf8");
   assert.match(after, /Not looked: GitHub said 401\./);
-  assert.equal(parseStage(after).result, null, "a run that could not look leaves no result");
+  assert.doesNotMatch(after, /^Result:/m, "a run that could not look leaves no result");
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -266,7 +259,7 @@ test("a stage run in progress leaves its lines so far in look.txt, after every l
   assert.equal(r.ok, true);
   assert.equal(seen[0].trim().split(String.fromCharCode(10)).length, 1, "the first line is there while the run goes on");
   assert.equal(seen[1].trim().split(String.fromCharCode(10)).length, 2);
-  assert.equal(parseStage(seen[1]).reason, "the scenarios are still running");
+  assert.match(seen[1], /^Waiting: the scenarios are still running\.$/m);
   assert.equal(fs.readdirSync(dir).filter((n) => n.endsWith(".tmp")).length, 0, "no temporary file is left");
   fs.rmSync(dir, { recursive: true, force: true });
   const dry = fs.mkdtempSync(path.join(os.tmpdir(), "steps-look-dry-"));

@@ -50,8 +50,8 @@ function setup({ uid = 1000 } = {}) {
   return { workspace, state, gs, paths, request, outbox, list, lines, run, chowns };
 }
 
-testCase('the Forge knows the eight kinds the chat can ask for');
-assert.deepEqual([...KINDS].sort(), ['answer', 'go', 'lap', 'plan', 'setup', 'status', 'take-back', 'watch', 'work-off', 'work-on']);
+testCase('the Forge knows the nine kinds the chat can ask for, and no answer: the factory answers its own questions');
+assert.deepEqual([...KINDS].sort(), ['go', 'lap', 'plan', 'setup', 'status', 'take-back', 'watch', 'work-off', 'work-on']);
 
 testCase('a request is handled once: answered in the outbox, moved to done, and never run again');
 {
@@ -71,15 +71,15 @@ testCase('a request is handled once: answered in the outbox, moved to done, and 
 testCase('a handler is given the request and the context { config, gs, log, now, paths }');
 {
   const h = handlers({});
-  fs.writeFileSync(path.join(path.dirname(fileURLToPath(h.base)), 'questions.mjs'), logging(h.log, 'answer', "{ ok: true, say: 'I passed your answer on.' }"));
+  fs.writeFileSync(path.join(path.dirname(fileURLToPath(h.base)), 'watch.mjs'), logging(h.log, 'watch', "{ ok: true, say: 'Watch the factory on this page.' }"));
   const t = setup();
-  t.request('a1.json', { id: 'a1', kind: 'answer', handle: 'F7', project: 'alice/app', words: 'F7 keep it', at: '2026-11-22T11:59:00Z' });
+  t.request('a1.json', { id: 'a1', kind: 'watch', words: 'where can I watch the factory?', at: '2026-11-22T11:59:00Z' });
   await t.run({ dispatchOptions: { base: h.base } });
   const [call] = calls(h.log);
   assert.deepEqual(call.ctx, ['config', 'gs', 'log', 'now', 'paths']);
   assert.equal(call.now, NOW);
   assert.deepEqual(call.config, { projectsRoot: '/srv/projects' });
-  assert.deepEqual(t.outbox('a1'), { id: 'a1', ok: true, say: 'I passed your answer on.' });
+  assert.deepEqual(t.outbox('a1'), { id: 'a1', ok: true, say: 'Watch the factory on this page.' });
 }
 
 testCase('an unknown kind is refused plainly, and the next request is still handled');
@@ -110,12 +110,12 @@ testCase('a kind whose module is not on this server yet, or lacks its handler, i
 testCase('a broken module, a handler that throws and one that gives no words are answered plainly and logged');
 {
   const h = handlers({
-    'owner/questions.mjs': 'export async function answer( {\n',
+    'owner/watch.mjs': 'export async function watch( {\n',
     'owner/releases.mjs': "export async function plan() { throw new Error('GitHub refused the issue'); }\nexport async function status() { return { ok: true }; }\n",
     'factory-control.mjs': "export async function workOn() { return { ok: true, say: 'Automatic work is on.' }; }\n",
   });
   const t = setup();
-  t.request('1.json', { id: 'q1', kind: 'answer', handle: 'F1', words: 'F1 yes' });
+  t.request('1.json', { id: 'q1', kind: 'watch', words: 'where can I watch the factory?' });
   t.request('2.json', { id: 'p1', kind: 'plan', project: 'alice/app', words: 'yes' });
   t.request('3.json', { id: 's1', kind: 'status', words: 'status' });
   t.request('4.json', { id: 'w1', kind: 'work-on', words: 'turn on automatic work' });

@@ -63,7 +63,8 @@ test("the ban catches what it should, and the README and the installer may name 
 test("every file the installed entry points import is in the installed set, and nothing installed reaches into tests", () => {
   const set = walk(driver).filter(f => !/^driver\/test\//.test(rel(f)) && !/^driver\/units\//.test(rel(f)));
   const names = new Set(set.map(f => path.relative(driver, f).split(path.sep).join("/")));
-  assert.ok(names.has("driver.mjs") && names.has("deadman/deadman.mjs") && names.has("keeper.mjs") && names.has("watcher/factory-watch.mjs") && names.has("steps.mjs") && names.has("settings.mjs"));
+  assert.ok(names.has("driver.mjs") && names.has("install.mjs") && names.has("steps.mjs") && names.has("settings.mjs"));
+  for (const gone of ["deadman/deadman.mjs", "keeper.mjs", "watcher/factory-watch.mjs", "pause.mjs", "onduty.mjs", "ai.mjs"]) assert.ok(!names.has(gone), `${gone} is no longer part of the driver (the Forge 0.4.0)`);
   const IMPORT = /(?:import|from|import\()\s*(?:[^"'`;]*?\s)?["'](\.{1,2}\/[^"']+)["']/g;
   const walkImports = entry => {
     const seen = new Set(), queue = [entry], bad = [];
@@ -78,20 +79,18 @@ test("every file the installed entry points import is in the installed set, and 
     }
     return { seen, bad };
   };
-  for (const entry of ["driver.mjs", "deadman/deadman.mjs", "keeper.mjs", "watcher/factory-watch.mjs", "pause.mjs", "install.mjs"]) {
+  for (const entry of ["driver.mjs", "install.mjs", "cli.mjs"]) {
     const { seen, bad } = walkImports(entry);
     assert.deepEqual(bad, [], `${entry}: every import resolves inside the installed set`);
     assert.ok(seen.size >= 1);
   }
   // each step module (found by reading the folder) too, whatever it brings
   for (const f of [...names].filter(n => /^steps\/[^/]+\.mjs$/.test(n))) assert.deepEqual(walkImports(f).bad, [], `${f}: every import resolves inside the installed set`);
-  // the dead-man and the keeper stand alone: they are installed outside the driver's folder, where nothing else of it is
-  for (const f of ["deadman/deadman.mjs", "keeper.mjs"]) assert.deepEqual([...fs.readFileSync(path.join(driver, f), "utf8").matchAll(IMPORT)].map(m => m[1]), [], `${f} imports nothing of the driver`);
 });
 
 test("the example settings and the installed units name nobody either, and the units' placeholders are all known", () => {
   const unitDir = path.join(driver, "units");
-  const known = new Set(["NODE", "DRIVER_DIR", "KEEPER_DIR", "SETTINGS_DIR", "ENV_FILE", "AFTER_UNITS", "RECORDS_PULL", "STATE_DIRECTORY", "DEADMAN_STATE_DIRECTORY", "UNITS_DIR"]);
+  const known = new Set(["NODE", "DRIVER_DIR", "SETTINGS_DIR", "RECORDS_PULL", "STATE_DIRECTORY"]);
   for (const f of fs.readdirSync(unitDir)) {
     const text = fs.readFileSync(path.join(unitDir, f), "utf8");
     for (const m of text.matchAll(/\{\{([A-Z_]+)\}\}/g)) assert.ok(known.has(m[1]), `${f} names ${m[1]}`);
