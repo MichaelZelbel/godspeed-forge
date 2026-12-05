@@ -1,6 +1,6 @@
 // The factory driver's own tests (driver/test): every file runs here, one case after the other, so the markers
 // never mix. Each file's cases are collected by driver/test/harness.mjs.
-// test cases: 58
+// test cases: 59
 import { testCase } from "./cases.mjs";
 
 const files = [
