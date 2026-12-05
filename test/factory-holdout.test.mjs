@@ -69,4 +69,7 @@ testCase('a scheduled manager pass that fails gives its commit back, at most thr
   assert.deepEqual(out.fire_started.after, ['handed to a manager'], 'a pass that started keeps it');
   assert.equal(out.fire_while_running.fires, 2, 'no second dispatch while that pass runs');
   assert.match(out.fire_while_running.said, /No launch: the manager pass for [0-9a-f]{12} still runs\./);
+  assert.equal(out.manual_while_pass_open, "The schedule's manager pass has not ended, so the manager is not started by hand now; try again when it has ended", 'no manager by hand while a scheduled pass is open');
+  assert.equal(out.manual_after_pass, 'none', 'once that pass ended, a run by hand starts, with nothing left to run');
+  assert.deepEqual(out.tenth_after, ['run by the manager']);
 }

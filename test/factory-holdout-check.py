@@ -128,6 +128,10 @@ consumer.record_handed(root, out["handed_again"], fifth_since)  # this one start
 consumer.clean_trigger(root, manager)
 out["handed_after_dispatch"] = json.loads(manager.read_text())["binding"]["launch"]["inputs"]["holdout_run"]
 out["fifth_ledger"] = [e for e in json.loads((root / ".factory/holdout-runs.json").read_text())["runs"] if e["sha"] == fifth]
+# that pass completed (Archon lists it), so a manager by hand may start again
+consumer.native_json = lambda settings, source, args, cwd: {"runs": [{"workflow_name": "archon-manager", "status": "completed",
+                                                                      "started_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(fifth_since + 1))}]}
+consumer.settle_scheduled_passes(root, {}, work, lambda text: None)
 # A manager run by hand that fails gives its commit back; the next run gets it, and after that it is used.
 sixth = commit("six")
 git("tag", "-a", "v1.3.0", "-m", "six")
@@ -235,5 +239,16 @@ with contextlib.redirect_stderr(io.StringIO()) as said:
     consumer.schedule(root, ["fire"])  # the pass is not in Archon's list yet: it still counts as running
 out["fire_while_running"] = {"said": said.getvalue(), "fires": len(seen)}
 consumer.execute = fake_execute
+# No manager by hand while that pass has not ended (Archon's list could not tell the two apart); once it ended, it runs.
+try:
+    with contextlib.redirect_stderr(io.StringIO()):
+        holdout_run()
+    out["manual_while_pass_open"] = "started"
+except ValueError as error:
+    out["manual_while_pass_open"] = str(error)
+open_since = [e for e in json.loads((root / ".factory/holdout-runs.json").read_text())["runs"] if e["sha"] == tenth][-1]["since"]
+listing["runs"] = [{"id": "m10", "workflow_name": "archon-manager", "status": "completed", "started_at": stamp(open_since + 1)}]
+out["manual_after_pass"] = holdout_run()
+out["tenth_after"] = states(tenth)
 out["exclude"] = (root / ".git/info/exclude").read_text().splitlines()
 print(json.dumps(out))

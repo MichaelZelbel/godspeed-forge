@@ -465,10 +465,10 @@ def record_handed(root: Path, sha: str, since: float) -> None:
 
 def pass_outcome(entry: dict, runs: list[dict]) -> str:
     """What became of one scheduled manager pass, from Archon's run list, which does not say which
-    run a trigger started: so every manager run started at or after the dispatch counts. running
-    while any of them runs; completed only when all of them completed; failed when one failed or
-    was cancelled (a verify that already ran refuses a repeat), or when none showed up within half an
-    hour of the dispatch."""
+    run a trigger started. No manager is started by hand while a pass is open (invoke), so every
+    manager run started at or after the dispatch counts as the pass: running while any of them runs;
+    completed only when all of them completed; failed when one failed or was cancelled (a verify that
+    already ran refuses a repeat), or when none showed up within half an hour of the dispatch."""
     since = entry["since"]
     statuses = {run.get("status") for run in runs if (_when(run.get("started_at")) or 0) >= since - 5}
     if not statuses:
@@ -713,6 +713,11 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
         resuming = any(arg.split("=", 1)[0] == "--resume" for arg in options)
         if resuming and name == "archon-loop":
             args, _ = strip_inputs(args, {"holdout"})  # a lap never gets the holdout, resumed or not
+        # Archon's run list does not say which run a trigger started, so no manager is started by hand while a
+        # scheduled pass has not ended: every manager run after its dispatch is then that pass.
+        if name == "archon-manager" and not resuming and not settle_scheduled_passes(root, settings, source, sys.stderr.write):
+            raise ValueError("The schedule's manager pass has not ended, so the manager is not started by hand now; "
+                             "try again when it has ended")
         if not resuming:
             native += ["--workflow-source", str(source)]
             args = with_default_inputs(name, args, options, root)
