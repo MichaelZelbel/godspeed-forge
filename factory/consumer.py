@@ -444,21 +444,22 @@ def append_handed(root: Path, ledger: dict, sha: str, ref: str, since: float | N
     (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
 
 
-def record_handed(root: Path, sha: str, since: float) -> None:
+def record_handed(root: Path, sha: str, since: float) -> bool:
     """The schedule's manager pass is about to be dispatched: its commit goes into the ledger now,
     with the time, so no later tick hands it out again while the pass runs; a dispatch that fails
-    takes it back out (forget_handed)."""
+    takes it back out (forget_handed). False when another manager run took the commit after the
+    trigger was written (a run by hand in between): then the pass is not dispatched."""
     for _ in range(150):
         with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
             if held:
                 ledger = holdout_ledger(root)
                 if sha in used_up(ledger):
-                    return
+                    return False
                 asked = read_json(shared_root(root) / HOLDOUT_REQUEST, {}).get("sha")
                 found = release_candidate(root) if asked != sha else None
                 append_handed(root, ledger, sha, "requested" if asked == sha else (found[1] if found and found[0] == sha else "caller"),
                               since)
-                return
+                return True
         time.sleep(0.1)
     raise ValueError("Another launch is still deciding holdout_run; the manager pass started but was not recorded")
 
@@ -1217,13 +1218,15 @@ def schedule(root: Path, args: list[str]) -> int:
                         # dies in between never hands it out twice; a pass that then never shows up in Archon's run
                         # list counts as failed (settle_scheduled_passes). A dispatch that fails gives it back.
                         handed = handed_commit(config_path)
-                        if handed:
-                            record_handed(root, handed, time.time())
-                        fired = execute([*native, "trigger", "fire", "--config", str(config_path)], root,
-                                        capture=False, timeout=None, output=log).returncode
-                        if handed and fired:
-                            forget_handed(root, handed)
-                            write(f"The manager pass for {handed[:12]} did not start; the next tick tries again.\n")
+                        if handed and not record_handed(root, handed, time.time()):
+                            # a manager run by hand took the commit after the trigger was written: never a second pass
+                            write(f"Another manager run took {handed[:12]} just now; this tick starts no manager pass.\n")
+                        else:
+                            fired = execute([*native, "trigger", "fire", "--config", str(config_path)], root,
+                                            capture=False, timeout=None, output=log).returncode
+                            if handed and fired:
+                                forget_handed(root, handed)
+                                write(f"The manager pass for {handed[:12]} did not start; the next tick tries again.\n")
             if log:
                 log.flush()
             # Resume due durable waits (CI pauses, usage-limit resumes) in the same tick.

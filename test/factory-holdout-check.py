@@ -228,6 +228,22 @@ def firing_execute(argv, cwd, **kwargs):
 
 consumer.execute = firing_execute
 listing["runs"] = []
+# A manager run by hand that takes the commit after the trigger was written and before the pass is recorded: the tick
+# dispatches nothing, so the commit never gets a second pass.
+original_clean = consumer.clean_trigger
+
+
+def clean_then_taken(root_, path_):
+    original_clean(root_, path_)
+    consumer.append_handed(root_, consumer.holdout_ledger(root_), tenth, "caller")
+
+
+consumer.clean_trigger = clean_then_taken
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    consumer.schedule(root, ["fire"])
+out["fire_taken"] = {"fires": len(seen), "after": states(tenth), "said": said.getvalue()}
+consumer.clean_trigger = original_clean
+consumer.forget_handed(root, tenth)  # the run by hand taken back out, so the cases below start as before
 failing.append(True)
 with contextlib.redirect_stderr(io.StringIO()) as said:
     consumer.schedule(root, ["fire"])

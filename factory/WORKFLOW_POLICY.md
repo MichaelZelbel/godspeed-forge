@@ -48,7 +48,8 @@ Hidden scenarios run once per release candidate, never per lap and never twice o
   macOS, where Archon's own scheduler fires it). A scheduled manager starts on a tick only when a
   candidate waits, and never while its last pass still runs; while such a pass has not ended, no
   manager is started by hand either (Archon's run list cannot tell the two apart). A commit goes into the ledger when it is handed
-  to a pass (a scheduled one right before its dispatch, which takes it back out if it fails); a run by
+  to a pass (a scheduled one right before its dispatch, which takes it back out if it fails, and is not
+  dispatched when a run by hand took the commit in the meantime); a run by
   hand that fails gives it back, and so does a scheduled pass that fails, is cancelled
   or never shows up in Archon's run list, up to three scheduled passes per commit. After that the
   commit is left to the owner: removing its lines from the ledger lets the next pass try again. A

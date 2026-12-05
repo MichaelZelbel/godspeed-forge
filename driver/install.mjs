@@ -191,18 +191,39 @@ export function retireOld(loaded, D = realDeps) {
 
 // Step 2, too: on a server where the questions step of the Forge 0.3 answered the factory's questions (steps.questions with a
 // godspeed_dir, not turned off), the owner-questions step stood aside, and some such settings turned it off. That step does
-// the job now, so it is turned on there; otherwise nobody would answer the factory's questions. -> lines said
-export function questionsMoveOver(loaded) {
+// the job now, so it is turned on there; otherwise nobody would answer the factory's questions. The file is written whole
+// or not at all (aside, then moved over it, with its mode and owner). -> lines said, with .problems: a settings file that
+// could not be written (the install fails at its end, after the driver runs, naming it)
+export function questionsMoveOver(loaded, deps = {}) {
   const file = path.join(loaded.dir, "driver.json");
+  const say = [];
+  Object.defineProperty(say, "problems", { value: [] });
   let raw;
-  try { raw = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return []; }
+  try { raw = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return say; }
   const steps = raw && typeof raw === "object" ? raw.steps || {} : {};
   const old = steps.questions, own = steps["owner-questions"];
-  if (!old || !old.godspeed_dir || old.enabled === false || !own || own.enabled !== false) return [];
+  if (!old || !old.godspeed_dir || old.enabled === false || !own || own.enabled !== false) return say;
   steps["owner-questions"] = { ...own, enabled: true };
-  try { fs.writeFileSync(file, `${JSON.stringify(raw, null, 2)}\n`); }
-  catch (e) { return [`The factory's questions are answered by the owner-questions step now, but it could not be turned on in ${file} (${String(e.message).slice(0, 120)}). Set steps.owner-questions.enabled to true there.`]; }
-  return [`The factory's questions are answered by the owner-questions step now (the older questions step is gone), so it was turned on in ${file}.`];
+  try { (deps.writeWhole || writeWhole)(file, `${JSON.stringify(raw, null, 2)}\n`); }
+  catch (e) {
+    const why = String(e && e.message || e).slice(0, 120);
+    say.problems.push(`the owner-questions step, which could not be turned on in ${file} (${why}), so nobody answers the factory's questions until steps.owner-questions.enabled is true there`);
+    say.push(`The factory's questions are answered by the owner-questions step now, but it could not be turned on in ${file} (${why}). Set steps.owner-questions.enabled to true there.`);
+    return say;
+  }
+  say.push(`The factory's questions are answered by the owner-questions step now (the older questions step is gone), so it was turned on in ${file}.`);
+  return say;
+}
+
+// a file written whole or not at all: written aside, given the old file's mode and owner, then moved over it
+export function writeWhole(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    const st = fs.statSync(file);
+    fs.writeFileSync(tmp, text, { mode: st.mode & 0o7777 });
+    try { fs.chownSync(tmp, st.uid, st.gid); } catch { /* not root (a test): the file is ours anyway */ }
+    fs.renameSync(tmp, file);
+  } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* nothing aside */ } throw e; }
 }
 
 // Step 5: Cole Medin's factory starts a lap on its own after an hour with nothing to do unless the schedule says otherwise
@@ -273,7 +294,7 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   const settingsFile = path.join(loaded.dir, "driver.json");
   let settingsBefore = null;
   try { settingsBefore = fs.readFileSync(settingsFile, "utf8"); } catch { /* read by loadSettings above; never missing here */ }
-  let previous = null, backup = null, retired = [];
+  let previous = null, backup = null, retired = [], moved = [];
   const restore = () => {
     const failed = [];
     try { for (const [name, text] of Object.entries(previous || {})) { const to = path.join(D.unitsDir, name); if (text === null) fs.rmSync(to, { force: true }); else fs.writeFileSync(to, text); } } catch (e) { failed.push(`the units (${String(e.message).slice(0, 120)})`); }
@@ -294,7 +315,8 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   try {
     retired = retireOld(loaded, D);
     say.push(...retired);
-    say.push(...questionsMoveOver(loaded));
+    moved = questionsMoveOver(loaded, D);
+    say.push(...moved);
     // 3. the driver's files: the previous ones are copied aside first, so that the way back is always there
     const files = driverFiles(src);
     // The copy counts as the way back only once it is whole; a copy that fails half way is thrown away and the driver's
@@ -334,8 +356,13 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   } finally {
     if (backup) fs.rmSync(backup, { recursive: true, force: true });
   }
-  // what an older Forge left and could not be taken away fails the install, after the driver runs: said, never hidden
+  // what an older Forge left and could not be taken away, and a settings file that could not be written, fail the install,
+  // after the driver runs: said, never hidden
   left.push(...retired.problems, ...idle.problems);
-  if (left.length) throw new InstallStop(`${say.join(String.fromCharCode(10))}${String.fromCharCode(10)}The driver is installed and runs, but these parts of an older Forge are still there: ${left.join("; ")}. Run this install again, or turn them off by hand.`);
+  const undone = [...moved.problems];
+  if (left.length || undone.length) {
+    const parts = [left.length ? `these parts of an older Forge are still there: ${left.join("; ")}` : "", undone.length ? `this could not be done: ${undone.join("; ")}` : ""].filter(Boolean).join(", and ");
+    throw new InstallStop(`${say.join(String.fromCharCode(10))}${String.fromCharCode(10)}The driver is installed and runs, but ${parts}. Run this install again, or ${left.length ? "turn them off" : "do it"} by hand.`);
+  }
   return say;
 }

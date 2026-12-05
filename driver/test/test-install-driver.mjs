@@ -327,6 +327,27 @@ test("where the older questions step answered the factory's questions and the se
   }
 });
 
+test("a settings file that cannot be written keeps what it had, and the install fails at its end naming the owner-questions step, after the driver runs", async () => {
+  const s = server(f => { f.d.steps = { questions: { godspeed_dir: "/root/brain" }, "owner-questions": { enabled: false } }; });
+  const file = path.join(s.settingsDir, "driver.json"), before = fs.readFileSync(file, "utf8");
+  const refuse = () => { throw new Error("EROFS: read-only file system"); };
+  const said = questionsMoveOver(loadedOf(s), { writeWhole: refuse });
+  assert.equal(said.problems.length, 1); assert.match(said.problems[0], /owner-questions step, which could not be turned on in .*driver\.json \(EROFS/);
+  assert.match(said[0], /Set steps\.owner-questions\.enabled to true there\./);
+  assert.equal(fs.readFileSync(file, "utf8"), before, "the file keeps what it had");
+  const m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: { ...s.deps, writeWhole: refuse } }));
+  assert.match(m, /The driver is installed and runs, but this could not be done: the owner-questions step, which could not be turned on in .*driver\.json \(EROFS: read-only file system\), so nobody answers the factory's questions until steps\.owner-questions\.enabled is true there\. Run this install again, or do it by hand\./);
+  assert.ok(s.calls.includes("systemctl enable --now factory-driver.timer"), "the new driver runs all the same");
+  // the real writer: the whole new text or the old one, never a part, with the old file's mode
+  const t = path.join(s.root, "whole.json");
+  fs.writeFileSync(t, "{}\n", { mode: 0o640 });
+  const { writeWhole } = await import("../install.mjs");
+  writeWhole(t, "{\"a\": 1}\n");
+  assert.equal(fs.readFileSync(t, "utf8"), "{\"a\": 1}\n");
+  assert.deepEqual(fs.readdirSync(s.root).filter(f => f.startsWith("whole.json.")), [], "nothing left aside");
+  if (process.platform !== "win32") assert.equal(fs.statSync(t).mode & 0o777, 0o640, "the old file's mode is kept");
+});
+
 test("every project's schedule that still lets Cole Medin's factory start a lap when it has nothing to build is set to none, in place; a project without a schedule is left alone", async () => {
   const s = server();
   const schedule = path.join(s.files.p.checkout, ".factory", "schedule.json");
