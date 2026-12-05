@@ -132,7 +132,15 @@ export function retireOld(loaded, D = realDeps) {
   }
   // the outside watcher: its workflows turned off first, so it never runs again even when its files cannot be removed
   const repo = g("notices.watch_repo");
-  if (repo) {
+  // GitHub answers "not found" also for a private repository this login cannot read, so a missing workflow or file
+  // counts as gone only once the repository itself was read
+  const readable = repo ? D.run("gh", ["api", `repos/${repo}`, "--jq", ".full_name"]) : null;
+  if (repo && readable.status !== 0) {
+    const why = `${repo} could not be read (${firstError(readable)}), so an outside watcher an older Forge put there may still run`;
+    say.push(`The outside watcher could not be checked: ${why}. If that repository no longer exists, remove notices.watch_repo from ${path.join(loaded.dir, "driver.json")} and run this install again.`);
+    problems.push(why);
+  }
+  if (repo && readable.status === 0) {
     const gh = (...args) => D.run("gh", args);
     const off = [], left = [];
     for (const wf of RETIRED_WATCHER.workflows) { const r = gh("workflow", "disable", wf, "--repo", repo); if (r.status === 0) off.push(wf); else if (!gone(r)) left.push(`${wf} could not be turned off (${firstError(r)})`); }

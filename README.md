@@ -126,8 +126,9 @@ It starts no AI, repairs nothing and restarts nothing. The steps are:
   (`keep-main-green`).
 
 The Forge starts an AI only for a job: a lap of the factory for an approved item that is ready to build (Cole Medin's
-own five-minute look decides that, and so does "run one lap" in your chat), the hidden tests once for each frozen
-release candidate, setup and "plan release" when you ask for them in your chat, and, on the first owner's release
+own five-minute look decides that, and so does "run one lap" in your chat), the hidden tests at most once for each
+frozen release candidate when Cole Medin's manager runs (only when you start or schedule it yourself; the release path
+runs your project's own checks), setup and "plan release" when you ask for them in your chat, and, on the first owner's release
 path, one one-word request through Godspeed's own model connection when a release is staged, to prove the add-ons
 still reach their AI. `test/no-hidden-ai.test.mjs` fails when anything else could start Claude, Codex or an Archon
 workflow.

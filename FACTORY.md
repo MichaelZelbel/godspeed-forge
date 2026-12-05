@@ -38,7 +38,10 @@ Only for a job, and nothing else in the Forge starts one (`test/no-hidden-ai.tes
 - a lap for an approved item that is ready to build: the factory's five-minute look (`factory/consumer.py`, its launch
   gate) or the owner's "run one lap" in the chat (`lib/factory-control.mjs`). An unreadable board, an idle factory or a
   comment starts nothing;
-- the hidden tests, once for each frozen release candidate (`lib/holdout.mjs`, `godspeed-forge holdout verify`);
+- the hidden tests, at most once for each frozen release candidate, when Cole Medin's manager runs on it
+  (`lib/holdout.mjs`, `godspeed-forge holdout verify`). The manager runs only when the owner starts it or schedules it
+  in `schedule.json`; the release path itself (`driver/steps/owner-releases.mjs`) runs the project's own checks, as
+  the book says, and starts no AI;
 - setup and "plan release", when the owner asks for them in the chat (`lib/factory-setup.mjs`; the plan is made by the
   chat itself);
 - on the first owner's release path only (the stage step, off for every new owner): one one-word request through

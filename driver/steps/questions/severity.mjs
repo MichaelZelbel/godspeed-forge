@@ -31,7 +31,10 @@ const WHO = "(?:users?|people|persons?|members?|customers?|visitors?|clients?|ac
 const MAY = "(?:can|could|may|might|be able to|will be able to|are able to|is able to)(?:\\s+(?:still|also|now|then|only|always))?";
 const PRODUCT = new RegExp(`\\b(?:${WHO}\\s+(?:\\w+\\s+)?${MAY}(?:\\s+(?:[\\w']+\\s+){1,4}(?:and|or))?|(?:lets?|letting|allows?|allowing|enables?|enabling)\\s+(?:the\\s+|a\\s+|each\\s+|every\\s+|its\\s+|their\\s+)?(?:${WHO.slice(3, -1)}|person|owners?|them)(?:\\s+to)?)\\s+$`, "i");
 // an answer that declines: it never takes on the action its question asks about
-const DECLINES = /^\s*(?:no|not|none|nobody|no one|neither|never|nothing|don'?t|do not|wait|keep|leave|skip)\b/i;
+const DECLINES = /^\s*(?:no|not|none|nobody|no one|neither|never|nothing|don'?t|do not|wait|keep|leave|skip|stay|remain|continue|carry on|stick with|hold off|later|as it is|as is|for now)\b/i;
+// an answer that opens with an action of its own ("Archive them instead", "Use a soft delete") is read on its own; one
+// that only names what or whom ("All backups older than thirty days", "Yes, all of them") carries its question's action
+const OWN_ACTION = /^\s*(?:archive|move|use|add|show|hide|rename|mark|label|tag|store|save|export|copy|back up|build|make|let|allow|block|limit|flag|log|fix|change|update|merge|split|reuse|replace|switch|turn|set|stop|pause|defer|postpone|document|disable|enable|support|offer|return|redirect|link|display|list|sort|filter|group|cache|retry|ignore|accept|reject|require|validate|check|test|start|go with|stick with|follow|match|treat|handle|ask|warn|soft[- ]delete|hide|collapse|expand|record|track|count|measure|compare|choose|pick|prefer|default|fall back|degrade|queue|schedule|batch|retain|preserve|freeze|lock|unlock|mute|snooze|put|say|explain|create|generate|give|run|close|reopen|wrap|render|print|format|rewrite|reword|simplify|point|route|convert|parse|translate|work|implement|patch|revert|roll back|undo|refactor|rework|redesign|design|investigate|research|look|try|prototype|plan)\b/i;
 
 // -> {category, why, matched} for the first category a text hits, else null
 export function categoryOf(text) {
@@ -66,13 +69,15 @@ export function severityOf(q) {
   const pick = pickOption(q);
   const options = pick ? pick.options : parseOptions(q.body);
   // inline options share their action with the sentence before "(a)" and with the heading, so those count too; so does the
-  // heading for a listed option that only answers it: one of three words or fewer, or any answer to a who, whom, which,
-  // what or where question ("Who should we email?": "Alice from the upstream team"), never an answer that declines
-  // ("No", "Nobody", "Wait", "Keep it as it is")
+  // heading for a listed option that answers it: every option that does not open with an action of its own ("Should we
+  // delete the old backups?": "All backups older than thirty days", "Yes"), and also one that does when it answers a who,
+  // whom, which, what or where question ("Who should we email?": "Email Alice"); never an answer that declines ("No",
+  // "Nobody", "Wait", "Keep it as it is")
   const stem = options.length && options[0].stem !== undefined ? `${q.heading} ${options[0].stem} ` : "";
   const heading = `${String(q.heading || "").replace(/[?:]/g, " ")} `;
   const asks = /\b(?:who|whom|whose|which|what|where)\b/i.test(String(q.heading || ""));
-  const before = text => stem || ((asks || String(text || "").trim().split(/\s+/).filter(Boolean).length <= 3) && !DECLINES.test(String(text || "")) ? heading : "");
+  const answers = text => !OWN_ACTION.test(text) || asks;
+  const before = text => stem || (answers(String(text || "")) && !DECLINES.test(String(text || "")) ? heading : "");
   if (pick && !pick.labelUnresolved && !categoryOf(before(pick.text) + actionText(q, pick))) return { page: false, pick };
   const safe = (pick || !options.length) && options.find(o => o !== (pick && pick.option) && !categoryOf(before(o.text) + o.text)); // never the rejected pick
   if (safe) return { page: false, pick: { how: "safe choice", label: safe.label, option: safe, text: safe.text, recommendation: pick ? pick.recommendation : "", options } };

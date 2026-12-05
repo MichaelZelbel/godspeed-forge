@@ -37,6 +37,7 @@ function server(edit = () => {}) {
     const notFound = { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
     if (cmd === "gh" && args[0] === "workflow") return s.contents[`.github/workflows/${args[2]}`] ? { status: 0, stdout: "", stderr: "" } : { status: 1, stdout: "", stderr: `could not find any workflows named ${args[2]}` };
     if (cmd === "gh" && args[0] === "variable") return s.variables.delete(args[2]) ? { status: 0, stdout: "", stderr: "" } : notFound;
+    if (cmd === "gh" && args[0] === "api" && /^repos\/[^/]+\/[^/]+$/.test(args[1])) return s.unreadable ? notFound : { status: 0, stdout: `${args[1].slice(6)}\n`, stderr: "" };
     if (cmd === "gh" && args[0] === "api") {
       const del = args[1] === "-X", file = String(del ? args[3] : args[1]).replace(/^repos\/[^/]+\/[^/]+\/contents\//, "");
       if (!s.contents[file]) return notFound;
@@ -164,6 +165,23 @@ test("what an older Forge left and cannot be taken away is said, and the install
   assert.match(m, /The driver is installed and runs, but these parts of an older Forge are still there: .*factory-deadman\.timer.*factory-act-9\.service|The driver is installed and runs, but these parts of an older Forge are still there: .*factory-act-9\.service.*factory-deadman\.timer/);
   assert.match(m, /in owner\/records: factory-watch\.yml could not be turned off/);
   assert.ok(s.calls.includes("systemctl enable --now factory-driver.timer"), "the new driver runs all the same");
+});
+
+test("a watch repository this login cannot read is never taken for one without a watcher: GitHub's not found then proves nothing, and the install fails naming it", async () => {
+  const s = server(f => { f.d.notices.watch_repo = "owner/records"; });
+  s.unreadable = true;
+  const lines = retireOld(loadedOf(s), s.deps);
+  assert.ok(s.calls.includes("gh api repos/owner/records --jq .full_name"), s.calls.join(" | "));
+  assert.ok(!s.calls.some(c => /^gh (workflow|variable)|contents\//.test(c)), "nothing in it is asked for once the repository itself cannot be read");
+  assert.match(lines.join(" | "), /The outside watcher could not be checked: owner\/records could not be read \(gh: Not Found \(HTTP 404\)\), so an outside watcher an older Forge put there may still run\. If that repository no longer exists, remove notices\.watch_repo from .*driver\.json and run this install again\./);
+  assert.equal(lines.problems.length, 1, lines.problems.join(" | "));
+  const m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps }));
+  assert.match(m, /still there: owner\/records could not be read/);
+  // readable, with nothing of the watcher in it: a not found is the truth then, and nothing is said
+  s.unreadable = false;
+  const clean = retireOld(loadedOf(s), s.deps);
+  assert.equal(clean.problems.length, 0, clean.problems.join(" | "));
+  assert.ok(!clean.some(l => /watcher/.test(l)), clean.join(" | "));
 });
 
 test("an older driver that cannot be stopped, or runs that cannot be listed, fail the install at its end; a driver folder of the owner's own files is never emptied", async () => {

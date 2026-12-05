@@ -91,6 +91,10 @@ testCase('the inbox units start godspeed-forge inbox as root when a request land
   assert.ok(!/^User=/m.test(u['godspeed-forge-inbox.service']), 'it runs as root');
   assert.ok(u['godspeed-forge-inbox.path'].includes('PathChanged=/srv/data/workspace/.godspeed/forge/inbox\nUnit=godspeed-forge-inbox.service\n'));
   assert.ok(u['godspeed-forge-inbox.timer'].includes('OnUnitActiveSec=1min\n'));
+  assert.ok(!u['godspeed-forge-inbox.service'].includes('SETTINGS_DIR'), 'no settings folder named: the requests use the default');
+  const own = inboxUnits({ node: '/usr/bin/node', forge: '/f.mjs', inbox: '/i', settingsDir: '/srv/forge settings' })['godspeed-forge-inbox.service'];
+  assert.ok(own.includes('Environment="FORGE_SETTINGS_DIR=/srv/forge settings"\n'), 'the settings folder of this install reaches the requests');
+  assert.ok(own.includes('Environment="FD_SETTINGS_DIR=/srv/forge settings"\n'), 'under the name the profile and the older stage check read');
 }
 
 testCase('installing the units writes them, reloads systemd and starts the path unit and the timer');
