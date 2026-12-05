@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONTROL_MESSAGES, KEEP_RUNS_DROPIN, LAP_ARGS, findProject, lap, registeredProjects, scheduleFor, workOff, workOn } from '../lib/factory-control.mjs';
+import { GATE_FILE } from '../driver/factory-gate.mjs';
 import { run as runProcess } from '../lib/process.mjs';
 import { testCase } from './cases.mjs';
 
@@ -21,6 +22,9 @@ if os.path.exists(os.path.join(root, 'refuse')):
     sys.exit(1)
 if sys.argv[1:2] == ['run']:
     print(json.dumps({'runId': 'run-1', 'status': 'running'}))
+# what the Forge's plain check (driver/factory-gate.py) reads when it loads this file
+MANIFEST, execute, native_json = {}, None, None
+def main(argv): return 0
 if sys.argv[1:2] == ['pause']:
     os.makedirs(os.path.join(root, '.factory'), exist_ok=True)
     open(os.path.join(root, '.factory', 'PAUSE'), 'w').write('Operator paused scheduled launches; wakes continue.\\n')
@@ -73,7 +77,7 @@ testCase('as root where systemd runs, the lap starts in a unit of its own that l
   assert.equal(ran[0].command, 'systemd-run');
   const args = ran[0].args;
   for (const part of ['--quiet', '--collect', '--wait', '--pipe', '--unit=forge-lap-owner-app-1795348800000', 'KillMode=process', `--working-directory=${s.checkouts['owner/app']}`, '--setenv=HOME=/root', '--setenv=IS_SANDBOX=1', '--setenv=XDG_RUNTIME_DIR=/run/user/0']) assert(args.includes(part), part);
-  assert.deepEqual(args.slice(-8), ['python3', ...LAP_ARGS]);
+  assert.deepEqual(args.slice(-9), ['python3', GATE_FILE, ...LAP_ARGS]);
   assert(!args.some(a => a.startsWith('--uid=')), 'setup ran as root, so the lap does');
   const other = [];
   await lap(request('lap'), s.ctx, { ...deps, owner: async () => ({ name: 'builder', uid: 1001, gid: 1002, home: '/home/builder' }), run: async (c, a) => { other.push(a); return { stdout: '' }; } });

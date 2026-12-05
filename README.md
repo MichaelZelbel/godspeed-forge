@@ -29,7 +29,7 @@ The Forge gives anyone who has Godspeed and a GitHub project a whole development
 The Forge does not contain Cole Medin's factory and never changes it. His repository carries no
 license, so his code is not ours to hand out. The Forge installs his factory from his own repository
 at one pinned revision, the way his README asks a coding agent to, and everything the Forge adds
-(planning, deciding the factory's questions, staging, the go and take-back) sits beside it.
+(planning, deciding the factory's questions, staging, the go and take-back) sits beside it. Each project's five-minute timer first runs the Forge's own plain check (`driver/factory-gate.py`), which loads his `factory/consumer.py` exactly as his installer wrote it: when GitHub cannot be read, after a mere comment on a board that already gave a lap nothing to do, or with the hidden tests for a lap, it lets no lap start; otherwise his code decides. Every install and update sets this up for every project, so every Forge server runs the same factory.
 
 The Forge installs Cole Medin's AI software factory with his installer. The Archon code it runs comes from
 [a public copy of his](https://github.com/MichaelZelbel/Archon), under his MIT license with his name: his
