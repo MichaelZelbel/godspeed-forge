@@ -96,6 +96,7 @@ export function retireOld(loaded, D = realDeps) {
   // only these names: a step that is still part of the driver and asks no AI (forge-step-stage, ...) is never stopped here
   const retired = n => /\.(service|scope)$/.test(n) && names.some(p => (p.endsWith("*") ? n.startsWith(p.slice(0, -1)) : n === p));
   const running = ls.status === 0 ? [...new Set(String(ls.stdout || "").split("\n").map(l => l.trim().split(/\s+/)[0]).filter(n => n && retired(n)))] : [];
+  if (ls.status !== 0) { say.push(`The runs an older driver may have started could not be listed (${firstError(ls)}).`); problems.push(`the runs of an older driver, which could not be listed (${firstError(ls)})`); }
   const stopped = [], notStopped = [];
   for (const u of running) { const r = D.run("systemctl", ["stop", u]); (r.status === 0 ? stopped : notStopped).push(u); }
   if (stopped.length) say.push(`Stopped ${stopped.length} run(s) an older driver had started (${stopped.join(", ")}).`);
@@ -207,14 +208,20 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   if (within(src, driverDir) || within(driverDir, src)) throw new InstallStop(`server.driver_dir (${driverDir}) must not be the add-on's own folder or inside it, or the add-on inside it. Choose another folder in the settings. Nothing was changed.`);
   const keeperDir = g("server.keeper_dir");
   if (keeperDir && (within(path.resolve(keeperDir), driverDir) || within(path.resolve(keeperDir), src))) throw new InstallStop(`server.keeper_dir (${keeperDir}) holds the driver or the add-on; an older Forge's keeper never lived there. Correct the settings. Nothing was changed.`);
+  // the install empties server.driver_dir of what is not the driver: only a folder that is empty, missing or holds a
+  // driver already (its driver.mjs), never a folder of the owner's own that a wrong setting names
+  let inDir = [];
+  try { inDir = fs.readdirSync(driverDir); } catch { /* missing: made below */ }
+  if (inDir.length && !inDir.includes("driver.mjs")) throw new InstallStop(`server.driver_dir (${driverDir}) holds files that are not the driver's, and the install would remove them. Choose an empty folder in the settings. Nothing was changed.`);
   // 2. what an older Forge left. On an upgrade the old driver stops first, its timer and a round under way, so no round
   // of it starts anything while the rest is taken away; its timer comes on again below, or as it was when the install
   // stops.
   let timerWasOn = false;
+  const left = [];
   if (hadDriver(D)) {
     timerWasOn = D.run("systemctl", ["is-active", "--quiet", "factory-driver.timer"]).status === 0;
     const halted = D.run("systemctl", ["stop", "factory-driver.timer", "factory-driver.service"]);
-    if (halted.status !== 0 && !gone(halted)) say.push(`The older driver could not be stopped before its parts were taken away (${firstError(halted)}).`);
+    if (halted.status !== 0 && !gone(halted)) { say.push(`The older driver could not be stopped before its parts were taken away (${firstError(halted)}).`); left.push(`the older driver's round (${firstError(halted)})`); }
   }
   const asItWas = () => { if (timerWasOn) D.run("systemctl", ["start", "factory-driver.timer"]); };
   const retired = retireOld(loaded, D);
@@ -248,6 +255,7 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   // 5. no idle laps
   say.push(...noIdleLaps(loaded));
   // what an older Forge left and could not be taken away fails the install, after the driver runs: said, never hidden
-  if (retired.problems.length) throw new InstallStop(`${say.join(String.fromCharCode(10))}${String.fromCharCode(10)}The driver is installed and runs, but these parts of an older Forge are still there: ${retired.problems.join("; ")}. Run this install again, or turn them off by hand.`);
+  left.push(...retired.problems);
+  if (left.length) throw new InstallStop(`${say.join(String.fromCharCode(10))}${String.fromCharCode(10)}The driver is installed and runs, but these parts of an older Forge are still there: ${left.join("; ")}. Run this install again, or turn them off by hand.`);
   return say;
 }

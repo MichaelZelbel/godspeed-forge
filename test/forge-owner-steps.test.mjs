@@ -151,6 +151,16 @@ testCase('running the step again posts nothing, and a decision already on the it
   const w3 = gh.S.calls.length;
   assert.equal((await questionsStep.run(ctxFor([{ repository: STOPPED }]))).ok, true);
   assert.deepEqual(writesSince(w3).map(c => `${c.method} ${c.path}`), [`DELETE /repos/${STOPPED}/issues/1/labels/needs-owner`], 'the park comes off, and the decision is not posted again');
+  // a decision about two items, one of which a held question still names: the other one comes free all the same
+  const TWO = 'acme/two-items';
+  const tApps = setUpProject(state, gh, TWO);
+  for (const title of ['The tour', 'The shop']) gh.issue(TWO, { title, labels: ['needs-owner'] });
+  const tBody = ['### 1. Should the tour start by itself? (#1, #2)', 'Nothing starts.', '- (a) Start it.', '- (b) Wait for a tap.', '', 'Recommendation: (b).', '',
+    '### 2. Should the shop use a paid plan? (#2)', 'It is free.', '- (a) Upgrade to the paid plan.', '- (b) Buy more credits.', '', 'Recommendation: (a).', ''].join('\n');
+  gh.issue(TWO, { title: 'Owner decisions needed', body: tBody, user: { login: `${tApps.builder.slug}[bot]`, type: 'Bot' } });
+  const w4 = gh.S.calls.length;
+  assert.equal((await questionsStep.run(ctxFor([{ repository: TWO }]))).ok, true);
+  assert.deepEqual(writesSince(w4).filter(c => c.method === 'DELETE').map(c => c.path), [`/repos/${TWO}/issues/1/labels/needs-owner`], 'the item no open question holds comes free; the held one stays parked');
 }
 
 testCase('a recommendation that spends money is never taken, the first harmless option is; when every option would, the item is held and stays parked; needs-owner comes off only an item no open question still holds');

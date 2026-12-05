@@ -186,12 +186,12 @@ async function lookAt(ctx, state, project, access, now) {
     await saveQuestions(state, rec);
     toLift = toLift.map(x => ({ key: x.key, heading: x.heading, items: (x.items || []).filter(n => !holding.has(n)), held: (x.items || []).some(n => holding.has(n)) }));
   });
-  const lifted = [];
+  const lifted = [], freed = [];
   for (const l of toLift) {
-    if (l.held) continue; // another open question still holds one of its items: looked at again next run
-    let ok = true;
+    // the items no open question still holds come free now; one still held keeps the decision open, looked at again next run
+    let ok = !l.held;
     for (const n of l.items.filter(n => parked.has(n))) {
-      try { await gh.del(`${base}/issues/${n}/labels/${OWNER_LABEL}`); parked.delete(n); } catch (e) { ok = false; said.push(`needs-owner could not come off #${n} (${String(e.message).slice(0, 120)})`); }
+      try { await gh.del(`${base}/issues/${n}/labels/${OWNER_LABEL}`); parked.delete(n); freed.push(n); } catch (e) { ok = false; said.push(`needs-owner could not come off #${n} (${String(e.message).slice(0, 120)})`); }
     }
     if (ok) lifted.push(l);
   }
@@ -201,9 +201,8 @@ async function lookAt(ctx, state, project, access, now) {
       for (const l of lifted) { const x = rec.questions.find(y => y.repository === repository && y.key === l.key); if (x && x.decided) x.decided.lifted = iso(now); }
       await saveQuestions(state, rec);
     });
-    const items = [...new Set(lifted.flatMap(l => l.items))];
-    if (items.length) said.push(`needs-owner off ${items.map(n => `#${n}`).join(", ")}`);
   }
+  if (freed.length) said.push(`needs-owner off ${[...new Set(freed)].map(n => `#${n}`).join(", ")}`);
   return said;
 }
 

@@ -21,14 +21,17 @@ export const CATEGORIES = Object.keys(WORDS).filter(k => !k.startsWith("_"));
 const compiled = Object.fromEntries(CATEGORIES.map(c => [c, WORDS[c].patterns.map(p => new RegExp(p, "gi"))]));
 // a negation right before the words turns them around ("do not publish it yet", "without spending money"); only a
 // tight one counts, a few words at most, so a "no" earlier in the sentence never hides an action that pages
-// ("Do not delay and email the maintainer" is no negation of the email: the words between never hold "and", "or", "then")
-const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop)\s+(?:(?!(?:and|or|then|but|so|also)\b)\w+\s+){0,2}$/i;
+// ("Do not delay and email the maintainer" is no negation of the email: the words between never hold "and", "or", "then";
+// nor are "do not hesitate to email", "don't forget to delete")
+const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop)\s+(?!(?:hesitate|forget|fail|neglect|delay|wait|miss|hold off)\b)(?:(?!(?:and|or|then|but|so|also)\b)\w+\s+){0,2}$/i;
 // something the product lets its own users do is how the product behaves, not an act of the factory ("users can delete
 // their notes", "a closed person can still read their messages and delete their account", "let people invite a friend"):
 // only the words right before the action count
 const WHO = "(?:users?|people|persons?|members?|customers?|visitors?|clients?|accounts?|they|you|everyone|anyone)";
 const MAY = "(?:can|could|may|might|be able to|will be able to|are able to|is able to)(?:\\s+(?:still|also|now|then|only|always))?";
 const PRODUCT = new RegExp(`\\b(?:${WHO}\\s+(?:\\w+\\s+)?${MAY}(?:\\s+(?:[\\w']+\\s+){1,4}(?:and|or))?|(?:lets?|letting|allows?|allowing|enables?|enabling)\\s+(?:the\\s+|a\\s+|each\\s+|every\\s+|its\\s+|their\\s+)?(?:${WHO.slice(3, -1)}|person|owners?|them)(?:\\s+to)?)\\s+$`, "i");
+// an answer that declines: it never takes on the action its question asks about
+const DECLINES = /^\s*(?:no|not|none|nobody|no one|neither|never|nothing|don'?t|do not|wait|keep|leave|skip)\b/i;
 
 // -> {category, why, matched} for the first category a text hits, else null
 export function categoryOf(text) {
@@ -63,10 +66,13 @@ export function severityOf(q) {
   const pick = pickOption(q);
   const options = pick ? pick.options : parseOptions(q.body);
   // inline options share their action with the sentence before "(a)" and with the heading, so those count too; so does the
-  // heading for a listed option of three words or fewer, which only answers it ("Who should we email?": "Alice")
+  // heading for a listed option that only answers it: one of three words or fewer, or any answer to a who, whom, which,
+  // what or where question ("Who should we email?": "Alice from the upstream team"), never an answer that declines
+  // ("No", "Nobody", "Wait", "Keep it as it is")
   const stem = options.length && options[0].stem !== undefined ? `${q.heading} ${options[0].stem} ` : "";
   const heading = `${String(q.heading || "").replace(/[?:]/g, " ")} `;
-  const before = text => stem || (String(text || "").trim().split(/\s+/).filter(Boolean).length <= 3 ? heading : "");
+  const asks = /\b(?:who|whom|whose|which|what|where)\b/i.test(String(q.heading || ""));
+  const before = text => stem || ((asks || String(text || "").trim().split(/\s+/).filter(Boolean).length <= 3) && !DECLINES.test(String(text || "")) ? heading : "");
   if (pick && !pick.labelUnresolved && !categoryOf(before(pick.text) + actionText(q, pick))) return { page: false, pick };
   const safe = (pick || !options.length) && options.find(o => o !== (pick && pick.option) && !categoryOf(before(o.text) + o.text)); // never the rejected pick
   if (safe) return { page: false, pick: { how: "safe choice", label: safe.label, option: safe, text: safe.text, recommendation: pick ? pick.recommendation : "", options } };

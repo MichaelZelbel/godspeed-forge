@@ -166,6 +166,23 @@ test("what an older Forge left and cannot be taken away is said, and the install
   assert.ok(s.calls.includes("systemctl enable --now factory-driver.timer"), "the new driver runs all the same");
 });
 
+test("an older driver that cannot be stopped, or runs that cannot be listed, fail the install at its end; a driver folder of the owner's own files is never emptied", async () => {
+  const s = server();
+  fs.mkdirSync(s.unitsDir, { recursive: true });
+  fs.writeFileSync(path.join(s.unitsDir, "factory-driver.service"), "[Service]\nExecStart=/old\n");
+  s.failing = [/^systemctl stop factory-driver\.timer factory-driver\.service$/, /^systemctl list-units/];
+  const m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps }));
+  assert.match(m, /still there: the older driver's round \(Access denied\); the runs of an older driver, which could not be listed \(Access denied\)\./);
+  assert.ok(s.calls.includes("systemctl enable --now factory-driver.timer"), "the new driver runs all the same");
+  const own = server();
+  const dir = own.p("usr/lib/driver");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "my-notes.txt"), "the owner's\n");
+  assert.match(await stop(() => installDriver({ source, settingsDir: own.settingsDir, deps: own.deps })), /holds files that are not the driver's.*Nothing was changed/);
+  assert.equal(fs.readFileSync(path.join(dir, "my-notes.txt"), "utf8"), "the owner's\n");
+  assert.deepEqual(own.calls, [], "nothing was asked of systemd");
+});
+
 test("when the driver's timer cannot be turned on, the previous units are back and its timer as it was", async () => {
   const s = server();
   fs.mkdirSync(s.unitsDir, { recursive: true });

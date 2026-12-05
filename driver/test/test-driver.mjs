@@ -160,6 +160,12 @@ test("a dry run is safe beside a driver that still runs on the same state folder
     assert.throws(() => cp.spawnSync("gh", ["api", "-X", "PATCH", "repos/o/r/issues/1"]), /dry run: refused/);
     assert.throws(() => cp.spawnSync("git", ["-C", "/x", "push"]), /dry run: refused/);
     fs.writeFileSync(path.join(f.root, "inside-tmp.txt"), "scratch is allowed");
+    // GitHub through fetch: a write is refused before it leaves; reading, a GraphQL query and an App token's minting are not
+    await assert.rejects(globalThis.fetch("http://127.0.0.1:9/repos/o/r/git/refs", { method: "POST", body: "{}" }), /dry run: refused POST/);
+    await assert.rejects(globalThis.fetch("http://127.0.0.1:9/graphql", { method: "POST", body: JSON.stringify({ query: "mutation { x }" }) }), /dry run: refused POST/);
+    for (const [url, init] of [["http://127.0.0.1:9/repos/o/r", undefined], ["http://127.0.0.1:9/graphql", { method: "POST", body: "{\"query\":\"{ viewer { login } }\"}" }], ["http://127.0.0.1:9/app/installations/7/access_tokens", { method: "POST" }]]) {
+      await assert.rejects(globalThis.fetch(url, init), e => !/dry run/.test(e.message), `${url} goes through (and finds nothing listening)`);
+    }
   } finally { restore2(); }
 });
 

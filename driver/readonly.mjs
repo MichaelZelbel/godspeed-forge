@@ -35,6 +35,20 @@ export function enforceReadOnly() {
       if (WRITE_COMMAND.test(line)) { const e = `dry run: refused to run: ${line.slice(0, 200)}`; refused.push(e); throw new Error(e); }
     });
   }
+  // GitHub and the bridge through Node's fetch: only reading goes through (GET, HEAD, a GraphQL query, an App token's
+  // minting, which changes nothing on a repository); a step run with --dry-run cannot tag, release or move a branch
+  const realFetch = globalThis.fetch;
+  if (typeof realFetch === "function") {
+    saved.push([globalThis, "fetch", realFetch]);
+    globalThis.fetch = function (input, init) {
+      const method = String((init && init.method) || (input && typeof input === "object" && input.method) || "GET").toUpperCase();
+      const url = String(typeof input === "string" ? input : (input && (input.url || input.href)) || input).split("?")[0];
+      const body = init && typeof init.body === "string" ? init.body : "";
+      const reading = method === "GET" || method === "HEAD" || (method === "POST" && (/\/app\/installations\/[^/]+\/access_tokens$/.test(url) || (/\/graphql$/.test(url) && !/\bmutation\b/.test(body))));
+      if (!reading) { const e = `dry run: refused ${method} ${url.slice(0, 200)}`; refused.push(e); return Promise.reject(new Error(e)); }
+      return realFetch.call(this, input, init);
+    };
+  }
   syncBuiltinESMExports();
   return () => { for (const [obj, name, orig] of saved.reverse()) obj[name] = orig; syncBuiltinESMExports(); };
 }

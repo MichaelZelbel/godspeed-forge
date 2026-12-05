@@ -101,6 +101,11 @@ testCase("as the book says: an answer that sends something to other people or de
   assert.equal(mail.pick.how, "safe choice"); assert.equal(mail.pick.label, "b");
   for (const s of ["Pay Alice now", "Email Alice the report", "Do not delay and email the maintainer"]) assert.ok(categoryOf(s), `"${s}" spends or sends`);
   assert.equal(categoryOf("do not email the maintainer"), null, "a negation right before it turns it around");
+  for (const s of ["do not hesitate to email the maintainer", "don't forget to delete the old backups"]) assert.ok(categoryOf(s), `"${s}" is no negation`);
+  const longer = severityOf({ heading: "Who should we email?", body: "- **A.** Alice from the upstream team\n- **B.** Nobody for now\n\nRecommendation: **A**." });
+  assert.equal(longer.pick.how, "safe choice", "any answer to a who question is read with it"); assert.equal(longer.pick.label, "b");
+  const yesNo = severityOf({ heading: "Should we email the maintainer?", body: "- **A.** Yes\n- **B.** No\n\nRecommendation: **A**." });
+  assert.equal(yesNo.pick.label, "b", "a yes takes on the heading's action, a no declines it");
   const who = severityOf({ heading: "Who should we email?", body: "- **A.** Alice\n- **B.** the owner\n\nRecommendation: **A**." });
   assert.equal(who.pick.how, "safe choice", "a short option answers the heading: emailing Alice is sending to another person"); assert.equal(who.pick.label, "b");
   const both = sev("Options: (a) delete the old pages; (b) email the maintainer. Recommendation: (a).");
