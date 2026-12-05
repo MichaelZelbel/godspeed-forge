@@ -577,6 +577,14 @@ def forget_handed(root: Path, sha: str) -> None:
         time.sleep(0.1)
 
 
+def trigger_workflow(path: Path) -> str | None:
+    """The workflow a trigger launches, or None when the file cannot be read."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["binding"]["launch"]["workflowName"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def handed_commit(path: Path) -> str | None:
     """The commit a scheduled manager pass was handed in its trigger, or None (a lap, or holdout_run none)."""
     try:
@@ -1218,7 +1226,11 @@ def schedule(root: Path, args: list[str]) -> int:
                         # dies in between never hands it out twice; a pass that then never shows up in Archon's run
                         # list counts as failed (settle_scheduled_passes). A dispatch that fails gives it back.
                         handed = handed_commit(config_path)
-                        if handed and not record_handed(root, handed, time.time()):
+                        if not handed and trigger_workflow(config_path) == "archon-manager":
+                            # a manager run by hand took the candidate after launch_decision saw it, so the trigger now
+                            # hands it none: a manager without a candidate has no job, so nothing starts
+                            write("Another manager run took the waiting candidate just now; this tick starts no manager pass.\n")
+                        elif handed and not record_handed(root, handed, time.time()):
                             # a manager run by hand took the commit after the trigger was written: never a second pass
                             write(f"Another manager run took {handed[:12]} just now; this tick starts no manager pass.\n")
                         else:

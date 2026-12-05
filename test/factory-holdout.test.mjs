@@ -65,6 +65,10 @@ testCase('a scheduled manager pass that fails gives its commit back, at most thr
   assert.equal(out.fire_taken.fires, 0, 'a commit a manager run by hand took after the trigger was written is not dispatched again');
   assert.deepEqual(out.fire_taken.after, ['handed to a manager'], 'only the run by hand holds it');
   assert.match(out.fire_taken.said, /Another manager run took [0-9a-f]{12} just now; this tick starts no manager pass\./);
+  assert.equal(out.fire_taken_first.fires, 0, 'a commit a manager run by hand took before the trigger was written: a manager without a candidate is not dispatched');
+  assert.equal(out.fire_taken_first.inputs.holdout_run, 'none', 'the trigger was written without a candidate');
+  assert.deepEqual(out.fire_taken_first.after, ['handed to a manager'], 'only the run by hand holds it');
+  assert.match(out.fire_taken_first.said, /Another manager run took the waiting candidate just now; this tick starts no manager pass\./);
   assert.deepEqual(out.fire_failed.seen, ['handed to a manager'], 'the commit is in the ledger before the pass is dispatched');
   assert.deepEqual(out.fire_failed.after, [], 'a dispatch that failed takes it back out');
   assert.match(out.fire_failed.said, /The manager pass for [0-9a-f]{12} did not start; the next tick tries again\./);

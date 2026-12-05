@@ -242,8 +242,23 @@ consumer.clean_trigger = clean_then_taken
 with contextlib.redirect_stderr(io.StringIO()) as said:
     consumer.schedule(root, ["fire"])
 out["fire_taken"] = {"fires": len(seen), "after": states(tenth), "said": said.getvalue()}
-consumer.clean_trigger = original_clean
 consumer.forget_handed(root, tenth)  # the run by hand taken back out, so the cases below start as before
+
+
+# A manager run by hand that takes the commit after the tick saw it and before the trigger is written: the trigger then
+# hands the manager no candidate, and a manager without one has no job, so nothing is dispatched either.
+def taken_then_clean(root_, path_):
+    consumer.append_handed(root_, consumer.holdout_ledger(root_), tenth, "caller")
+    original_clean(root_, path_)
+
+
+consumer.clean_trigger = taken_then_clean
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    consumer.schedule(root, ["fire"])
+out["fire_taken_first"] = {"fires": len(seen), "after": states(tenth), "said": said.getvalue(),
+                           "inputs": json.loads(manager.read_text())["binding"]["launch"]["inputs"]}
+consumer.clean_trigger = original_clean
+consumer.forget_handed(root, tenth)
 failing.append(True)
 with contextlib.redirect_stderr(io.StringIO()) as said:
     consumer.schedule(root, ["fire"])
