@@ -35,5 +35,9 @@ testCase('the manager is handed a commit to run hidden scenarios on once: the sa
   assert.deepEqual(out.caller_commit_twice, [out.third, 'none'], 'a commit the caller names goes through the ledger too');
   assert.deepEqual(out.requested_twice, [out.fourth, 'none'], 'a requested commit runs once');
   assert.equal(out.explicit_none, 'none');
+  assert.equal(out.handed_before_dispatch, out.fifth, 'the schedule\'s manager is handed the new candidate');
+  assert.equal(out.handed_again, out.fifth, 'a pass whose dispatch failed did not use the candidate up');
+  assert.equal(out.handed_after_dispatch, 'none', 'once a pass started, the candidate is never handed again');
+  assert.equal(out.fifth_ledger.length, 1); assert.equal(out.fifth_ledger[0].ref, 'v1.2.0'); assert.equal(out.fifth_ledger[0].state, 'handed to a manager');
   assert.ok(out.exclude.includes('.factory/holdout-runs.json'), 'the ledger is machine-local and never committed by a lap');
 }

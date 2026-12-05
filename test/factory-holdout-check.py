@@ -109,5 +109,21 @@ with contextlib.redirect_stdout(io.StringIO()):
 out["fourth"] = fourth
 out["requested_twice"] = [holdout_run(), holdout_run()]
 out["explicit_none"] = holdout_run("--input", "holdout_run=none")
+# The schedule's manager: the trigger is handed the candidate, and the ledger records it only once the pass was
+# dispatched, so a dispatch that failed leaves the candidate to the next tick.
+fifth = commit("five")
+git("tag", "-a", "v1.2.0", "-m", "five")
+git("push", "-q", "origin", "HEAD", "--tags")
+manager = root / ".factory/trigger.json"
+manager.write_text(json.dumps({"binding": {"launch": {"workflowName": "archon-manager", "inputs": {}}}}))
+consumer.clean_trigger(root, manager)
+out["fifth"] = fifth
+out["handed_before_dispatch"] = consumer.handed_commit(manager)
+consumer.clean_trigger(root, manager)  # the dispatch failed: the next tick decides again
+out["handed_again"] = consumer.handed_commit(manager)
+consumer.record_handed(root, out["handed_again"])  # this one started
+consumer.clean_trigger(root, manager)
+out["handed_after_dispatch"] = json.loads(manager.read_text())["binding"]["launch"]["inputs"]["holdout_run"]
+out["fifth_ledger"] = [e for e in json.loads((root / ".factory/holdout-runs.json").read_text())["runs"] if e["sha"] == fifth]
 out["exclude"] = (root / ".git/info/exclude").read_text().splitlines()
 print(json.dumps(out))

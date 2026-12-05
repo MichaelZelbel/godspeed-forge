@@ -115,9 +115,23 @@ install_from() {
   # replaced. `driver install` below takes the rest away and turns the new driver's timer on; when the add-on's own
   # install fails, the older driver's timer comes back as it was.
   if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ] && [ -f "$settings_dir/driver.json" ] && command -v systemctl >/dev/null 2>&1; then
+    local old_parts=(factory-driver.timer factory-deadman.timer godspeed-forge-watch-keep.timer factory-driver.service
+      factory-deadman.service factory-driver-keeper.service factory-driver-rollback.service factory-driver-repair.service
+      godspeed-forge-watch-keep.service 'factory-helper-*' 'factory-act-*' 'factory-repair-*'
+      forge-step-owner-questions.service forge-step-plan.service forge-step-questions.service
+      forge-step-question-check.service forge-step-test-machine.service) still
     if systemctl is-active --quiet factory-driver.timer 2>/dev/null; then driver_was_on=1; fi
-    systemctl stop factory-driver.timer factory-deadman.timer godspeed-forge-watch-keep.timer factory-driver.service \
-      'factory-helper-*' 'factory-act-*' 'factory-repair-*' >/dev/null 2>&1 || true
+    # a part that is not on this server makes stop say so; what counts is that none of them runs afterwards
+    systemctl stop "${old_parts[@]}" >/dev/null 2>&1 || true
+    if ! still="$(systemctl list-units --all --plain --no-legend --no-pager --state=active,activating,deactivating,reloading "${old_parts[@]}" 2>&1)"; then
+      [ -z "$driver_was_on" ] || systemctl start factory-driver.timer >/dev/null 2>&1 || true
+      stop "The Forge could not check that its older driver stopped, so nothing was replaced: ${still##*$'\n'}. Run this line again."
+    fi
+    still="$(printf '%s\n' "$still" | awk 'NF { print $1 }' | tr '\n' ' ')"
+    if [ -n "${still// /}" ]; then
+      [ -z "$driver_was_on" ] || systemctl start factory-driver.timer >/dev/null 2>&1 || true
+      stop "These parts of the older Forge did not stop, so nothing was replaced: ${still% }. Stop them with systemctl stop, then run this line again."
+    fi
   fi
   FORGE_SOURCE="$source_directory" FORGE_MINIMUM_GODSPEED="$MINIMUM_GODSPEED" FORGE_TEMPORARY_NODE="$temporary_node" \
     "$node" "$source_directory/lib/install/run.mjs" || {

@@ -422,10 +422,31 @@ def decide_holdout_run(root: Path, requested: str | None, *, record: bool) -> st
     if pending is None or pending[0] in done:
         return "none"
     if record:
-        ledger["runs"].append({"sha": pending[0], "ref": pending[1], "state": "handed to a manager",
-                               "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
-        (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+        append_handed(root, ledger, pending[0], pending[1])
     return pending[0]
+
+
+def append_handed(root: Path, ledger: dict, sha: str, ref: str) -> None:
+    ledger["runs"].append({"sha": sha, "ref": ref, "state": "handed to a manager",
+                           "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+
+
+def record_handed(root: Path, sha: str) -> None:
+    """The schedule's manager pass started: its commit goes into the ledger now, so a pass whose
+    dispatch failed leaves the candidate to the next tick instead of losing its hidden tests."""
+    for _ in range(150):
+        with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
+            if held:
+                ledger = holdout_ledger(root)
+                if sha in {entry.get("sha") for entry in ledger["runs"]}:
+                    return
+                asked = read_json(shared_root(root) / HOLDOUT_REQUEST, {}).get("sha")
+                found = release_candidate(root) if asked != sha else None
+                append_handed(root, ledger, sha, "requested" if asked == sha else (found[1] if found and found[0] == sha else "caller"))
+                return
+        time.sleep(0.1)
+    raise ValueError("Another launch is still deciding holdout_run; the manager pass started but was not recorded")
 
 
 def clean_trigger(root: Path, path: Path) -> None:
@@ -441,9 +462,20 @@ def clean_trigger(root: Path, path: Path) -> None:
     if launch.get("workflowName") == "archon-loop":
         inputs.pop("holdout", None)
     elif launch.get("workflowName") == "archon-manager":
-        inputs["holdout_run"] = holdout_decision(root)
+        # decided here, recorded only once the pass was dispatched (record_handed, in schedule fire)
+        inputs["holdout_run"] = holdout_decision(root, record=False)
     if json.dumps(inputs, sort_keys=True) != before:
         path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+
+def handed_commit(path: Path) -> str | None:
+    """The commit a scheduled manager pass was handed in its trigger, or None (a lap, or holdout_run none)."""
+    try:
+        launch = json.loads(path.read_text(encoding="utf-8"))["binding"]["launch"]
+        value = launch["inputs"].get("holdout_run") if launch.get("workflowName") == "archon-manager" else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return value if isinstance(value, str) and FULL_SHA.fullmatch(value) else None
 
 
 def holdouts(root: Path, args: list[str]) -> int:
@@ -1058,6 +1090,11 @@ def schedule(root: Path, args: list[str]) -> int:
                         clean_trigger(root, config_path)
                         fired = execute([*native, "trigger", "fire", "--config", str(config_path)], root,
                                         capture=False, timeout=None, output=log).returncode
+                        handed = handed_commit(config_path)
+                        if handed and not fired:
+                            record_handed(root, handed)
+                        elif handed:
+                            write(f"The manager pass for {handed[:12]} did not start; the next tick tries again.\n")
             if log:
                 log.flush()
             # Resume due durable waits (CI pauses, usage-limit resumes) in the same tick.
