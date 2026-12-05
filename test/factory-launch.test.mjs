@@ -1,7 +1,7 @@
 // A lap is an AI run, so the five-minute look (factory/consumer.py launch_decision) starts one only when an approved
 // item is workable. factory-launch-check.py drives the real gate with a stand-in board and stand-in runs; nothing here
 // starts a real AI or reaches the network.
-// test cases: 4
+// test cases: 5
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { testCase } from './cases.mjs';
@@ -41,6 +41,21 @@ testCase('after a lap that picked nothing, a comment starts no lap; a new workab
   assert.equal(out.unparked.launched, true, 'items that were parked and came back did not start a lap');
   assert.equal(out.old_record.launched, false, 'a launch record from before the update (with the board\'s updated time) read as a changed board');
   assert.equal(out.old_record.said, 'No launch: the last lap found nothing to start on this same board (workable #5).');
+}
+
+testCase('a workflow without a launch gate starts no AI on a tick: the manager only for a frozen candidate whose hidden tests have not run, nothing else ever; a trigger or a gate that cannot be read starts nothing');
+{
+  assert.equal(out.bad_trigger.launched, false);
+  assert.equal(out.bad_trigger.said, 'No launch: the trigger binding could not be read; run factory schedule install again.');
+  assert.equal(out.manager_idle.launched, false);
+  assert.equal(out.manager_idle.said, 'No launch: no frozen release candidate waits for its hidden tests, and the manager starts for nothing else.');
+  assert.equal(out.manager_candidate.launched, true);
+  assert.equal(out.manager_candidate.said, 'Launch: the hidden tests have not run on the frozen candidate aaaaaaaaaaaa.');
+  assert.equal(out.manager_asked_without_recording, true, 'the look only asks; the launch itself records the candidate (clean_trigger)');
+  assert.equal(out.no_gate.launched, false);
+  assert.equal(out.no_gate.said, 'No launch: archon-improve has no launch gate, so the schedule never starts it; run it by hand when it has a job.');
+  assert.equal(out.gate_missing.launched, false);
+  assert.match(out.gate_missing.said, /^No launch: the launch gate of archon-loop \(.*\) is missing from the pinned source/);
 }
 
 testCase('a workable item still starts a lap on the first tick that sees it, and the parallel limit still holds');

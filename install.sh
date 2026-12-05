@@ -108,13 +108,26 @@ download() {
 }
 
 install_from() {
-  local source_directory="$1" settings_dir addon driver_node
+  local source_directory="$1" settings_dir addon driver_node driver_was_on="" code
+  settings_dir="${FORGE_SETTINGS_DIR:-/etc/godspeed-forge}"
+  # An upgrade over an older Forge stops its driver first (the timer, a round under way, the dead-man's and the
+  # watching page's keep timers, and the AI runs it started), so nothing of it starts an AI while the add-on is
+  # replaced. `driver install` below takes the rest away and turns the new driver's timer on; when the add-on's own
+  # install fails, the older driver's timer comes back as it was.
+  if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ] && [ -f "$settings_dir/driver.json" ] && command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet factory-driver.timer 2>/dev/null; then driver_was_on=1; fi
+    systemctl stop factory-driver.timer factory-deadman.timer godspeed-forge-watch-keep.timer factory-driver.service \
+      'factory-helper-*' 'factory-act-*' 'factory-repair-*' >/dev/null 2>&1 || true
+  fi
   FORGE_SOURCE="$source_directory" FORGE_MINIMUM_GODSPEED="$MINIMUM_GODSPEED" FORGE_TEMPORARY_NODE="$temporary_node" \
-    "$node" "$source_directory/lib/install/run.mjs"
+    "$node" "$source_directory/lib/install/run.mjs" || {
+    code=$?
+    if [ -n "$driver_was_on" ]; then systemctl start factory-driver.timer >/dev/null 2>&1 || true; fi
+    exit "$code"
+  }
 
   # An upgrade keeps the factory driver current: as root where this server has the driver's settings, the install ends
   # with `godspeed-forge driver install`.
-  settings_dir="${FORGE_SETTINGS_DIR:-/etc/godspeed-forge}"
   if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ] && [ -f "$settings_dir/driver.json" ]; then
     if [ -n "${FORGE_INSTALL_ROOT:-}" ]; then
       addon="$FORGE_INSTALL_ROOT/addon"
@@ -123,7 +136,11 @@ install_from() {
     fi
     driver_node="$(host_node || true)"
     [ -n "$driver_node" ] || driver_node="$node"
-    "$driver_node" "$addon/bin/godspeed-forge.mjs" driver install --settings-dir "$settings_dir"
+    FORGE_DRIVER_TIMER_WAS_ON="$driver_was_on" "$driver_node" "$addon/bin/godspeed-forge.mjs" driver install --settings-dir "$settings_dir" || {
+      code=$?
+      if [ -n "$driver_was_on" ]; then systemctl start factory-driver.timer >/dev/null 2>&1 || true; fi
+      exit "$code"
+    }
   fi
   say "The Forge is installed."
   say "$NEXT_STEP"

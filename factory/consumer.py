@@ -886,8 +886,9 @@ def launch_board(recorded) -> str | None:
 
 
 def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
-    """Whether this tick should start a lap. A workflow without a launch gate always
-    launches. With one, the tick first clears runs that never started and claims of runs
+    """Whether this tick should start a lap. A trigger binding that cannot be read starts
+    nothing, and so does a workflow without a launch gate, except the manager when a frozen
+    release candidate waits for its hidden tests. With a gate, the tick first clears runs that never started and claims of runs
     that ended, then launches only when there is workable work and no lap is still
     choosing its item. A lap is an AI run, so nothing else starts one: a board the gate
     cannot read is no launch (the next tick reads it again), there is no lap for
@@ -900,11 +901,28 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
         workflow, inputs = launch_config["workflowName"], launch_config.get("inputs") or {}
         capacity = binding.get("capacity")
     except (OSError, ValueError, KeyError, TypeError):
-        return True
+        write("No launch: the trigger binding could not be read; run factory schedule install again.\n")
+        return False
     gate = MANIFEST.get("launch_gates", {}).get(workflow)
     script = source / MANIFEST["source_directory"] / gate if gate else None
-    if script is None or not script.is_file():
-        return True
+    if gate and (script is None or not script.is_file()):
+        write(f"No launch: the launch gate of {workflow} ({gate}) is missing from the pinned source, so nothing can "
+              "tell whether there is work.\n")
+        return False
+    if script is None:
+        # A workflow without a launch gate starts only for its one job: the manager when a frozen release
+        # candidate waits for its hidden tests (once per candidate, the ledger's rule); anything else never on a tick.
+        if workflow == "archon-manager":
+            pending = holdout_decision(root, record=False)
+            if pending != "none":
+                write(f"Launch: the hidden tests have not run on the frozen candidate {pending[:12]}.\n")
+                return True
+            write("No launch: no frozen release candidate waits for its hidden tests, and the manager starts for "
+                  "nothing else.\n")
+            return False
+        write(f"No launch: {workflow} has no launch gate, so the schedule never starts it; run it by hand when it "
+              "has a job.\n")
+        return False
     state = tick_state(root)
 
     signature = ""

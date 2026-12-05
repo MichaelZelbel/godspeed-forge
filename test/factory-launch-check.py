@@ -124,4 +124,29 @@ world["board"] = None
 out["unreadable_later"] = tick()
 out["unreadable_kept"] = gate_state().get("last_launch") == before.get("last_launch")
 
+# 10. A trigger binding that cannot be read starts nothing.
+(root / ".factory/trigger.json").write_text("{ not json")
+out["bad_trigger"] = tick()
+
+# 11. The manager has no launch gate: it starts only when a frozen candidate waits for its hidden tests (the
+# ledger's decision, stood in here), and another workflow without a gate never starts on a tick.
+(root / ".factory/trigger.json").write_text(json.dumps(
+    {"binding": {"launch": {"workflowName": "archon-manager", "inputs": {}}, "capacity": 1}}))
+asked = []
+world["candidate"] = "none"
+consumer.holdout_decision = lambda r, requested=None, record=True: (asked.append(record), world["candidate"])[1]
+out["manager_idle"] = tick()
+world["candidate"] = "a" * 40
+out["manager_candidate"] = tick()
+out["manager_asked_without_recording"] = asked == [False, False]
+(root / ".factory/trigger.json").write_text(json.dumps(
+    {"binding": {"launch": {"workflowName": "archon-improve", "inputs": {}}, "capacity": 1}}))
+out["no_gate"] = tick()
+
+# 12. A gate the pinned source should carry but does not: no launch, never a lap that cannot tell whether there is work.
+(root / ".factory/trigger.json").write_text(json.dumps(
+    {"binding": {"launch": {"workflowName": "archon-loop", "inputs": {}}, "capacity": 1}}))
+script.rename(script.with_suffix(".gone"))
+out["gate_missing"] = tick()
+
 print(json.dumps(out))

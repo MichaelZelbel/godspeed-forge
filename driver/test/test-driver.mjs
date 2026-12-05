@@ -160,6 +160,12 @@ test("a dry run is safe beside a driver that still runs on the same state folder
     assert.throws(() => cp.spawnSync("gh", ["api", "-X", "PATCH", "repos/o/r/issues/1"]), /dry run: refused/);
     assert.throws(() => cp.spawnSync("git", ["-C", "/x", "push"]), /dry run: refused/);
     fs.writeFileSync(path.join(f.root, "inside-tmp.txt"), "scratch is allowed");
+    // the release records are written through node:fs/promises: refused there too, also through a named import
+    const fsp = await import("node:fs/promises");
+    await assert.rejects(fsp.writeFile("/var/lib/definitely-not-here/x", "x"), /dry run: refused writeFile/);
+    await assert.rejects(fsp.default.rename(path.join(f.root, "inside-tmp.txt"), "/var/lib/definitely-not-here/y"), /dry run: refused rename/);
+    await assert.rejects(fsp.mkdir("/var/lib/definitely-not-here", { recursive: true }), /dry run: refused mkdir/);
+    await fsp.writeFile(path.join(f.root, "inside-tmp-2.txt"), "scratch is allowed");
     // GitHub through fetch: a write is refused before it leaves; reading, a GraphQL query and an App token's minting are not
     await assert.rejects(globalThis.fetch("http://127.0.0.1:9/repos/o/r/git/refs", { method: "POST", body: "{}" }), /dry run: refused POST/);
     await assert.rejects(globalThis.fetch("http://127.0.0.1:9/graphql", { method: "POST", body: JSON.stringify({ query: "mutation { x }" }) }), /dry run: refused POST/);

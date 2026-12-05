@@ -36,12 +36,15 @@ as `--commit` and refuses a second run on the same commit (exit 4).
 Only for a job, and nothing else in the Forge starts one (`test/no-hidden-ai.test.mjs` fails otherwise):
 
 - a lap for an approved item that is ready to build: the factory's five-minute look (`factory/consumer.py`, its launch
-  gate) or the owner's "run one lap" in the chat (`lib/factory-control.mjs`). An unreadable board, an idle factory or a
-  comment starts nothing;
+  gate) or the owner's "run one lap" in the chat (`lib/factory-control.mjs`). An unreadable board or trigger, a missing
+  gate, an idle factory or a comment starts nothing, and a scheduled workflow without a launch gate never starts on a
+  tick (the manager is the one exception, below);
 - the hidden tests, at most once for each frozen release candidate, when Cole Medin's manager runs on it
-  (`lib/holdout.mjs`, `godspeed-forge holdout verify`). The manager runs only when the owner starts it or schedules it
-  in `schedule.json`; the release path itself (`driver/steps/owner-releases.mjs`) runs the project's own checks, as
-  the book says, and starts no AI;
+  (`lib/holdout.mjs`, `godspeed-forge holdout verify`). A manager in `schedule.json` starts on a tick only when a frozen
+  candidate waits for its hidden tests (`factory/consumer.py`, the same ledger that runs each candidate once); the owner
+  can also start it by hand. The release path itself (`driver/steps/owner-releases.mjs`) runs the project's own checks,
+  as the book says, and starts no AI; setup leaves Cole Medin's empty hidden-scenario template in a new project, so
+  there is nothing to run until the owner writes scenarios;
 - setup and "plan release", when the owner asks for them in the chat (`lib/factory-setup.mjs`; the plan is made by the
   chat itself);
 - on the first owner's release path only (the stage step, off for every new owner): one one-word request through

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { installDriver, driverFiles, renderUnits, retireOld, questionsMoveOver, noIdleLaps, RETIRED_UNITS, RETIRED_DROP_IN, RETIRED_KEEPER_FILES, RETIRED_WATCHER, InstallStop } from "../install.mjs";
+import { installDriver, driverFiles, renderUnits, retireOld, questionsMoveOver, noIdleLaps, RETIRED_UNITS, RETIRED_DROP_IN, RETIRED_KEEPER_FILES, RETIRED_WATCHER, WATCHER_OPENS, InstallStop } from "../install.mjs";
 import { loadSettings } from "../settings.mjs";
 import { discoverSteps } from "../steps.mjs";
 import { runDriverCommand, driverAfterSetup } from "../cli.mjs";
@@ -27,7 +27,7 @@ function server(edit = () => {}) {
   fs.writeFileSync(path.join(settingsDir, "driver.json"), JSON.stringify(files.d));
   fs.writeFileSync(path.join(settingsDir, "projects", "owner--repository.json"), JSON.stringify(files.p));
   const unitsDir = p("etc/systemd/system"), calls = [];
-  const s = { root, settingsDir, unitsDir, calls, p, files, transient: [], contents: {}, variables: new Set(), failing: [] };
+  const s = { root, settingsDir, unitsDir, calls, p, files, transient: [], contents: {}, texts: {}, variables: new Set(), failing: [] };
   s.deps = { isRoot: () => true, hasSystemd: () => true, unitsDir, run: (cmd, args) => {
     const line = [cmd, ...args].join(" ");
     calls.push(line);
@@ -41,7 +41,7 @@ function server(edit = () => {}) {
     if (cmd === "gh" && args[0] === "api") {
       const del = args[1] === "-X", file = String(del ? args[3] : args[1]).replace(/^repos\/[^/]+\/[^/]+\/contents\//, "");
       if (!s.contents[file]) return notFound;
-      if (!del) return { status: 0, stdout: JSON.stringify({ sha: s.contents[file] }), stderr: "" };
+      if (!del) return { status: 0, stdout: JSON.stringify({ sha: s.contents[file], content: Buffer.from(s.texts[file] ?? `${WATCHER_OPENS[file]} (the older Forge's)\n...\n`).toString("base64") }), stderr: "" };
       delete s.contents[file];
     }
     return { status: 0, stdout: "", stderr: "" };
@@ -154,6 +154,7 @@ test("what an older Forge left and cannot be taken away is said, and the install
   fs.writeFileSync(path.join(keeper, "deadman.mjs"), OLD_DEADMAN);
   fs.writeFileSync(path.join(keeper, "notes.txt"), "the owner's\n");
   s.transient = ["factory-act-9.service"];
+  s.contents[".github/workflows/factory-watch.yml"] = "sha-of-factory-watch.yml";
   s.failing = [/^systemctl disable --now factory-deadman\.timer$/, /^systemctl stop factory-act-9\.service$/, /^gh workflow disable factory-watch\.yml/];
   const lines = retireOld(loadedOf(s), s.deps);
   const said = lines.join(" | ");
@@ -165,7 +166,10 @@ test("what an older Forge left and cannot be taken away is said, and the install
   assert.ok(fs.existsSync(path.join(keeper, "notes.txt")), "the owner's own file stays, and so does the folder");
   assert.equal(lines.problems.length, 3, lines.problems.join(" | "));
   // the whole install: the driver is put in place and its timer turned on, and then the install fails, naming what is left
+  // (the watcher's file is there again: its workflow that could not be turned off is still left)
   s.calls.length = 0;
+  s.contents[".github/workflows/factory-watch.yml"] = "sha-of-factory-watch.yml";
+  s.failing.push(/-X DELETE repos\/owner\/records\/contents\/\.github\/workflows\/factory-watch\.yml/);
   const m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps }));
   assert.match(m, /The driver is installed and runs, but these parts of an older Forge are still there: .*factory-deadman\.timer.*factory-act-9\.service|The driver is installed and runs, but these parts of an older Forge are still there: .*factory-act-9\.service.*factory-deadman\.timer/);
   assert.match(m, /in owner\/records: factory-watch\.yml could not be turned off/);
@@ -182,6 +186,15 @@ test("a watch repository this login cannot read is never taken for one without a
   assert.equal(lines.problems.length, 1, lines.problems.join(" | "));
   const m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps }));
   assert.match(m, /still there: owner\/records could not be read/);
+  // a file of the watcher's name that the owner wrote for himself stays, its workflow stays on, and the variables stay
+  s.unreadable = false; s.calls.length = 0;
+  s.contents[".github/workflows/factory-watch.yml"] = "sha-own"; s.texts[".github/workflows/factory-watch.yml"] = "name: my own watch\non: push\n";
+  s.variables.add("FACTORY_OWNER");
+  const own = retireOld(loadedOf(s), s.deps);
+  assert.ok(!s.calls.some(c => /^gh (workflow|variable)|-X DELETE/.test(c)), s.calls.join(" | "));
+  assert.ok(own.includes("Left .github/workflows/factory-watch.yml in owner/records as it is: not the Forge's outside watcher."), own.join(" | "));
+  assert.equal(own.problems.length, 0);
+  delete s.contents[".github/workflows/factory-watch.yml"]; s.variables.clear();
   // readable, with nothing of the watcher in it: a not found is the truth then, and nothing is said
   s.unreadable = false;
   const clean = retireOld(loadedOf(s), s.deps);
@@ -233,6 +246,13 @@ test("an install that stops half way for any reason, a folder that cannot be mad
   assert.equal(fs.readFileSync(path.join(s.unitsDir, "factory-driver.service"), "utf8"), "[Service]\nExecStart=/old\n");
   assert.ok(s.calls.indexOf("systemctl start factory-driver.timer") > s.calls.indexOf("systemctl stop factory-driver.timer factory-driver.service"), s.calls.join(" | "));
   assert.ok(!s.calls.includes("systemctl enable --now factory-driver.timer"));
+  // install.sh stopped the older driver before it replaced the add-on, and says its timer was on: it comes back all the same
+  s.calls.length = 0; s.failing = [/is-active/];
+  await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: { ...s.deps, env: { FORGE_DRIVER_TIMER_WAS_ON: "1" } } }));
+  assert.ok(s.calls.includes("systemctl start factory-driver.timer"), s.calls.join(" | "));
+  s.calls.length = 0;
+  await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: { ...s.deps, env: {} } }));
+  assert.ok(!s.calls.includes("systemctl start factory-driver.timer"), "a timer that was off stays off");
 });
 
 test("when the driver's timer cannot be turned on, the previous units are back and its timer as it was", async () => {

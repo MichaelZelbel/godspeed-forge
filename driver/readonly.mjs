@@ -4,6 +4,7 @@
 // something (a unit, a GitHub write, a git write), is refused with a plain error and noted in `refused`.
 // driver.mjs imports this file first; it takes effect only when the program was started with --dry-run.
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import cp from "node:child_process";
@@ -29,6 +30,19 @@ export function enforceReadOnly() {
   for (const n of WRITERS) wrap(fs, n, a => { if (!allowedPath(a[0]) || (n === "renameSync" && !allowedPath(a[1]))) { const e = `dry run: refused ${n} ${a[0]}`; refused.push(e); throw new Error(e); } });
   wrap(fs, "openSync", a => { if (typeof a[1] === "string" && /[wa+]/.test(a[1]) && !allowedPath(a[0])) { const e = `dry run: refused to open ${a[0]} for writing`; refused.push(e); throw new Error(e); } });
   wrap(fs, "createWriteStream", a => { if (!allowedPath(a[0])) { const e = `dry run: refused to write ${a[0]}`; refused.push(e); throw new Error(e); } });
+  // the same writes through node:fs/promises (fs.promises is that module) and fs's callback forms: refused as a
+  // rejected promise or a thrown error before anything is written
+  const wrapAsync = (obj, name, check) => {
+    const orig = obj[name];
+    if (typeof orig !== "function") return;
+    saved.push([obj, name, orig]);
+    obj[name] = function (...a) { try { check(a); } catch (e) { return Promise.reject(e); } return orig.apply(this, a); };
+  };
+  const PROMISE_WRITERS = ["writeFile", "appendFile", "mkdir", "rename", "rm", "unlink", "rmdir", "copyFile", "symlink", "cp", "truncate", "chmod", "chown", "utimes", "mkdtemp", "link"];
+  const writeCheck = n => a => { if (!allowedPath(a[0]) || ((n === "rename" || n === "copyFile" || n === "cp" || n === "link") && !allowedPath(a[1]))) { const e = `dry run: refused ${n} ${a[0]}`; refused.push(e); throw new Error(e); } };
+  for (const n of PROMISE_WRITERS) wrapAsync(fsp, n, writeCheck(n));
+  wrapAsync(fsp, "open", a => { if (typeof a[1] === "string" && /[wa+]/.test(a[1]) && !allowedPath(a[0])) { const e = `dry run: refused to open ${a[0]} for writing`; refused.push(e); throw new Error(e); } });
+  for (const n of PROMISE_WRITERS) wrap(fs, n, writeCheck(n));
   for (const n of ["spawnSync", "execSync", "execFileSync", "spawn", "exec", "execFile"]) {
     wrap(cp, n, a => {
       const line = n === "execSync" || n === "exec" ? String(a[0]) : commandLine(a[0], a[1]);

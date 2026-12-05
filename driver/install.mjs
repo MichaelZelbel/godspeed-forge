@@ -59,8 +59,12 @@ export const isForgeKeeper = dir => opens(path.join(dir, "keeper.mjs"), "The fac
 export const RETIRED_KEEPER_FILES = ["keeper.mjs", "deadman.mjs", "HOLD", "last-good", "previous", "incoming-previous", "rolled-back"];
 // In notices.watch_repo: the outside watcher's workflows and program, and its repository variables.
 export const RETIRED_WATCHER = { workflows: ["factory-watch.yml", "factory-notify.yml"], files: [".github/workflows/factory-watch.yml", ".github/workflows/factory-notify.yml", "scripts/factory-watch.mjs"], variables: ["FACTORY_OWNER", "FACTORY_PLAN_PATTERN", "FACTORY_RECORDS_REPO"] };
+// Each watcher file's opening words, the same in every Forge before 0.4.0: a file of the same name that says something
+// else is the owner's and stays, and so do the workflow of that name and the variables.
+export const WATCHER_OPENS = { ".github/workflows/factory-watch.yml": "# The outside watcher (architecture", ".github/workflows/factory-notify.yml": "# Transport B for the software factory's messages", "scripts/factory-watch.mjs": "// The outside watcher's whole program" };
 
 const realDeps = {
+  env: process.env,
   run: (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", timeout: 120000, ...opts }),
   isRoot: () => process.platform === "linux" && typeof process.getuid === "function" && process.getuid() === 0,
   hasSystemd: () => fs.existsSync("/run/systemd/system"),
@@ -149,19 +153,31 @@ export function retireOld(loaded, D = realDeps) {
   }
   if (repo && readable.status === 0) {
     const gh = (...args) => D.run("gh", args);
-    const off = [], left = [];
-    for (const wf of RETIRED_WATCHER.workflows) { const r = gh("workflow", "disable", wf, "--repo", repo); if (r.status === 0) off.push(wf); else if (!gone(r)) left.push(`${wf} could not be turned off (${firstError(r)})`); }
-    const deleted = [];
+    const off = [], left = [], ours = [], foreign = [];
+    // each file is read first: only one that opens as the Forge's watcher file is the Forge's
     for (const file of RETIRED_WATCHER.files) {
       const cur = gh("api", `repos/${repo}/contents/${file}`);
       if (cur.status !== 0) { if (!gone(cur)) left.push(`${file} could not be read (${firstError(cur)})`); continue; }
-      let blob = null; try { blob = JSON.parse(cur.stdout).sha; } catch { /* unreadable answer */ }
+      let blob = null, text = "";
+      try { const j = JSON.parse(cur.stdout); blob = j.sha; text = Buffer.from(String(j.content || ""), "base64").toString("utf8"); } catch { /* unreadable answer */ }
       if (!blob) { left.push(`${file} could not be read`); continue; }
+      if (!text.split(String.fromCharCode(10)).slice(0, 3).join(" ").includes(WATCHER_OPENS[file])) { foreign.push(file); continue; }
+      ours.push({ file, blob });
+    }
+    // the workflows of those files turned off first, so the watcher never runs again even when its files cannot be removed
+    for (const wf of RETIRED_WATCHER.workflows) {
+      if (!ours.some(o => o.file === `.github/workflows/${wf}`)) continue;
+      const r = gh("workflow", "disable", wf, "--repo", repo); if (r.status === 0) off.push(wf); else if (!gone(r)) left.push(`${wf} could not be turned off (${firstError(r)})`);
+    }
+    const deleted = [];
+    for (const { file, blob } of ours) {
       const r = gh("api", "-X", "DELETE", `repos/${repo}/contents/${file}`, "-f", `message=Remove the Forge's outside watcher: ${file} (the Forge 0.4.0 has none)`, "-f", `sha=${blob}`);
       if (r.status === 0) deleted.push(file); else left.push(`${file} could not be removed (${firstError(r)})`);
     }
-    for (const v of RETIRED_WATCHER.variables) { const r = gh("variable", "delete", v, "--repo", repo); if (r.status !== 0 && !gone(r)) left.push(`the variable ${v} could not be removed (${firstError(r)})`); }
+    // its variables only beside a watcher of the Forge's: without one, variables of these names are the owner's
+    if (ours.length) for (const v of RETIRED_WATCHER.variables) { const r = gh("variable", "delete", v, "--repo", repo); if (r.status !== 0 && !gone(r)) left.push(`the variable ${v} could not be removed (${firstError(r)})`); }
     if (off.length || deleted.length) say.push(`Took the outside watcher out of ${repo}${off.length ? `: turned off ${off.join(", ")}` : ""}${deleted.length ? `${off.length ? ";" : ":"} removed ${deleted.join(", ")}` : ""}.`);
+    if (foreign.length) say.push(`Left ${foreign.join(", ")} in ${repo} as ${foreign.length > 1 ? "they are" : "it is"}: not the Forge's outside watcher.`);
     if (left.length) { say.push(`Not everything of the outside watcher could be taken out of ${repo}: ${left.join("; ")}.`); problems.push(...left.map(l => `in ${repo}: ${l}`)); }
   }
   // the old environment file the keeper's and the dead-man's units read
@@ -238,7 +254,8 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   let timerWasOn = false;
   const left = [];
   if (hadDriver(D)) {
-    timerWasOn = D.run("systemctl", ["is-active", "--quiet", "factory-driver.timer"]).status === 0;
+    // install.sh stops the older driver before it replaces the add-on, and says here whether its timer was on
+    timerWasOn = D.run("systemctl", ["is-active", "--quiet", "factory-driver.timer"]).status === 0 || (D.env || {}).FORGE_DRIVER_TIMER_WAS_ON === "1";
     const halted = D.run("systemctl", ["stop", "factory-driver.timer", "factory-driver.service"]);
     if (halted.status !== 0 && !gone(halted)) { say.push(`The older driver could not be stopped before its parts were taken away (${firstError(halted)}).`); left.push(`the older driver's round (${firstError(halted)})`); }
   }

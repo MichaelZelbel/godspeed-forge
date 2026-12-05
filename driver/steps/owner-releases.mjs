@@ -399,6 +399,9 @@ export async function run(ctx) {
   const projects = setUp.filter(p => hasAppDetails(state, p.repository));
   const skipped = setUp.filter(p => !projects.includes(p)).map(p => p.repository);
   if (!projects.length) return { ok: true, summary: `owner-releases: nothing to do; skipped (no App details): ${skipped.join(", ")}` };
+  // a look writes the release records, tags, releases, branches and the owner's chat as it goes, so a dry run does not
+  // look at all: it only says which projects a real run would look at
+  if (ctx.dry) return { ok: true, summary: `owner-releases: a dry run changes nothing, so it does not look; a real run would look at ${projects.map(p => p.repository).join(", ")}${skipped.length ? `; skipped (no App details): ${skipped.join(", ")}` : ""}` };
   let gs;
   try { gs = typeof ctx.godspeed === "function" ? await ctx.godspeed() : null; }
   catch (e) { return { ok: false, summary: "owner-releases: Godspeed could not be reached", error: String(e && e.message || e).slice(0, 300) }; }
