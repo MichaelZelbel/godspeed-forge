@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 . test/cases.sh
-# test cases: 15
+# test cases: 16
 
 # No case asks a real Godspeed: its health answer is asked where nothing listens.
 export GODSPEED_HEALTH_URL="http://127.0.0.1:9/health"
@@ -134,6 +134,17 @@ said="$(node=node stop_idle_laps "$PWD" "$temporary/settings")"
 case "$said" in "The factory no longer starts laps on its own when there is nothing to build: "*) ;; *) echo "said: $said" >&2; exit 1 ;; esac
 node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (s.idle_pick_minutes !== 0 || s.workflow !== "archon-loop") process.exit(1)' "$temporary/checkout/.factory/schedule.json"
 test -z "$(node=node stop_idle_laps "$PWD" "$temporary/no-such-settings")"
+test_case "after a failed step, an older driver's timer that cannot be started again is said, never hidden"
+eval "$(sed -n '/^restart_older() {$/,/^}$/p' install.sh)"
+say() { printf '%s\n' "$*"; }
+mkdir -p "$temporary/refusing"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$temporary/refusing/systemctl"
+chmod +x "$temporary/refusing/systemctl"
+said="$(driver_was_on=1 older_has_ai= PATH="$temporary/refusing:$PATH" restart_older 2>&1)"
+test "$said" = "The older driver's timer could not be started again, so the factory driver is off: start it with systemctl start factory-driver.timer."
+said="$(driver_was_on=1 older_has_ai=1 PATH="$temporary/refusing:$PATH" restart_older 2>&1)"
+test "$said" = "The older driver stays off: it can start AI runs this Forge removed. Run this line again."
+test -z "$(driver_was_on= PATH="$temporary/refusing:$PATH" restart_older 2>&1)"
 test_case "Godspeed is also found in ~/.local/bin when it is not on PATH"
 mkdir -p "$temporary/home/.local/bin"
 printf '#!/usr/bin/env bash

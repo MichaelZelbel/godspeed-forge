@@ -115,7 +115,7 @@ function journal(ctx, line) {
 // ---------------------------------------------------------------- one project
 async function lookAt(ctx, state, project, access, now) {
   const repository = project.repository, base = repoPath(repository), gh = access.gh;
-  const issues = await gh.list(`${base}/issues?state=open`, 3);
+  const issues = await gh.list(`${base}/issues?state=open`, 10); // up to 1,000, as the older questions step read
   // only the factory's own questions issue counts: one opened by the builder App or by the gh sign-in it runs as
   const cached = readQuestions(state).ghLogin || null;
   const who = await factoryLogins(ctx.settings, state, project, { ...(ctx.impl && ctx.impl.gh ? { gh: ctx.impl.gh } : {}), ...(ctx.impl && ctx.impl.run ? { run: ctx.impl.run } : {}), cached });
@@ -129,7 +129,7 @@ async function lookAt(ctx, state, project, access, now) {
   const link = issue.html_url || `https://github.com/${repository}/issues/${issue.number}`;
   const owner = dig(ctx.settings, "owner.name");
   const comments = new Map(); // item -> its comments, read once per run
-  const commentsOf = async n => { if (!comments.has(n)) comments.set(n, await gh.list(`${base}/issues/${n}/comments`, 5)); return comments.get(n); };
+  const commentsOf = async n => { if (!comments.has(n)) comments.set(n, await gh.list(`${base}/issues/${n}/comments`, 10)); return comments.get(n); };
   const parked = new Set(issues.filter(i => labelNames(i).includes(OWNER_LABEL)).map(i => Number(i.number)));
   const done = new Map(); // key -> what happened to it in this run
   for (const q of parsed) {

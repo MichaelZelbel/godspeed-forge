@@ -283,7 +283,12 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
     }
     try { if (settingsBefore !== null && fs.readFileSync(settingsFile, "utf8") !== settingsBefore) fs.writeFileSync(settingsFile, settingsBefore); } catch (e) { failed.push(`${settingsFile} (${String(e.message).slice(0, 120)})`); }
     if (previous) D.run("systemctl", ["daemon-reload"]);
-    const timer = !timerWasOn ? "" : olderHasAi ? " The older driver stays off: it is an older Forge's, which can start AI runs this one removed. Run this install again." : (D.run("systemctl", ["start", "factory-driver.timer"]), " Its timer runs again.");
+    let timer = "";
+    if (timerWasOn && olderHasAi) timer = " The older driver stays off: it is an older Forge's, which can start AI runs this one removed. Run this install again.";
+    else if (timerWasOn) {
+      const started = D.run("systemctl", ["start", "factory-driver.timer"]);
+      timer = started.status === 0 ? " Its timer runs again." : ` Its timer could not be started again (${firstError(started)}), so the driver is off: start it with systemctl start factory-driver.timer.`;
+    }
     return `${failed.length ? ` These could not all be put back: ${failed.join("; ")}.` : " The previous driver is back as it was."}${timer}`;
   };
   try {

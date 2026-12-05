@@ -306,6 +306,9 @@ test("when the driver's timer cannot be turned on, the previous units are back a
   assert.equal(fs.readFileSync(path.join(s.unitsDir, "factory-driver.service"), "utf8"), "[Service]\nExecStart=/old\n");
   assert.equal(fs.existsSync(path.join(s.unitsDir, "factory-driver.timer")), false, "a unit that was not there before is not left");
   assert.ok(s.calls.lastIndexOf("systemctl start factory-driver.timer") > s.calls.indexOf("systemctl enable --now factory-driver.timer"), s.calls.join(" | "));
+  // a timer that cannot be started again either is said, never claimed
+  s.calls.length = 0; s.failing = [/^systemctl enable --now factory-driver\.timer$/, /^systemctl start factory-driver\.timer$/];
+  assert.match(await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: { ...s.deps, env: { FORGE_DRIVER_TIMER_WAS_ON: "1" } } })), /The previous driver is back as it was\. Its timer could not be started again \(Access denied\), so the driver is off: start it with systemctl start factory-driver\.timer\.$/);
 });
 
 test("where the older questions step answered the factory's questions and the settings turned owner-questions off, the install turns it on; anywhere else the settings are left as they are", async () => {

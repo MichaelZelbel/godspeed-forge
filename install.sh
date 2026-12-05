@@ -113,8 +113,8 @@ restart_older() {
   [ -n "$driver_was_on" ] || return 0
   if [ -n "$older_has_ai" ]; then
     say "The older driver stays off: it can start AI runs this Forge removed. Run this line again."
-  else
-    systemctl start factory-driver.timer >/dev/null 2>&1 || true
+  elif ! systemctl start factory-driver.timer >/dev/null 2>&1; then
+    say "The older driver's timer could not be started again, so the factory driver is off: start it with systemctl start factory-driver.timer." >&2
   fi
 }
 
