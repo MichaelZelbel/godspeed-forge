@@ -445,8 +445,9 @@ def append_handed(root: Path, ledger: dict, sha: str, ref: str, since: float | N
 
 
 def record_handed(root: Path, sha: str, since: float) -> None:
-    """The schedule's manager pass started: its commit goes into the ledger now, so a pass whose
-    dispatch failed leaves the candidate to the next tick instead of losing its hidden tests."""
+    """The schedule's manager pass is about to be dispatched: its commit goes into the ledger now,
+    with the time, so no later tick hands it out again while the pass runs; a dispatch that fails
+    takes it back out (forget_handed)."""
     for _ in range(150):
         with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
             if held:
@@ -540,7 +541,7 @@ def clean_trigger(root: Path, path: Path) -> None:
     if launch.get("workflowName") == "archon-loop":
         inputs.pop("holdout", None)
     elif launch.get("workflowName") == "archon-manager":
-        # decided here, recorded only once the pass was dispatched (record_handed, in schedule fire)
+        # decided here, recorded by schedule fire right before the dispatch (record_handed), given back if it fails
         inputs["holdout_run"] = holdout_decision(root, record=False)
     if json.dumps(inputs, sort_keys=True) != before:
         path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
@@ -1205,13 +1206,16 @@ def schedule(root: Path, args: list[str]) -> int:
                         write("Another tick is still launching; this one skips the launch.\n")
                     elif launch_decision(root, settings, source, write):
                         clean_trigger(root, config_path)
-                        dispatched = time.time()
+                        # The manager's commit goes into the ledger before the pass is dispatched, so a tick that
+                        # dies in between never hands it out twice; a pass that then never shows up in Archon's run
+                        # list counts as failed (settle_scheduled_passes). A dispatch that fails gives it back.
+                        handed = handed_commit(config_path)
+                        if handed:
+                            record_handed(root, handed, time.time())
                         fired = execute([*native, "trigger", "fire", "--config", str(config_path)], root,
                                         capture=False, timeout=None, output=log).returncode
-                        handed = handed_commit(config_path)
-                        if handed and not fired:
-                            record_handed(root, handed, dispatched)
-                        elif handed:
+                        if handed and fired:
+                            forget_handed(root, handed)
                             write(f"The manager pass for {handed[:12]} did not start; the next tick tries again.\n")
             if log:
                 log.flush()

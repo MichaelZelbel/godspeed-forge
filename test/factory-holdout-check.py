@@ -194,5 +194,38 @@ git("tag", "-a", "v1.6.0", "-m", "nine")
 git("push", "-q", "origin", "HEAD", "--tags")
 consumer.record_handed(root, ninth, time.time())
 out["pass_not_listed_yet"] = settle(None, time.time())
+# The schedule's own fire, end to end: the commit is in the ledger before the pass is dispatched, so a tick that dies
+# in between never hands it out twice; a dispatch that fails takes it back out, and the next tick dispatches it.
+settle("completed", time.time())
+tenth = commit("ten")
+git("tag", "-a", "v1.7.0", "-m", "ten")
+git("push", "-q", "origin", "HEAD", "--tags")
+out["tenth"] = tenth
+seen = []
+
+
+def states(sha):
+    return [e["state"] for e in json.loads((root / ".factory/holdout-runs.json").read_text())["runs"] if e["sha"] == sha]
+
+
+def firing_execute(argv, cwd, **kwargs):
+    if argv[:3] == ["archon", "trigger", "fire"]:
+        seen.append(states(tenth))
+    return fake_execute(argv, cwd, **kwargs)
+
+
+consumer.execute = firing_execute
+listing["runs"] = []
+failing.append(True)
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    consumer.schedule(root, ["fire"])
+out["fire_failed"] = {"seen": seen[-1], "after": states(tenth), "said": said.getvalue()}
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    consumer.schedule(root, ["fire"])
+out["fire_started"] = {"seen": seen[-1], "after": states(tenth), "said": said.getvalue(), "fires": len(seen)}
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    consumer.schedule(root, ["fire"])  # the pass is not in Archon's list yet: it still counts as running
+out["fire_while_running"] = {"said": said.getvalue(), "fires": len(seen)}
+consumer.execute = fake_execute
 out["exclude"] = (root / ".git/info/exclude").read_text().splitlines()
 print(json.dumps(out))

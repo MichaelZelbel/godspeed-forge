@@ -123,6 +123,10 @@ testCase("as the book says: an answer that sends something to other people or de
   for (const s of ["deploy to staging", "the deploy uses the production build", "do not deploy to production yet"]) assert.equal(categoryOf(s), null, `"${s}" puts nothing live`);
   const where = severityOf({ heading: "Where should we deploy?", body: "- **A.** Production\n- **B.** Staging\n\nRecommendation: **A**." });
   assert.equal(where.pick.how, "safe choice"); assert.equal(where.pick.label, "b");
+  for (const s of ["Hire Alice", "hire her for the redesign", "Who should we hire?"]) assert.equal((categoryOf(s) || {}).category, "money", `"${s}" spends money`);
+  for (const s of ["show the hire date", "the hire form asks for a name"]) assert.equal(categoryOf(s), null, `"${s}" spends nothing`);
+  const hire = severityOf({ heading: "Who should we hire?", body: "- **A.** Alice\n- **B.** Nobody\n\nRecommendation: **A**." });
+  assert.equal(hire.pick.how, "safe choice", "naming the person to hire spends money"); assert.equal(hire.pick.label, "b");
   for (const a of ["Go with it", "Enable it", "Use that one for every project"]) {
     const paid = severityOf({ heading: "Should we upgrade to the paid plan?", body: `- **A.** ${a}\n- **B.** Stay on the free plan\n\nRecommendation: **A**.` });
     assert.equal(paid.pick.label, "b", `"${a}" points back at the paid plan`);

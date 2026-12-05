@@ -23,7 +23,8 @@
       "\\bpay(?:s|ing)? (?!(?:attention|users|customers|members|subscribers|plans?|tiers?|nobody|no one|nothing|what|less)\\b)[\\w$€£]",
       "\\b(?:donat(?:e|es|ing)|tip(?:s|ping)?|reimburs(?:e|es|ing)|refund(?:s|ing)?|transfer(?:s|ring)? (?:money|funds|\\$|€|£|\\d))\\b(?! (?:button|jar|page|link|option|setting|form|flow)s?\\b)",
       "\\b(?:buy(?:s|ing)?|bought|purchas(?:e|es|ed|ing)) (?!(?:button|flow|page|link|option|screen|form|step|history|order|time|confirmation|dialog|modal|event|intent|path|funnel|receipt|record|data|count|date|price|total|amount|summary|list)s?\\b|(?:is|are|was|were|will|would|should|can|could)\\b)[\\w$€£]",
-      "\\b(?:rent|lease|hire|register|order)(?:s|ed|ing)? (?:a |an |another |more |extra |the |our |its |new |some )?(?:\\w+ )?(?:domains?|servers?|vps|vpses|machines?|instances?|hosting|contractors?|freelancers?|designers?|developers?|translators?|agency|agencies|licen[cs]es?|seats?|certificates?|gpus?)\\b"
+      "\\b(?:rent|lease|hire|register|order)(?:s|ed|ing)? (?:a |an |another |more |extra |the |our |its |new |some )?(?:\\w+ )?(?:domains?|servers?|vps|vpses|machines?|instances?|hosting|contractors?|freelancers?|designers?|developers?|translators?|agency|agencies|licen[cs]es?|seats?|certificates?|gpus?)\\b",
+      "\\bhir(?:e|es|ed|ing)\\b(?! (?:date|event|form|flow|page|status|field|button|record|step)s?\\b)"
     ]
   },
   "publish": {

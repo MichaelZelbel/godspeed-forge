@@ -118,10 +118,21 @@ restart_older() {
   fi
 }
 
+# The settings folder of this server's Forge: FORGE_SETTINGS_DIR, else the folder the installed driver's unit names
+# (a driver installed with `driver install --settings-dir <folder>`), else the default.
+settings_folder() {
+  local unit="${1:-/etc/systemd/system/factory-driver.service}" named=""
+  if [ -n "${FORGE_SETTINGS_DIR:-}" ]; then printf '%s\n' "$FORGE_SETTINGS_DIR"; return 0; fi
+  if [ -f "$unit" ]; then
+    named="$(sed -n 's/^ExecStart=.*[[:space:]]--settings-dir[[:space:]][[:space:]]*\([^[:space:]][^[:space:]]*\).*$/\1/p' "$unit" | head -n 1)"
+  fi
+  printf '%s\n' "${named:-/etc/godspeed-forge}"
+}
+
 install_from() {
   local source_directory="$1" settings_dir addon driver_node code driver_dir part
   driver_was_on="" older_has_ai=""
-  settings_dir="${FORGE_SETTINGS_DIR:-/etc/godspeed-forge}"
+  settings_dir="$(settings_folder)"
   # An upgrade over an older Forge stops its driver first (the timer, a round under way, the dead-man's and the
   # watching page's keep timers, and the AI runs it started), so nothing of it starts an AI while the add-on is
   # replaced. `driver install` below takes the rest away and turns the new driver's timer on; when a step fails, the
@@ -150,7 +161,7 @@ install_from() {
     fi
   fi
   FORGE_SOURCE="$source_directory" FORGE_MINIMUM_GODSPEED="$MINIMUM_GODSPEED" FORGE_TEMPORARY_NODE="$temporary_node" \
-    "$node" "$source_directory/lib/install/run.mjs" || {
+    FORGE_SETTINGS_DIR="$settings_dir" "$node" "$source_directory/lib/install/run.mjs" || {
     code=$?
     restart_older
     exit "$code"

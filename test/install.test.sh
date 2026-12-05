@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 . test/cases.sh
-# test cases: 13
+# test cases: 14
 
 # No case asks a real Godspeed: its health answer is asked where nothing listens.
 export GODSPEED_HEALTH_URL="http://127.0.0.1:9/health"
@@ -111,6 +111,14 @@ test_case "a release that has its own installer installs itself with it, given t
 FAKE_ARCHIVE="$temporary/forge-self.tar.gz" FAKE_RELEASE=v9.9.9 release_install "$temporary/self" >"$temporary/out"
 test "$(cat "$temporary/out")" = "the release installer ran with a Node and the source in godspeed-forge-y"
 test ! -e "$temporary/self"
+test_case "an upgrade finds a custom settings folder in the installed driver's unit, so an older driver installed with --settings-dir is stopped and replaced too"
+eval "$(sed -n '/^settings_folder() {$/,/^}$/p' install.sh)"
+printf '[Service]\nType=oneshot\nExecStart=/usr/bin/flock -n /run/factory-driver.flock /usr/bin/node /usr/local/lib/godspeed/forge/driver/driver.mjs --settings-dir /srv/forge-settings\n' > "$temporary/factory-driver.service"
+test "$(FORGE_SETTINGS_DIR= settings_folder "$temporary/factory-driver.service")" = "/srv/forge-settings"
+test "$(FORGE_SETTINGS_DIR=/etc/elsewhere settings_folder "$temporary/factory-driver.service")" = "/etc/elsewhere"
+test "$(FORGE_SETTINGS_DIR= settings_folder "$temporary/no-such.service")" = "/etc/godspeed-forge"
+printf '[Service]\nExecStart=/usr/bin/node /x/driver.mjs\n' > "$temporary/plain.service"
+test "$(FORGE_SETTINGS_DIR= settings_folder "$temporary/plain.service")" = "/etc/godspeed-forge"
 test_case "Godspeed is also found in ~/.local/bin when it is not on PATH"
 mkdir -p "$temporary/home/.local/bin"
 printf '#!/usr/bin/env bash
