@@ -107,14 +107,30 @@ download() {
   find "$temporary/source" -mindepth 1 -maxdepth 1 -type d | head -n 1
 }
 
+# After a failed step: the older driver's timer runs again as it did, unless that driver is an older Forge's that can
+# start AI runs (0.3 and before), which stays off.
+restart_older() {
+  [ -n "$driver_was_on" ] || return 0
+  if [ -n "$older_has_ai" ]; then
+    say "The older driver stays off: it can start AI runs this Forge removed. Run this line again."
+  else
+    systemctl start factory-driver.timer >/dev/null 2>&1 || true
+  fi
+}
+
 install_from() {
-  local source_directory="$1" settings_dir addon driver_node driver_was_on="" code
+  local source_directory="$1" settings_dir addon driver_node code driver_dir part
+  driver_was_on="" older_has_ai=""
   settings_dir="${FORGE_SETTINGS_DIR:-/etc/godspeed-forge}"
   # An upgrade over an older Forge stops its driver first (the timer, a round under way, the dead-man's and the
   # watching page's keep timers, and the AI runs it started), so nothing of it starts an AI while the add-on is
-  # replaced. `driver install` below takes the rest away and turns the new driver's timer on; when the add-on's own
-  # install fails, the older driver's timer comes back as it was.
+  # replaced. `driver install` below takes the rest away and turns the new driver's timer on; when a step fails, the
+  # older driver comes back as restart_older says.
   if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ] && [ -f "$settings_dir/driver.json" ] && command -v systemctl >/dev/null 2>&1; then
+    driver_dir="$("$node" -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=d&&d.server&&d.server.driver_dir;console.log(typeof v==="string"&&v?v:"/usr/local/lib/godspeed/forge/driver")}catch{console.log("/usr/local/lib/godspeed/forge/driver")}' "$settings_dir/driver.json" 2>/dev/null || true)"
+    for part in ai.mjs onduty.mjs act.mjs release-driver/release-driver.mjs; do
+      if [ -n "$driver_dir" ] && [ -e "$driver_dir/$part" ]; then older_has_ai=1; fi
+    done
     local old_parts=(factory-driver.timer factory-deadman.timer godspeed-forge-watch-keep.timer factory-driver.service
       factory-deadman.service factory-driver-keeper.service factory-driver-rollback.service factory-driver-repair.service
       godspeed-forge-watch-keep.service 'factory-helper-*' 'factory-act-*' 'factory-repair-*'
@@ -124,19 +140,19 @@ install_from() {
     # a part that is not on this server makes stop say so; what counts is that none of them runs afterwards
     systemctl stop "${old_parts[@]}" >/dev/null 2>&1 || true
     if ! still="$(systemctl list-units --all --plain --no-legend --no-pager --state=active,activating,deactivating,reloading "${old_parts[@]}" 2>&1)"; then
-      [ -z "$driver_was_on" ] || systemctl start factory-driver.timer >/dev/null 2>&1 || true
+      restart_older
       stop "The Forge could not check that its older driver stopped, so nothing was replaced: ${still##*$'\n'}. Run this line again."
     fi
     still="$(printf '%s\n' "$still" | awk 'NF { print $1 }' | tr '\n' ' ')"
     if [ -n "${still// /}" ]; then
-      [ -z "$driver_was_on" ] || systemctl start factory-driver.timer >/dev/null 2>&1 || true
+      restart_older
       stop "These parts of the older Forge did not stop, so nothing was replaced: ${still% }. Stop them with systemctl stop, then run this line again."
     fi
   fi
   FORGE_SOURCE="$source_directory" FORGE_MINIMUM_GODSPEED="$MINIMUM_GODSPEED" FORGE_TEMPORARY_NODE="$temporary_node" \
     "$node" "$source_directory/lib/install/run.mjs" || {
     code=$?
-    if [ -n "$driver_was_on" ]; then systemctl start factory-driver.timer >/dev/null 2>&1 || true; fi
+    restart_older
     exit "$code"
   }
 
@@ -152,7 +168,7 @@ install_from() {
     [ -n "$driver_node" ] || driver_node="$node"
     FORGE_DRIVER_TIMER_WAS_ON="$driver_was_on" "$driver_node" "$addon/bin/godspeed-forge.mjs" driver install --settings-dir "$settings_dir" || {
       code=$?
-      if [ -n "$driver_was_on" ]; then systemctl start factory-driver.timer >/dev/null 2>&1 || true; fi
+      restart_older
       exit "$code"
     }
   fi

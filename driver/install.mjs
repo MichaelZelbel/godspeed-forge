@@ -15,6 +15,7 @@
 //   6. one plain line is printed for each thing done.
 // All effects on the machine go through `deps`, so the tests run on any computer.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -50,6 +51,8 @@ export const RETIRED_RUNS = ["factory-helper-*", "factory-act-*", "factory-repai
 export const OLD_CODE_RUNS = ["forge-step-owner-questions.service"];
 // Whether a driver was installed here before: its unit is there (read before the install writes the new one).
 const hadDriver = D => fs.existsSync(path.join(D.unitsDir, "factory-driver.service"));
+// The files of an older driver (0.3 and before) that start AI runs: such a driver is never started again by a failed install.
+export const OLDER_AI_PARTS = ["ai.mjs", "onduty.mjs", "act.mjs", "release-driver/release-driver.mjs"];
 // A program of the Forge's, known by its opening lines (unchanged in every version since 0.1.0): a file of the same name
 // that the owner wrote is not.
 const opens = (file, words) => { try { return fs.readFileSync(file, "utf8").split(String.fromCharCode(10)).slice(0, 5).join(" ").includes(words); } catch { return false; } };
@@ -259,18 +262,33 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
     const halted = D.run("systemctl", ["stop", "factory-driver.timer", "factory-driver.service"]);
     if (halted.status !== 0 && !gone(halted)) { say.push(`The older driver could not be stopped before its parts were taken away (${firstError(halted)}).`); left.push(`the older driver's round (${firstError(halted)})`); }
   }
-  const asItWas = () => { if (timerWasOn) D.run("systemctl", ["start", "factory-driver.timer"]); };
-  // whatever stops the install from here on (a refusal below, or a folder or file that cannot be written), the previous
-  // units come back and the older driver's timer runs as it did
-  let previous = null, handled = false, retired = [];
-  const putBack = () => { for (const [name, text] of Object.entries(previous || {})) { const to = path.join(D.unitsDir, name); if (text === null) fs.rmSync(to, { force: true }); else fs.writeFileSync(to, text); } };
-  const back = message => { handled = true; putBack(); asItWas(); return new InstallStop(message); };
+  // Whatever stops the install from here on (a refusal below, or a folder or file that cannot be written), the previous
+  // driver comes back whole: its files, its settings file and its units, never a mix of old and new. Its timer runs
+  // again as it did, unless it is an older Forge's driver that can start AI runs (0.3 and before): that one stays off.
+  const olderHasAi = inDir.length > 0 && OLDER_AI_PARTS.some(f => fs.existsSync(path.join(driverDir, f)));
+  const settingsFile = path.join(loaded.dir, "driver.json");
+  let settingsBefore = null;
+  try { settingsBefore = fs.readFileSync(settingsFile, "utf8"); } catch { /* read by loadSettings above; never missing here */ }
+  let previous = null, backup = null, retired = [];
+  const restore = () => {
+    const failed = [];
+    try { for (const [name, text] of Object.entries(previous || {})) { const to = path.join(D.unitsDir, name); if (text === null) fs.rmSync(to, { force: true }); else fs.writeFileSync(to, text); } } catch (e) { failed.push(`the units (${String(e.message).slice(0, 120)})`); }
+    if (backup) {
+      try { for (const f of fs.readdirSync(driverDir)) fs.rmSync(path.join(driverDir, f), { recursive: true, force: true }); fs.cpSync(backup, driverDir, { recursive: true }); }
+      catch (e) { failed.push(`the driver's files (${String(e.message).slice(0, 120)})`); }
+    }
+    try { if (settingsBefore !== null && fs.readFileSync(settingsFile, "utf8") !== settingsBefore) fs.writeFileSync(settingsFile, settingsBefore); } catch (e) { failed.push(`${settingsFile} (${String(e.message).slice(0, 120)})`); }
+    if (previous) D.run("systemctl", ["daemon-reload"]);
+    const timer = !timerWasOn ? "" : olderHasAi ? " The older driver stays off: it is an older Forge's, which can start AI runs this one removed. Run this install again." : (D.run("systemctl", ["start", "factory-driver.timer"]), " Its timer runs again.");
+    return `${failed.length ? ` These could not all be put back: ${failed.join("; ")}.` : " The previous driver is back as it was."}${timer}`;
+  };
   try {
     retired = retireOld(loaded, D);
     say.push(...retired);
     say.push(...questionsMoveOver(loaded));
-    // 3. the driver's files
+    // 3. the driver's files: the previous ones are copied aside first, so that the way back is always there
     const files = driverFiles(src);
+    if (inDir.length) { backup = fs.mkdtempSync(path.join(os.tmpdir(), "forge-driver-before-")); fs.cpSync(driverDir, backup, { recursive: true }); }
     fs.mkdirSync(driverDir, { recursive: true });
     const stale = listFiles(driverDir).filter(f => !files.includes(f));
     for (const f of stale) fs.rmSync(path.join(driverDir, f), { force: true });
@@ -287,20 +305,19 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
     const wrong = [];
     for (const f of files) { try { if (sha(path.join(src, f)) !== sha(path.join(driverDir, f))) wrong.push(f); } catch { wrong.push(f); } }
     for (const [name, text] of Object.entries(units)) { if (fs.readFileSync(path.join(D.unitsDir, name), "utf8") !== text) wrong.push(name); }
-    if (wrong.length) throw back(`The installed files differ from the add-on's: ${wrong.slice(0, 5).join(", ")}${wrong.length > 5 ? ` and ${wrong.length - 5} more` : ""}. The install failed and the previous units are back.`);
+    if (wrong.length) throw new InstallStop(`The installed files differ from the add-on's: ${wrong.slice(0, 5).join(", ")}${wrong.length > 5 ? ` and ${wrong.length - 5} more` : ""}`);
     say.push("Checked every installed file against the add-on's.");
     const reload = D.run("systemctl", ["daemon-reload"]);
-    if (reload.status !== 0) throw back(`systemd did not reload its units: ${firstError(reload)}. The previous units are back.`);
+    if (reload.status !== 0) throw new InstallStop(`systemd did not reload its units: ${firstError(reload)}`);
     const on = D.run("systemctl", ["enable", "--now", "factory-driver.timer"]);
-    if (on.status !== 0) { handled = true; putBack(); D.run("systemctl", ["daemon-reload"]); asItWas(); throw new InstallStop(`factory-driver.timer could not be turned on: ${firstError(on)}. The previous units are back.`); }
+    if (on.status !== 0) throw new InstallStop(`factory-driver.timer could not be turned on: ${firstError(on)}`);
     say.push("Wrote the driver's unit and turned on its timer: one plain round every five minutes.");
   } catch (e) {
-    if (handled) throw e;
-    let restored = true;
-    try { putBack(); if (previous) D.run("systemctl", ["daemon-reload"]); } catch { restored = false; }
-    asItWas();
     const why = e instanceof InstallStop ? e.message : String((e && e.message) || e).slice(0, 200);
-    throw new InstallStop(`The install stopped before the new driver ran: ${why}. ${previous ? (restored ? "The previous units are back" : "The previous units could not all be put back") : "The driver's units were not changed"}${timerWasOn ? ", and the older driver's timer runs again" : ""}.`);
+    const back = restore();
+    throw new InstallStop(`The install stopped before the new driver ran: ${why}.${back}`);
+  } finally {
+    if (backup) fs.rmSync(backup, { recursive: true, force: true });
   }
   // 5. no idle laps
   const idle = noIdleLaps(loaded);

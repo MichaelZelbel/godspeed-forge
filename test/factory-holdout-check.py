@@ -40,13 +40,14 @@ git("tag", "-a", "v1.0.0", "-m", "one")
 git("push", "-q", "origin", "HEAD", "--tags")
 
 calls = []
+failing = []  # the next archon launch fails when this holds True
 real_execute = consumer.execute
 
 
 def fake_execute(argv, cwd, **kwargs):
     if argv[0] == "archon":
         calls.append(argv[argv.index("--workflow-source") + 2:] if "--workflow-source" in argv else argv)
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 1 if failing and failing.pop() else 0, "", "")
     return real_execute(argv, cwd, **kwargs)
 
 
@@ -125,5 +126,15 @@ consumer.record_handed(root, out["handed_again"])  # this one started
 consumer.clean_trigger(root, manager)
 out["handed_after_dispatch"] = json.loads(manager.read_text())["binding"]["launch"]["inputs"]["holdout_run"]
 out["fifth_ledger"] = [e for e in json.loads((root / ".factory/holdout-runs.json").read_text())["runs"] if e["sha"] == fifth]
+# A manager run by hand that fails gives its commit back; the next run gets it, and after that it is used.
+sixth = commit("six")
+git("tag", "-a", "v1.3.0", "-m", "six")
+git("push", "-q", "origin", "HEAD", "--tags")
+out["sixth"] = sixth
+failing.append(True)
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    out["manual_failed"] = holdout_run()
+out["manual_failed_said"] = said.getvalue().strip()
+out["manual_after_failure"] = [holdout_run(), holdout_run()]
 out["exclude"] = (root / ".git/info/exclude").read_text().splitlines()
 print(json.dumps(out))

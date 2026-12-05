@@ -39,5 +39,8 @@ testCase('the manager is handed a commit to run hidden scenarios on once: the sa
   assert.equal(out.handed_again, out.fifth, 'a pass whose dispatch failed did not use the candidate up');
   assert.equal(out.handed_after_dispatch, 'none', 'once a pass started, the candidate is never handed again');
   assert.equal(out.fifth_ledger.length, 1); assert.equal(out.fifth_ledger[0].ref, 'v1.2.0'); assert.equal(out.fifth_ledger[0].state, 'handed to a manager');
+  assert.equal(out.manual_failed, out.sixth, 'a manager run by hand is handed the new candidate');
+  assert.match(out.manual_failed_said, /did not succeed, so the hidden tests of [0-9a-f]{12} are left to the next manager pass/);
+  assert.deepEqual(out.manual_after_failure, [out.sixth, 'none'], 'a run that failed gave its commit back; the next one used it');
   assert.ok(out.exclude.includes('.factory/holdout-runs.json'), 'the ledger is machine-local and never committed by a lap');
 }

@@ -119,6 +119,10 @@ testCase("as the book says: an answer that sends something to other people or de
   assert.equal(backups.pick.how, "safe choice", "an answer naming only what to delete carries its question's delete"); assert.equal(backups.pick.label, "b");
   const allOfThem = severityOf({ heading: "Should we email the maintainers?", body: "- **A.** Yes, all of them today\n- **B.** Work around the bug in our own code\n\nRecommendation: **A**." });
   assert.equal(allOfThem.pick.how, "safe choice"); assert.equal(allOfThem.pick.label, "b");
+  for (const s of ["Deploy to prod", "ship it to production", "release the fix to prod"]) assert.equal((categoryOf(s) || {}).category, "publish", `"${s}" puts something live`);
+  for (const s of ["deploy to staging", "the deploy uses the production build", "do not deploy to production yet"]) assert.equal(categoryOf(s), null, `"${s}" puts nothing live`);
+  const where = severityOf({ heading: "Where should we deploy?", body: "- **A.** Production\n- **B.** Staging\n\nRecommendation: **A**." });
+  assert.equal(where.pick.how, "safe choice"); assert.equal(where.pick.label, "b");
   for (const a of ["Go with it", "Enable it", "Use that one for every project"]) {
     const paid = severityOf({ heading: "Should we upgrade to the paid plan?", body: `- **A.** ${a}\n- **B.** Stay on the free plan\n\nRecommendation: **A**.` });
     assert.equal(paid.pick.label, "b", `"${a}" points back at the paid plan`);

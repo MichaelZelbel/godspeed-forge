@@ -468,6 +468,33 @@ def clean_trigger(root: Path, path: Path) -> None:
         path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
+def injected_holdout_run(args: list[str]) -> str | None:
+    """The commit with_default_inputs handed a manager run (just recorded in the ledger), or None."""
+    options = args[:args.index("--")] if "--" in args else args
+    for index, arg in enumerate(options):
+        value = options[index + 1] if arg == "--input" and index + 1 < len(options) else arg.removeprefix("--input=") if arg.startswith("--input=") else ""
+        if value.startswith("holdout_run="):
+            sha = value.partition("=")[2]
+            return sha if FULL_SHA.fullmatch(sha) else None
+    return None
+
+
+def forget_handed(root: Path, sha: str) -> None:
+    """Takes the newest 'handed to a manager' entry for sha out of the ledger: that run never ran it."""
+    for _ in range(150):
+        with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
+            if held:
+                ledger = holdout_ledger(root)
+                for index in range(len(ledger["runs"]) - 1, -1, -1):
+                    entry = ledger["runs"][index]
+                    if entry.get("sha") == sha and entry.get("state") == "handed to a manager":
+                        del ledger["runs"][index]
+                        (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+                        break
+                return
+        time.sleep(0.1)
+
+
 def handed_commit(path: Path) -> str | None:
     """The commit a scheduled manager pass was handed in its trigger, or None (a lap, or holdout_run none)."""
     try:
@@ -593,6 +620,7 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
     # These flags must precede caller arguments. Appending after a caller's `--`
     # turns them into message text and silently restores ambient source discovery.
     native = ["workflow", action, "--cwd", str(root)]
+    handed = None
     if action == "run":
         if not args:
             raise ValueError("Usage: factory run <shared-workflow> [native options and message]")
@@ -607,6 +635,8 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
         if not resuming:
             native += ["--workflow-source", str(source)]
             args = with_default_inputs(name, args, options, root)
+            if name == "archon-manager":
+                handed = injected_holdout_run(args)
     native += args
     if action == "status":
         print(f"Factory source={source} revision={settings['revision']} local_STOP={stop.exists()}", file=sys.stderr)
@@ -615,10 +645,17 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
     if runtime_config:
         from runtime_host import RuntimeHost
         with RuntimeHost(root / runtime_config) as host:
-            return execute([*cli(settings, source), *native], root, capture=False,
+            code = execute([*cli(settings, source), *native], root, capture=False,
                            timeout=None, env={**os.environ, **host.environment()}).returncode
-    return execute([*cli(settings, source), *native], root,
-                   capture=False, timeout=None).returncode
+    else:
+        code = execute([*cli(settings, source), *native], root, capture=False, timeout=None).returncode
+    # A manager run that did not start or ended in failure gives its commit back, so the next pass runs its hidden
+    # tests; a verify that already ran on it refuses a repeat by itself (godspeed-forge holdout verify).
+    if handed and code != 0:
+        forget_handed(root, handed)
+        print(f"The manager run did not succeed, so the hidden tests of {handed[:12]} are left to the next manager pass.",
+              file=sys.stderr)
+    return code
 
 
 def repository_slug(root: Path) -> str:

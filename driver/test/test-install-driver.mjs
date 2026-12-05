@@ -242,7 +242,7 @@ test("an install that stops half way for any reason, a folder that cannot be mad
   fs.mkdirSync(path.dirname(s.files.d.server.state_dir), { recursive: true });
   fs.writeFileSync(s.files.d.server.state_dir, "a file where the state folder should be\n");
   const m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps }));
-  assert.match(m, /^The install stopped before the new driver ran: .*\. The driver's units were not changed, and the older driver's timer runs again\.$/);
+  assert.match(m, /^The install stopped before the new driver ran: .*\. The previous driver is back as it was\. Its timer runs again\.$/);
   assert.equal(fs.readFileSync(path.join(s.unitsDir, "factory-driver.service"), "utf8"), "[Service]\nExecStart=/old\n");
   assert.ok(s.calls.indexOf("systemctl start factory-driver.timer") > s.calls.indexOf("systemctl stop factory-driver.timer factory-driver.service"), s.calls.join(" | "));
   assert.ok(!s.calls.includes("systemctl enable --now factory-driver.timer"));
@@ -255,12 +255,33 @@ test("an install that stops half way for any reason, a folder that cannot be mad
   assert.ok(!s.calls.includes("systemctl start factory-driver.timer"), "a timer that was off stays off");
 });
 
+test("an upgrade from a Forge 0.3 that stops half way puts its driver back whole, files and settings, and leaves it off: it could start AI runs", async () => {
+  const s = server(f => { f.d.steps = { questions: { godspeed_dir: "/root/brain" }, "owner-questions": { enabled: false } }; });
+  const driverDir = s.p("usr/lib/driver");
+  fs.mkdirSync(path.join(driverDir, "release-driver"), { recursive: true });
+  fs.writeFileSync(path.join(driverDir, "driver.mjs"), OLD_DRIVER);
+  fs.writeFileSync(path.join(driverDir, "ai.mjs"), "// the older driver's AI helpers\n");
+  fs.writeFileSync(path.join(driverDir, "release-driver", "release-driver.mjs"), "// the older release driver\n");
+  fs.mkdirSync(s.unitsDir, { recursive: true });
+  fs.writeFileSync(path.join(s.unitsDir, "factory-driver.service"), "[Service]\nExecStart=/old\n");
+  const settingsBefore = fs.readFileSync(path.join(s.settingsDir, "driver.json"), "utf8");
+  s.failing = [/^systemctl enable --now factory-driver\.timer$/];
+  const m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps }));
+  assert.match(m, /could not be turned on: Access denied\. The previous driver is back as it was\. The older driver stays off: it is an older Forge's, which can start AI runs this one removed\. Run this install again\.$/);
+  assert.deepEqual(fs.readdirSync(driverDir).sort(), ["ai.mjs", "driver.mjs", "release-driver"], "the older driver's files, and only those");
+  assert.equal(fs.readFileSync(path.join(driverDir, "driver.mjs"), "utf8"), OLD_DRIVER);
+  assert.equal(fs.readFileSync(path.join(s.settingsDir, "driver.json"), "utf8"), settingsBefore, "the settings file as it was");
+  assert.equal(fs.readFileSync(path.join(s.unitsDir, "factory-driver.service"), "utf8"), "[Service]\nExecStart=/old\n");
+  assert.ok(!s.calls.includes("systemctl start factory-driver.timer"), "the older driver is not started again");
+  assert.ok(!fs.readdirSync(os.tmpdir()).some(n => n.startsWith("forge-driver-before-") && fs.existsSync(path.join(os.tmpdir(), n, "ai.mjs"))), "the copy set aside is gone");
+});
+
 test("when the driver's timer cannot be turned on, the previous units are back and its timer as it was", async () => {
   const s = server();
   fs.mkdirSync(s.unitsDir, { recursive: true });
   fs.writeFileSync(path.join(s.unitsDir, "factory-driver.service"), "[Service]\nExecStart=/old\n");
   s.failing = [/^systemctl enable --now factory-driver\.timer$/];
-  assert.match(await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps })), /could not be turned on: Access denied\. The previous units are back\./);
+  assert.match(await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps })), /could not be turned on: Access denied\. The previous driver is back as it was\. Its timer runs again\./);
   assert.equal(fs.readFileSync(path.join(s.unitsDir, "factory-driver.service"), "utf8"), "[Service]\nExecStart=/old\n");
   assert.equal(fs.existsSync(path.join(s.unitsDir, "factory-driver.timer")), false, "a unit that was not there before is not left");
   assert.ok(s.calls.lastIndexOf("systemctl start factory-driver.timer") > s.calls.indexOf("systemctl enable --now factory-driver.timer"), s.calls.join(" | "));
