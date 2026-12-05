@@ -1,12 +1,12 @@
-// Which factory questions page the owner: none, since 2026-11-28. The owner: "I just want a harness that takes care of
-// all questions. Full stop." Before that (2026-11-24) only the highest severity paged, as on-call paging does it: a
-// question whose action would itself
+// Which answer the factory may take for one of its own questions (the owner-questions step). No question pages the
+// owner, since 2026-11-28 (the first owner: "I just want a harness that takes care of all questions. Full stop."). An
+// option whose action would itself
 //   money    spend money or raise a spending limit, subscription or paid plan,
 //   publish  publish, go live, post publicly or send anything to people other than the owner,
-//   delete   irreversibly delete people's data or accounts.
-// Those three words still decide what Mission Control never does for him: such an option is not taken, the first option
-// that is none of them is (a "safe choice"), and when there is none the item is held (parked). Everything else is
-// decided at once with the manager's recommendation, or with none, the most reversible option.
+//   delete   irreversibly delete people's data or accounts,
+// is never taken: the first option that is none of them is (a "safe choice"), and when there is none the item is held
+// (it stays parked). Everything else is decided at once with the manager's recommendation, or with none, the most
+// reversible option.
 //
 // Plain code: a fixed word list per category (page-words.json), no model, so the rule is the same on every run
 // and can be read and tested.
@@ -36,7 +36,7 @@ export function categoryOf(text) {
   return null;
 }
 
-// The text that says what would be done: the option Mission Control would take and the manager's recommendation.
+// The text that says what would be done: the option the factory would take and the manager's recommendation.
 // A recommendation naming an option the text does not list is read together with the heading and every option,
 // so an unreadable list never hides a dangerous action.
 export function actionText(q, pick = pickOption(q)) {
@@ -46,10 +46,10 @@ export function actionText(q, pick = pickOption(q)) {
 }
 
 // -> {page: false, pick}, always. pick is null only when the question offers nothing to pick from and asks for none
-// of the three actions: Mission Control's decide helper takes it.
+// of the three actions: the item is held then too (owner-questions.mjs).
 // 2026-11-28, the owner: "I just want a harness that takes care of all questions. Full stop." So nothing is ever paged.
 // A pick whose own text hits a category is never taken; the first option that hits none is (a "safe choice"), and when
-// every option hits one, or the question itself does, the item is held: Mission Control spends, publishes and deletes
+// every option hits one, or the question itself does, the item is held: the factory spends, publishes and deletes
 // nothing, and the item stays parked.
 export function severityOf(q) {
   const pick = pickOption(q);
@@ -60,7 +60,7 @@ export function severityOf(q) {
   const safe = (pick || !options.length) && options.find(o => o !== (pick && pick.option) && !categoryOf(stem + o.text) && !changesMission(o.text)); // never the rejected pick, never a mission change
   if (safe) return { page: false, pick: { how: "safe choice", label: safe.label, option: safe, text: safe.text, recommendation: pick ? pick.recommendation : "", options } };
   if (categoryOf(pick ? stem + actionText(q, pick) : `${q.heading} ${q.body || ""}`)) {
-    return { page: false, pick: { how: "held", label: null, option: null, text: "Held: Mission Control spends, publishes and deletes nothing here, so the item stays parked.", recommendation: (pick && pick.recommendation) || "", options } };
+    return { page: false, pick: { how: "held", label: null, option: null, text: "Held: the factory spends, publishes and deletes nothing here, so the item stays parked.", recommendation: (pick && pick.recommendation) || "", options } };
   }
   return { page: false, pick };
 }

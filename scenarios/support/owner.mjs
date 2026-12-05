@@ -33,10 +33,10 @@ function seed() {
   write(path.join(settings, 'driver.json'), {
     owner: { github_login: 'scenario-owner' },
     server: { factory_user: 'scenario', factory_uid: 10001, factory_home: home, state_dir: path.join(home, 'driver-state') },
-    ai: { act_brain_dir: workspace, bins: { codex: 'codex' } },
+    notices: { godspeed_notices_file: path.join(workspace, '.godspeed/notices.json') },
     forge: { state_dir: state, config: path.join(home, '.godspeed/forge/config.json') },
-    steps: { ...Object.fromEntries(['keep-main-green', 'plan', 'question-check', 'questions', 'stage', 'test-machine', 'trust'].map(name => [name, { enabled: false }])),
-      'owner-questions': { enabled: true, agent: 'codex' }, 'owner-releases': { enabled: true, work_dir: path.join(home, 'candidates') } }
+    steps: { ...Object.fromEntries(['keep-main-green', 'stage', 'trust'].map(name => [name, { enabled: false }])),
+      'owner-questions': { enabled: true }, 'owner-releases': { enabled: true, work_dir: path.join(home, 'candidates') } }
   });
   write(path.join(settings, 'projects', 'scenario--sample.json'),
     { repository, project: 'sample', checkout: '/scenario/sample', apps: { builder: 'scenario-builder', release: 'scenario-release' }, agent: 'codex' });

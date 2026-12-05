@@ -1,7 +1,7 @@
 // What a factory question offers and what its manager recommends, read from the question's own text with plain
-// rules (no model): the options, the recommendation, and the one option Mission Control takes when the owner is
-// not asked (2026-11-24, the owner's standing instruction: only a question whose answer would spend money,
-// publish or send to other people, or irreversibly delete people's data stops anything; see severity.mjs).
+// rules (no model): the options, the recommendation, and the one option the factory takes for one of its own
+// questions (only a question whose answer would spend money, publish or send to other people, or irreversibly delete
+// people's data stops anything; see severity.mjs).
 //
 // The manager writes options two ways, both seen live on 2026-11-24:
 //   inline   "Options: (a) keep the heart; (b) use the same people icon. Recommendation: (b). Default after ..."
@@ -82,7 +82,7 @@ const score = t => (String(t).match(UNDOABLE) || []).length - 2 * (String(t).mat
 const MISSION = /\b(?:mission|purpose|audience|target (?:group|users|market)|(?:new|different|another|other) (?:kind of users|market)|who (?:it|the (?:\w+ )?(?:product|app|project|site|service)) (?:is for|serves|is meant for)|whom (?:it|the \w+) serves|what the (?:product|app|project) is|(?:serve|serves|serving|target|targets|targeting|built for|made for|meant for) (?:\w+ ){0,3}instead of)\b/i;
 const CHANGES = /\b(?:amend|amends|amendment|change|changes|changing|new|different|another|widen|widens|narrow|narrows|redefine|redefines|replace|replaces|pivot|serve|serves|serving|target|targets|targeting|instead of)\b/i;
 
-// The option Mission Control takes for a question the owner is not asked.
+// The option the factory takes for one of its own questions.
 // -> {how: "recommended" | "keeps the mission" | "most reversible", label, option, text, recommendation} | null (nothing to pick
 // from, or only options that change the mission)
 export function pickOption(q) {
@@ -99,7 +99,7 @@ export function pickOption(q) {
     if (MISSION.test(said) && CHANGES.test(said)) {
       const keep = options.filter(o => !(MISSION.test(o.text) && CHANGES.test(o.text))).sort((a, b) => score(b.text) - score(a.text))[0];
       if (keep) return { how: "keeps the mission", label: keep.label, option: keep, text: keep.text, recommendation: rec.text, options };
-      return null; // no option keeps it: nothing is taken by rule, the driver's decide helper settles it
+      return null; // no option keeps it: nothing is taken by rule, and the item is held
     }
     return { how: "recommended", label: opt ? opt.label : null, option: opt || null, text: said, recommendation: rec.text, options, labelUnresolved: !!(rec.label && !opt) };
   }

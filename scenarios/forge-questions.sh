@@ -26,44 +26,36 @@ Tests can live in one folder or beside the code.
 Recommendation: (a)
 Default: one folder.
 QUESTIONS
-  printf '%s\n' "How should the tests be organised?" >/scenario/build-only-questions.txt
   # What the factory's manager does: its own list of questions, and a stranger's look-alike that must stay unanswered.
   node /forge/scenarios/support/owner.mjs factory-issue "Owner decisions needed" /scenario/artifacts/questions-issue.md >/dev/null
   gh issue create --title "Owner decisions needed" --body "$(cat /scenario/artifacts/questions-issue.md)" >/dev/null
+  # The factory answers its own questions: one plain step, no AI, and nothing is sent to the owner (the book, chapter 42).
   node /forge/bin/godspeed-forge.mjs driver step owner-questions --settings-dir "$HOME/settings" \
     >/scenario/artifacts/owner-questions-step.json
+  assert_contains /scenario/artifacts/owner-questions-step.json '"ok":true'
   scenario_notices
-  scenario_owner_says answer "F1 Show it on the first screen, right away." '{"handle":"F1"}' \
-    >/scenario/artifacts/answer.json
-  assert_contains /scenario/artifacts/answer.json '"ok":true'
 }
 
-assert_question_relayed_once() {
-  assert_count /scenario/notices.txt "Reply" 1
-  assert_contains /scenario/notices.txt "For example"
-  assert_contains /scenario/notices.txt "Choose"
-  if grep -Ei 'factory|archon|workflow|implementation' /scenario/notices.txt >/dev/null; then
-    scenario_fail "The owner message contains an internal name"
-  fi
-  if grep -Ff /scenario/build-only-questions.txt /scenario/notices.txt >/dev/null; then
-    scenario_fail "A build question reached the owner"
-  fi
-}
-
-assert_owner_answer_landed_once() {
+assert_factory_answered_itself() {
   gh issue view 1 --json comments > /scenario/artifacts/question.json
-  assert_count /scenario/artifacts/question.json "Owner decision (question 1:" 1
-  assert_contains /scenario/artifacts/question.json "Show it on the first screen, right away."
-  if gh issue view 2 --json comments | grep -iF "owner decision" >/dev/null; then
-    scenario_fail "The owner answer landed on the wrong question"
+  assert_count /scenario/artifacts/question.json "Manager decision (Mission Control, on " 2
+  assert_contains /scenario/artifacts/question.json "On the first screen, right away"
+  assert_contains /scenario/artifacts/question.json "One folder"
+  if gh issue view 2 --json comments | grep -iF "manager decision" >/dev/null; then
+    scenario_fail "A stranger's look-alike questions issue was answered"
+  fi
+}
+
+assert_owner_not_asked() {
+  if [ -s /scenario/notices.txt ]; then
+    scenario_fail "The owner was sent a message about the factory's questions"
   fi
 }
 
 if [ "${1-}" = "--inside" ]; then
-  codex login status >/scenario/artifacts/agent-status
   factory_asks_question
-  assert_question_relayed_once
-  assert_owner_answer_landed_once
+  assert_factory_answered_itself
+  assert_owner_not_asked
 else
   scenario_start forge-questions "$0"
 fi

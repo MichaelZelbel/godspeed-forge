@@ -27,7 +27,7 @@ import path from "node:path";
 import { githubClient, repoPath, referencedIssues, makeTag, setBranch, refCommit } from "./owner/github.mjs";
 import {
   DEFAULT_STATE, forgePaths, releaseRecords, saveRelease, releaseRecord, activeRelease, publicRelease, withLock, writeWaiting,
-  setUpProjects, updateFacts, releaseFacts, readQuestions, openQuestions, cleanVersion, projectName, nowMs, iso, readJson, hasAppDetails,
+  setUpProjects, updateFacts, releaseFacts, cleanVersion, projectName, nowMs, iso, readJson, hasAppDetails,
 } from "./owner/records.mjs";
 import { stageWords, releaseNotes } from "./owner/words.mjs";
 import { ownerBranchMove } from "./owner/owner-gh.mjs";
@@ -237,15 +237,14 @@ async function writeFacts(ctx, gs, state, project, now, { branch, latest, openAl
   const newest = records.at(-1) || null;
   const active = activeRelease(records);
   const pub = publicRelease(records);
-  const questions = openQuestions(readQuestions(state)).filter(q => q.repository === repository).length;
   const age = at => Math.max(0, Math.floor((now - Date.parse(at)) / DAY));
   const row = item => ({ number: item.number, title: item.title, labels: labelsOf(item), ageDays: age(item.created_at), author: authorKind(item, repository, settings) });
   const latestVersion = latest ? (cleanVersion(latest.tag_name) || latest.tag_name) : null;
   const status = active ? ({ filing: "being built", building: "being built", checking: "being built", checked: "being built", staged: "on staging", failed: "waiting for the owner" })[active.state]
-    : questions ? "waiting for the owner" : pub || latest ? "public" : "idle";
+    : pub || latest ? "public" : "idle";
   await updateFacts(gs, repository, () => ({
     repository, name: projectName(repository), updated: iso(now), defaultBranch: branch,
-    status: questions && status === "being built" ? "being built, waiting for the owner" : status,
+    status,
     newestPublicRelease: latest ? { version: latestVersion, tag: latest.tag_name, name: latest.name || latest.tag_name, publishedAt: latest.published_at || null, url: latest.html_url || null } : null,
     mergedSince: closedPulls.filter(pr => pr.merged_at && (!latest || !latest.published_at || pr.merged_at > latest.published_at))
       .map(pr => ({ number: pr.number, title: pr.title, mergedAt: pr.merged_at, author: authorKind(pr, repository, settings) })),
@@ -255,7 +254,7 @@ async function writeFacts(ctx, gs, state, project, now, { branch, latest, openAl
     laterFromLastPlan: newest ? newest.later || null : null,
     release: releaseFacts(active || newest),
     public: pub ? { version: pub.version, at: pub.public && pub.public.at, url: pub.public && pub.public.url } : latest ? { version: latestVersion, at: latest.published_at || null, url: latest.html_url || null } : null,
-    waitingForOwner: { questions, staged: !!(active && active.state === "staged") },
+    waitingForOwner: { staged: !!(active && active.state === "staged") },
   }));
 }
 

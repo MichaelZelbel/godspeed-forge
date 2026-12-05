@@ -74,42 +74,8 @@ export const statusWords = {
   failed: (repository, version) => `${N(repository)} ${version} did not pass its own checks.`,
   stagingFailed: (repository, version) => `${N(repository)} ${version} could not be put on your staging copy.`,
   idle: repository => `Nothing new of ${N(repository)} is being built.`,
-  publicAnd: (version, questions) => `${version ? `${version} is public` : "Nothing is public yet"}${questions ? `, and ${plural(questions, "question waits", "questions wait")} for your answer` : ""}.`,
+  publicAnd: version => `${version ? `${version} is public` : "Nothing is public yet"}.`,
 };
-
-// ---------------------------------------------------------------- the factory's questions
-export const answerWords = {
-  passed: (repository, handle) => `Your answer to ${handle} is passed on to the ${N(repository)} factory.`,
-  unknown: (handle, open) => `I have no question ${handle} for you.${open.length ? ` The open ${open.length === 1 ? "one is" : "ones are"} ${list(open)}.` : " No question is waiting for your answer."}`,
-  already: handle => `You already answered ${handle}, so I did not pass this on again.`,
-  withdrawn: (repository, handle) => `Question ${handle} was taken back by the ${N(repository)} factory, so your answer was not passed on.`,
-  missing: "Tell me which question you are answering, like F1, and your answer.",
-  failed: handle => `I could not pass your answer to ${handle} on: GitHub refused it. Send it again in a few minutes.`,
-  untrusted: handle => `I did not pass your answer to ${handle} on, because that question on GitHub is no longer the factory's own.`,
-};
-
-// The one message for a question of what the software should do. w: { question, example, choices[] }; deadline: ms or
-// null; fallback: what the factory does without an answer (null when it waits).
-// link: the question on GitHub, given when neither the question nor its example is available in everyday words.
-export function questionMessage(repository, handle, w, { deadline = null, fallback = null, link = null, recommended = null } = {}) {
-  const lines = [];
-  if (w.question) lines.push(w.question);
-  if (w.example) lines.push(w.example);
-  if (!lines.length) lines.push(link ? `Read the original question on GitHub at ${link}` : "I could not put the question in everyday words.");
-  (w.choices || []).forEach((c, i) => lines.push(`${i + 1}. ${c}`));
-  lines[0] = `${N(repository)}: ${lines[0]}`;
-  if (recommended && recommended <= (w.choices || []).length) lines.push(`I suggest ${recommended}.`);
-  if (fallback && deadline) lines.push(`If you do not answer by ${when(deadline)}, it will ${fallback}.`);
-  else if (fallback) lines.push(`If you do not answer, it will ${fallback}.`);
-  else lines.push("It waits for your answer.");
-  const n = (w.choices || []).length;
-  const picks = Array.from({ length: n }, (_, i) => `"${handle} ${i + 1}"`);
-  lines.push(n ? `Reply ${orList(picks)}, or "${handle}" and your answer in your own words.` : `Reply "${handle}" and your answer in your own words.`);
-  return lines.join("\n");
-}
-// a question already told, then decided on GitHub
-export const questionDecided = (repository, handle) => `${N(repository)} no longer needs your answer to ${handle}: it was already decided, so you can leave it.`;
-export const questionsGone = repository => `The ${N(repository)} factory is waiting for a decision from you, but its list of questions for you is gone, so I cannot pass the question on. I will tell you as soon as it asks again.`;
 
 // ---------------------------------------------------------------- a finished release
 export const stageWords = {

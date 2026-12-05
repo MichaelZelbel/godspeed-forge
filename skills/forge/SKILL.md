@@ -1,27 +1,29 @@
 ---
 name: forge
-description: The Forge, which builds the owner's GitHub projects with an AI software factory and makes a release public only on their go. Use it first for a short message with no other context, such as "go", "yes", "take it back" or one that starts with a handle like F7, whenever .godspeed/forge/waiting.json lists something: the Forge sent the owner a message the chat may not have seen, and this is the answer. Also use when the owner asks to plan a release ("plan release my-app", "plan the next my-app release", "what should go into the next version?"); says "go", "make it public", "take it back", "release status", "where is the release?" or asks in any words how the next version of one of their projects is coming along; says "turn on automatic work", "pause the factory" or "run one lap"; asks where to watch the factory at work ("where can I watch the factory?", "show me the factory working", "where do I see the laps?"); replies to a Forge question (a message that starts with a Forge handle such as F7, or a bare answer when .godspeed/forge/waiting.json shows exactly one question waiting); or asks to set up the Forge, or replies to a setup the Forge is running in this chat (.godspeed/forge/setup.json exists).
+description: The Forge, which builds the owner's GitHub projects with an AI software factory and makes a release public only on their go. Use it first for a short message with no other context, such as "go" or "take it back", whenever .godspeed/forge/waiting.json lists something: the Forge sent the owner a message the chat may not have seen, and this is the answer. Also use when the owner asks to plan a release ("plan release my-app", "plan the next my-app release", "what should go into the next version?"); says "go", "make it public", "take it back", "release status", "where is the release?" or asks in any words how the next version of one of their projects is coming along; says "turn on automatic work", "pause the factory" or "run one lap"; asks where to watch the factory at work ("where can I watch the factory?", "show me the factory working", "where do I see the laps?"); or asks to set up the Forge, or replies to a setup the Forge is running in this chat (.godspeed/forge/setup.json exists).
 ---
 
 # The Forge
 
 The Forge is an add-on on this server. It has an AI software factory build the owner's projects on GitHub one
-release at a time, brings them the questions only they can answer, puts each finished release where they can try
-it, and makes it public only when they say go. It runs on the server beside Godspeed; you talk to it through files
+release at a time, answers the factory's own questions by fixed rules, puts each finished release where they can
+try it, and makes it public only when they say go. It runs on the server beside Godspeed; you talk to it through files
 in the mission control folder, under `.godspeed/forge/`.
 
 ## First, read what the Forge knows
 
-**A short reply with nothing before it is usually for the Forge.** The Forge sends its messages (a version ready to try, a
-question) straight to the owner, so they may not be in this chat. When the owner writes only "go", "yes", "take it
-back" or a handle such as F7, read `.godspeed/forge/waiting.json` before anything else: if it lists something that
-the message answers, it is a Forge request, below.
+**A short reply with nothing before it is usually for the Forge.** The Forge sends its messages (a version ready to
+try) straight to the owner, so they may not be in this chat. When the owner writes only "go", "yes" or "take it back",
+read `.godspeed/forge/waiting.json` before anything else: if it lists something that the message answers, it is a
+Forge request, below.
 
 Before you answer, read these files in the mission control folder:
 
-- `.godspeed/forge/waiting.json`: what the Forge is waiting for from the owner. It lists the questions it asked
-  (each with a short handle such as F7, its project and what it asked) and the releases that wait for their go
-  (each with its project and version). It may be missing, which means nothing waits.
+- `.godspeed/forge/waiting.json`: what the Forge is waiting for from the owner: the releases that wait for their go
+  (each with its project and version). It may be missing, which means nothing waits. The Forge asks the owner
+  nothing else: the factory answers its own questions by fixed rules, and a question whose every answer would spend
+  money, publish or delete something stays on the project's "Owner decisions needed" issue on GitHub, where the
+  owner answers it with a comment that starts "Owner decision" and names the question.
 - `.godspeed/forge/projects/*.json`: one file for each project set up with the Forge, named
   `<owner>--<repository>.json`. Each holds the facts a plan is made from and where the project stands: the newest
   public release, what was merged since, the open bug reports, feature requests and pull requests with their labels,
@@ -104,21 +106,10 @@ Never write anything else under `.godspeed/forge/`, and never change the files t
   kind `watch`, with `project` left out, because one page shows every project. The Forge's `say` names the page's
   address and the user name to sign in with. The password is never in it and never in the chat: setup showed it to
   the owner, and the server's terminal shows it again. Never ask the owner for it.
-- **A reply to a Forge question**: kind `answer`, with the question's handle:
-
-  ```json
-  { "id": "answer-20261122153000-bmwa", "kind": "answer", "project": "owner/repository", "handle": "F7",
-    "words": "F7 keep the old export too", "at": "2026-11-22T15:30:00Z" }
-  ```
-
-  A message that starts with a handle (F and a number) answers that question. A message without a handle is an
-  answer only when `waiting.json` shows exactly one question waiting and the message reads as its answer; with
-  several waiting, ask which question it answers, naming each by its handle and a few words of what it asks.
 - **Plan a release**: you make the plan yourself, below, and only the owner's yes sends it to the Forge.
 
 A bare "go" or "yes" belongs to what is waiting: right after you proposed a plan, a yes is that plan's yes;
-otherwise a go is for the one release waiting for it, and a yes answers the one question waiting. When it could
-belong to two things, ask which.
+otherwise a go or a yes is for the one release waiting for it. When it could belong to two things, ask which.
 
 ## Planning a release
 
