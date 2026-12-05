@@ -30,3 +30,21 @@ command starts.
 Hidden scenarios run once per release candidate: laps never get the `holdout` input, and the manager runs the
 scenarios only on the commit its `holdout_run` input names (`none` means run none). `verify` takes that commit
 as `--commit` and refuses a second run on the same commit (exit 4).
+
+## When an AI starts (since 0.4.0)
+
+Only for a job, and nothing else in the Forge starts one (`test/no-hidden-ai.test.mjs` fails otherwise):
+
+- a lap for an approved item that is ready to build: the factory's five-minute look (`factory/consumer.py`, its launch
+  gate) or the owner's "run one lap" in the chat (`lib/factory-control.mjs`). An unreadable board, an idle factory or a
+  comment starts nothing;
+- the hidden tests, once for each frozen release candidate (`lib/holdout.mjs`, `godspeed-forge holdout verify`);
+- setup and "plan release", when the owner asks for them in the chat (`lib/factory-setup.mjs`; the plan is made by the
+  chat itself);
+- on the first owner's release path only (the stage step, off for every new owner): one one-word request through
+  Godspeed's own model connection after a release is staged, to prove the add-ons still reach their AI
+  (`driver/steps/release/staging.mjs`).
+
+The factory driver (`driver/`) is a plain timer job: it runs its steps every five minutes and tells the owner once
+when one stopped itself or keeps failing. It has no AI helpers, no acting runs, no keeper, no dead-man and no outside
+watcher, and the factory's questions are answered by fixed rules in code (`driver/steps/owner-questions.mjs`).

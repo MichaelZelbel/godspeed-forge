@@ -110,31 +110,45 @@ Administration, Secrets, Members, Workflows, environment-secret, or Deployment p
 
 ## The factory driver
 
-The factory driver keeps the factory and every approved release moving without you: it notices work that has
-stopped, starts a fixed number of AI helpers to unstick it, and tells you only what truly needs you, once, in plain
-words. A small keeper puts the last good version back when an update goes wrong, and a dead-man watches the driver
-from outside, so each can repair the other. The jobs that used to run on timers of their own (checking who may decide,
-deciding the product questions, watching that the hidden checks can run, keeping main green, planning and staging
-releases) are now steps of the driver.
+The factory driver is a plain timer job with no AI in it. Every five minutes one round runs its steps, each a short
+program in its own unit, and tells you once, in plain words, when a step stopped itself or failed three times in a row.
+It starts no AI, repairs nothing and restarts nothing. The steps are:
 
-A release never stands still for an hour. Once its tickets are built, the driver keeps one clock for it, set by the
-release's own state: what the release step says about it, its stage and its staging record. Work it can check (a GitHub
-run on the release, the release step's own programs) pauses the clock while it runs; a helper saying "someone is on it"
-does not, unless it names that work and the driver sees it running. Before 20 minutes pass without a change an AI helper
-starts, before 40 the other AI, and before 60 the repair program, and you get one message saying what was tried. The
-minutes are fixed in the code (each step comes in the driver's last five-minute round before its minute, never late), and `godspeed-forge driver round --dry-run` shows each release's clock and its next step.
+- answering the factory's questions by fixed rules (`owner-questions`): the factory's recommendation when taking it
+  spends no money, publishes nothing, sends nothing to other people, deletes nothing and leaves the mission as it is;
+  otherwise the first choice that does none of these; a question where every choice would, or with nothing to choose
+  from, waits and its item stays parked;
+- watching your releases (`owner-releases`): it keeps the project's facts up to date for "plan release", and when
+  every item of a release you approved is merged it freezes a candidate, runs the project's checks, makes a
+  pre-release to try and asks you once whether to make it public;
+- for the first owner's own release path, off for every new owner: ignoring decisions from strangers (`trust`),
+  freezing, checking and staging a finished release (`stage`) and taking a change that broke main back out
+  (`keep-main-green`).
+
+The Forge starts an AI only for a job: a lap of the factory for an approved item that is ready to build (Cole Medin's
+own five-minute look decides that, and so does "run one lap" in your chat), the hidden tests once for each frozen
+release candidate, setup and "plan release" when you ask for them in your chat, and, on the first owner's release
+path, one one-word request through Godspeed's own model connection when a release is staged, to prove the add-ons
+still reach their AI. `test/no-hidden-ai.test.mjs` fails when anything else could start Claude, Codex or an Archon
+workflow.
 
 Setup installs it when it finishes as root on a Linux server with systemd. You can also install or upgrade it any
-time with `godspeed-forge driver install` (add `--switch` to turn off the older timers it replaces; they are switched
-off, never deleted, and `--watcher` puts the outside watcher into its GitHub repository). `godspeed-forge driver
-round --dry-run` shows what the driver would do and changes nothing, and `godspeed-forge driver status` says how it is.
+time with `godspeed-forge driver install`. Installing over an older Forge takes away what that Forge ran beside the
+driver: the dead-man, the keeper with its repair and rollback units, its hook on the driver, its folder and its HOLD
+note, any AI run the old driver had started, the steps that are gone (plan, questions, test-machine) and the outside
+watcher's workflows in its GitHub repository. It also sets every project's schedule so that the factory starts no lap
+on its own when there is nothing to build. Your own units and the old state folders stay as they are.
+`godspeed-forge driver round --dry-run` shows what one round would do and changes nothing,
+`godspeed-forge driver status` says how each step is, and `godspeed-forge driver status --decisions` lists what the
+factory decided for you.
 
 Its settings are two kinds of file in one folder (root Linux: `/etc/godspeed-forge/`): `driver.json` for the server, and
 one `projects/<owner>--<repository>.json` for each repository. `driver/settings.example.json` shows every setting with
 placeholders. The install checks them and names anything missing before it changes anything. When a server has no
-`driver.json` yet, setup writes one for its new owner: only the steps that work for any owner are on, the driver starts
-no AI runs of its own, and its notices go to the owner's Godspeed. A `driver.json` that is already there is never
-written over.
+`driver.json` yet, setup writes one for its new owner: only the steps that work for any owner are on, and its notices
+go to the owner's Godspeed. A `driver.json` that is already there is never written over; settings an older Forge kept
+there (its AI models, its budget of AI runs, the keeper's and the watcher's) are read without complaint and used by
+nothing.
 
 ## Watching the factory
 
