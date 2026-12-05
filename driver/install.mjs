@@ -288,7 +288,13 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
     say.push(...questionsMoveOver(loaded));
     // 3. the driver's files: the previous ones are copied aside first, so that the way back is always there
     const files = driverFiles(src);
-    if (inDir.length) { backup = fs.mkdtempSync(path.join(os.tmpdir(), "forge-driver-before-")); fs.cpSync(driverDir, backup, { recursive: true }); }
+    // The copy counts as the way back only once it is whole; a copy that fails half way is thrown away and the driver's
+    // folder, not touched yet, stays as it was.
+    if (inDir.length) {
+      const aside = fs.mkdtempSync(path.join(os.tmpdir(), "forge-driver-before-"));
+      try { fs.cpSync(driverDir, aside, { recursive: true }); } catch (e) { fs.rmSync(aside, { recursive: true, force: true }); throw e; }
+      backup = aside;
+    }
     fs.mkdirSync(driverDir, { recursive: true });
     const stale = listFiles(driverDir).filter(f => !files.includes(f));
     for (const f of stale) fs.rmSync(path.join(driverDir, f), { force: true });

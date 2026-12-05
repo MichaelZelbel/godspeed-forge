@@ -276,6 +276,27 @@ test("an upgrade from a Forge 0.3 that stops half way puts its driver back whole
   assert.ok(!fs.readdirSync(os.tmpdir()).some(n => n.startsWith("forge-driver-before-") && fs.existsSync(path.join(os.tmpdir(), n, "ai.mjs"))), "the copy set aside is gone");
 });
 
+test("a copy of the previous driver that fails half way is never taken for the way back: the driver's folder stays as it was", async () => {
+  const s = server();
+  const driverDir = s.p("usr/lib/driver");
+  fs.mkdirSync(driverDir, { recursive: true });
+  fs.writeFileSync(path.join(driverDir, "driver.mjs"), OLD_DRIVER);
+  fs.writeFileSync(path.join(driverDir, "settings.mjs"), "// the older settings reader\n");
+  const cp = fs.cpSync;
+  let aside = null;
+  fs.cpSync = (from, to, o) => {
+    if (path.resolve(from) !== path.resolve(driverDir)) return cp(from, to, o);
+    aside = to; fs.copyFileSync(path.join(from, "driver.mjs"), path.join(to, "driver.mjs"));
+    throw Object.assign(new Error("ENOSPC: no space left on device, copyfile"), { code: "ENOSPC" });
+  };
+  let m;
+  try { m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps })); } finally { fs.cpSync = cp; }
+  assert.match(m, /^The install stopped before the new driver ran: ENOSPC: no space left on device, copyfile\. The previous driver is back as it was\./);
+  assert.deepEqual(fs.readdirSync(driverDir).sort(), ["driver.mjs", "settings.mjs"], "nothing of the half copy is put over the driver");
+  assert.equal(fs.readFileSync(path.join(driverDir, "settings.mjs"), "utf8"), "// the older settings reader\n");
+  assert.ok(aside && !fs.existsSync(aside), "the half copy is thrown away");
+});
+
 test("when the driver's timer cannot be turned on, the previous units are back and its timer as it was", async () => {
   const s = server();
   fs.mkdirSync(s.unitsDir, { recursive: true });

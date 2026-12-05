@@ -139,6 +139,14 @@ out["manager_idle"] = tick()
 world["candidate"] = "a" * 40
 out["manager_candidate"] = tick()
 out["manager_asked_without_recording"] = asked == [False, False]
+# The schedule's last manager pass still runs: no second one starts, whatever the ledger would hand out.
+start = time.time() - 60
+(root / ".factory/holdout-runs.json").write_text(json.dumps({"runs": [
+    {"sha": "b" * 40, "ref": "v2.0.0", "state": "handed to a manager", "at": "2026-12-05T10:00:00", "since": start}]}))
+world["runs"] = [{"id": "m1", "workflow_name": "archon-manager", "status": "running", "started_at": stamp(start + 1)}]
+out["manager_pass_running"] = tick()
+world["runs"] = []
+(root / ".factory/holdout-runs.json").unlink()
 (root / ".factory/trigger.json").write_text(json.dumps(
     {"binding": {"launch": {"workflowName": "archon-improve", "inputs": {}}, "capacity": 1}}))
 out["no_gate"] = tick()

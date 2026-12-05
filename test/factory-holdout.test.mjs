@@ -1,7 +1,7 @@
 // Hidden scenarios run once per release candidate (factory/consumer.py), never per lap and never twice on one commit.
 // factory-holdout-check.py drives the real consumer against a throwaway git repository with a stand-in Archon
 // CLI; nothing here starts a real AI or reaches the network.
-// test cases: 2
+// test cases: 3
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { testCase } from './cases.mjs';
@@ -43,4 +43,21 @@ testCase('the manager is handed a commit to run hidden scenarios on once: the sa
   assert.match(out.manual_failed_said, /did not succeed, so the hidden tests of [0-9a-f]{12} are left to the next manager pass/);
   assert.deepEqual(out.manual_after_failure, [out.sixth, 'none'], 'a run that failed gave its commit back; the next one used it');
   assert.ok(out.exclude.includes('.factory/holdout-runs.json'), 'the ledger is machine-local and never committed by a lap');
+}
+
+testCase('a scheduled manager pass that fails gives its commit back, at most three passes in all; one that completed used it; while one runs, or its runs cannot be read, nothing starts');
+{
+  assert.equal(out.fifth_settled.settled, true, 'a pass that completed holds nothing back');
+  assert.equal(out.fifth_settled.next, out.seventh, 'the next candidate is decided after it');
+  assert.deepEqual(out.pass_running, { settled: false, said: `No launch: the manager pass for ${out.seventh.slice(0, 12)} still runs.`, next: 'none' });
+  assert.equal(out.pass_unreadable.settled, false);
+  assert.match(out.pass_unreadable.said, /^No launch: the manager's runs could not be read/);
+  assert.deepEqual(out.pass_failed.map(p => [p.settled, p.next]), [[true, out.seventh], [true, out.seventh], [true, 'none']], 'failed, cancelled, never showed up: given back twice, then left');
+  assert.match(out.pass_failed[0].said, /failed before it ended; the next pass runs its hidden tests/);
+  assert.match(out.pass_failed[2].said, /failed 3 times on [0-9a-f]{12}, so the schedule no longer starts it .* take that commit's lines out of \.factory\/holdout-runs\.json/);
+  assert.deepEqual(out.seventh_ledger, ['manager pass failed', 'manager pass failed', 'manager pass failed', 'left to the owner: 3 scheduled manager passes failed']);
+  assert.equal(out.eighth_before, out.eighth, 'a commit left to the owner holds back no newer candidate');
+  assert.deepEqual(out.pass_completed, { settled: true, said: '', next: 'none' });
+  assert.deepEqual(out.eighth_ledger, ['run by the manager'], 'a used commit is not recorded again');
+  assert.equal(out.pass_not_listed_yet.settled, false, 'a pass dispatched a moment ago that Archon does not list yet still counts as running');
 }

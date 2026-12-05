@@ -401,7 +401,7 @@ def decide_holdout_run(root: Path, requested: str | None, *, record: bool) -> st
     """holdout_run for one manager pass: a full commit SHA to run every hidden scenario on once,
     or 'none'. A commit already in the ledger is never handed again, whoever asks for it."""
     ledger = holdout_ledger(root)
-    done = {entry.get("sha") for entry in ledger["runs"]}
+    done = used_up(ledger)
     if requested is not None and requested.strip().lower() == "none":
         return "none"
     pending = None
@@ -426,27 +426,105 @@ def decide_holdout_run(root: Path, requested: str | None, *, record: bool) -> st
     return pending[0]
 
 
-def append_handed(root: Path, ledger: dict, sha: str, ref: str) -> None:
-    ledger["runs"].append({"sha": sha, "ref": ref, "state": "handed to a manager",
-                           "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+PASS_FAILED = "manager pass failed"
+SCHEDULED_PASS_TRIES = 3
+
+
+def used_up(ledger: dict) -> set:
+    """The commits never handed out again: every one in the ledger, except where only a scheduled
+    manager pass that failed holds it (that pass never ran its hidden tests)."""
+    return {entry.get("sha") for entry in ledger["runs"] if entry.get("state") != PASS_FAILED}
+
+
+def append_handed(root: Path, ledger: dict, sha: str, ref: str, since: float | None = None) -> None:
+    entry = {"sha": sha, "ref": ref, "state": "handed to a manager", "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    if since is not None:
+        entry["since"] = since  # a scheduled pass, dispatched at this time: settle_scheduled_passes looks after it
+    ledger["runs"].append(entry)
     (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
 
 
-def record_handed(root: Path, sha: str) -> None:
+def record_handed(root: Path, sha: str, since: float) -> None:
     """The schedule's manager pass started: its commit goes into the ledger now, so a pass whose
     dispatch failed leaves the candidate to the next tick instead of losing its hidden tests."""
     for _ in range(150):
         with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
             if held:
                 ledger = holdout_ledger(root)
-                if sha in {entry.get("sha") for entry in ledger["runs"]}:
+                if sha in used_up(ledger):
                     return
                 asked = read_json(shared_root(root) / HOLDOUT_REQUEST, {}).get("sha")
                 found = release_candidate(root) if asked != sha else None
-                append_handed(root, ledger, sha, "requested" if asked == sha else (found[1] if found and found[0] == sha else "caller"))
+                append_handed(root, ledger, sha, "requested" if asked == sha else (found[1] if found and found[0] == sha else "caller"),
+                              since)
                 return
         time.sleep(0.1)
     raise ValueError("Another launch is still deciding holdout_run; the manager pass started but was not recorded")
+
+
+def pass_outcome(entry: dict, runs: list[dict]) -> str:
+    """What became of one scheduled manager pass, from Archon's run list: the first manager run
+    started at or after its dispatch is that pass. running, completed, or failed (it failed, was
+    cancelled, or never showed up within ten minutes of its dispatch)."""
+    since = entry["since"]
+    mine = sorted((run for run in runs if (_when(run.get("started_at")) or 0) >= since - 5),
+                  key=lambda run: _when(run.get("started_at")) or 0)
+    if not mine:
+        return "running" if time.time() - since < 600 else "failed"
+    status = mine[0].get("status")
+    return "running" if status in ACTIVE else "completed" if status == "completed" else "failed"
+
+
+def settle_scheduled_passes(root: Path, settings: dict, source: Path, write) -> bool:
+    """Looks after the schedule's manager passes before the next one is decided. A pass that
+    completed has run its hidden tests. One that failed gives its commit back for the next pass, up
+    to SCHEDULED_PASS_TRIES passes per commit, so a manager that always fails is not started over and
+    over; after that the commit is left to the owner. Returns False while a pass still runs or the runs cannot be read:
+    then nothing starts. A verify that already ran on a commit refuses a repeat by itself."""
+    ledger = read_json(shared_root(root) / HOLDOUT_RUNS, {})
+    open_passes = [entry for entry in ledger.get("runs", []) if isinstance(entry, dict)
+                   and entry.get("state") == "handed to a manager" and isinstance(entry.get("since"), (int, float))]
+    if not open_passes:
+        return True
+    try:
+        listed = native_json(settings, source, ["workflow", "runs", "--limit", "100"], root)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        write("No launch: the manager's runs could not be read, so nothing can tell whether its last pass still runs.\n")
+        return False
+    runs = [run for run in listed.get("runs", []) if run.get("workflow_name") == "archon-manager"]
+    outcomes = {(entry["sha"], entry["since"]): pass_outcome(entry, runs) for entry in open_passes}
+    for _ in range(150):
+        with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
+            if held:
+                ledger = holdout_ledger(root)
+                for entry in list(ledger["runs"]):
+                    outcome = outcomes.get((entry.get("sha"), entry.get("since")))
+                    if entry.get("state") != "handed to a manager" or outcome in (None, "running"):
+                        continue
+                    sha = entry["sha"]
+                    if outcome == "completed":
+                        entry["state"] = "run by the manager"
+                        continue
+                    entry["state"] = PASS_FAILED
+                    tries = sum(1 for other in ledger["runs"] if other.get("sha") == sha and other.get("state") == PASS_FAILED)
+                    if tries >= SCHEDULED_PASS_TRIES:
+                        ledger["runs"].append({"sha": sha, "ref": entry.get("ref"), "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                               "state": f"left to the owner: {tries} scheduled manager passes failed"})
+                        write(f"The manager failed {tries} times on {sha[:12]}, so the schedule no longer starts it for "
+                              f"those hidden tests; take that commit's lines out of {HOLDOUT_RUNS} to have it tried again.\n")
+                    else:
+                        write(f"The manager pass for {sha[:12]} failed before it ended; the next pass runs its hidden tests.\n")
+                (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+                break
+        time.sleep(0.1)
+    else:
+        write("No launch: another launch is still deciding holdout_run.\n")
+        return False
+    still = [sha for (sha, _), outcome in outcomes.items() if outcome == "running"]
+    if still:
+        write(f"No launch: the manager pass for {still[0][:12]} still runs.\n")
+        return False
+    return True
 
 
 def clean_trigger(root: Path, path: Path) -> None:
@@ -982,6 +1060,8 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
         # A workflow without a launch gate starts only for its one job: the manager when a frozen release
         # candidate waits for its hidden tests (once per candidate, the ledger's rule); anything else never on a tick.
         if workflow == "archon-manager":
+            if not settle_scheduled_passes(root, settings, source, write):
+                return False
             pending = holdout_decision(root, record=False)
             if pending != "none":
                 write(f"Launch: the hidden tests have not run on the frozen candidate {pending[:12]}.\n")
@@ -1125,11 +1205,12 @@ def schedule(root: Path, args: list[str]) -> int:
                         write("Another tick is still launching; this one skips the launch.\n")
                     elif launch_decision(root, settings, source, write):
                         clean_trigger(root, config_path)
+                        dispatched = time.time()
                         fired = execute([*native, "trigger", "fire", "--config", str(config_path)], root,
                                         capture=False, timeout=None, output=log).returncode
                         handed = handed_commit(config_path)
                         if handed and not fired:
-                            record_handed(root, handed)
+                            record_handed(root, handed, dispatched)
                         elif handed:
                             write(f"The manager pass for {handed[:12]} did not start; the next tick tries again.\n")
             if log:

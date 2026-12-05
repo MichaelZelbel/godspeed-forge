@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "factory"))
@@ -122,7 +123,8 @@ out["fifth"] = fifth
 out["handed_before_dispatch"] = consumer.handed_commit(manager)
 consumer.clean_trigger(root, manager)  # the dispatch failed: the next tick decides again
 out["handed_again"] = consumer.handed_commit(manager)
-consumer.record_handed(root, out["handed_again"])  # this one started
+fifth_since = time.time() - 90000
+consumer.record_handed(root, out["handed_again"], fifth_since)  # this one started
 consumer.clean_trigger(root, manager)
 out["handed_after_dispatch"] = json.loads(manager.read_text())["binding"]["launch"]["inputs"]["holdout_run"]
 out["fifth_ledger"] = [e for e in json.loads((root / ".factory/holdout-runs.json").read_text())["runs"] if e["sha"] == fifth]
@@ -136,5 +138,61 @@ with contextlib.redirect_stderr(io.StringIO()) as said:
     out["manual_failed"] = holdout_run()
 out["manual_failed_said"] = said.getvalue().strip()
 out["manual_after_failure"] = [holdout_run(), holdout_run()]
+# The schedule's manager pass, after it was dispatched: while it runs nothing else starts; one that failed gives its
+# commit back, up to three passes; one that completed has used it; runs that cannot be read start nothing.
+seventh = commit("seven")
+git("tag", "-a", "v1.4.0", "-m", "seven")
+git("push", "-q", "origin", "HEAD", "--tags")
+out["seventh"] = seventh
+listing = {"runs": None}
+
+
+def fake_runs(settings, source, args, cwd):
+    if listing["runs"] is None:
+        raise ValueError("Invalid native response: database is locked")
+    return {"runs": listing["runs"]}
+
+
+consumer.native_json = fake_runs
+stamp = lambda seconds: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds))  # noqa: E731
+
+
+def settle(status, since, started=None):
+    listing["runs"] = [] if status is None else [
+        {"id": "m-early", "workflow_name": "archon-manager", "status": "failed", "started_at": stamp(since - 600)},
+        {"id": "loop", "workflow_name": "archon-loop", "status": "failed", "started_at": stamp(since + 1)},
+        {"id": "m", "workflow_name": "archon-manager", "status": status, "started_at": stamp(started or since + 2)}]
+    said = io.StringIO()
+    settled = consumer.settle_scheduled_passes(root, {}, work, said.write)
+    return {"settled": settled, "said": said.getvalue().strip(), "next": consumer.holdout_decision(root, record=False)}
+
+
+out["fifth_settled"] = settle("completed", fifth_since)
+now = time.time()
+consumer.record_handed(root, seventh, now - 4000)
+out["pass_running"] = settle("running", now - 4000)
+listing["runs"] = None
+said = io.StringIO()
+out["pass_unreadable"] = {"settled": consumer.settle_scheduled_passes(root, {}, work, said.write), "said": said.getvalue().strip()}
+out["pass_failed"] = [settle("failed", now - 4000)]
+consumer.record_handed(root, seventh, now - 3000)
+out["pass_failed"].append(settle("cancelled", now - 3000))
+consumer.record_handed(root, seventh, now - 2000)
+out["pass_failed"].append(settle(None, now - 2000))  # dispatched, and no run showed up in ten minutes
+out["seventh_ledger"] = [e["state"] for e in json.loads((root / ".factory/holdout-runs.json").read_text())["runs"] if e["sha"] == seventh]
+eighth = commit("eight")
+git("tag", "-a", "v1.5.0", "-m", "eight")
+git("push", "-q", "origin", "HEAD", "--tags")
+out["eighth"] = eighth
+out["eighth_before"] = consumer.holdout_decision(root, record=False)
+consumer.record_handed(root, eighth, now - 1000)
+out["pass_completed"] = settle("completed", now - 1000)
+consumer.record_handed(root, eighth, now)  # used already: nothing new is recorded
+out["eighth_ledger"] = [e["state"] for e in json.loads((root / ".factory/holdout-runs.json").read_text())["runs"] if e["sha"] == eighth]
+ninth = commit("nine")
+git("tag", "-a", "v1.6.0", "-m", "nine")
+git("push", "-q", "origin", "HEAD", "--tags")
+consumer.record_handed(root, ninth, time.time())
+out["pass_not_listed_yet"] = settle(None, time.time())
 out["exclude"] = (root / ".git/info/exclude").read_text().splitlines()
 print(json.dumps(out))

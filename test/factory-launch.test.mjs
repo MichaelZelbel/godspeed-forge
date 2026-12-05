@@ -52,6 +52,7 @@ testCase('a workflow without a launch gate starts no AI on a tick: the manager o
   assert.equal(out.manager_candidate.launched, true);
   assert.equal(out.manager_candidate.said, 'Launch: the hidden tests have not run on the frozen candidate aaaaaaaaaaaa.');
   assert.equal(out.manager_asked_without_recording, true, 'the look only asks; the launch itself records the candidate (clean_trigger)');
+  assert.deepEqual(out.manager_pass_running, { launched: false, said: 'No launch: the manager pass for bbbbbbbbbbbb still runs.' }, 'no second manager while the last scheduled pass runs');
   assert.equal(out.no_gate.launched, false);
   assert.equal(out.no_gate.said, 'No launch: archon-improve has no launch gate, so the schedule never starts it; run it by hand when it has a job.');
   assert.equal(out.gate_missing.launched, false);

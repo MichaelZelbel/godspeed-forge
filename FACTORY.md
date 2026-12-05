@@ -41,8 +41,9 @@ Only for a job, and nothing else in the Forge starts one (`test/no-hidden-ai.tes
   tick (the manager is the one exception, below);
 - the hidden tests, at most once for each frozen release candidate, when Cole Medin's manager runs on it
   (`lib/holdout.mjs`, `godspeed-forge holdout verify`). A manager in `schedule.json` starts on a tick only when a frozen
-  candidate waits for its hidden tests (`factory/consumer.py`, the same ledger that runs each candidate once); the owner
-  can also start it by hand. The release path itself (`driver/steps/owner-releases.mjs`) runs the project's own checks,
+  candidate waits for its hidden tests (`factory/consumer.py`, the same ledger that runs each candidate once), never
+  while its last pass still runs, and a pass that failed is tried again at most twice; the owner can also start it by
+  hand. The release path itself (`driver/steps/owner-releases.mjs`) runs the project's own checks,
   as the book says, and starts no AI; setup leaves Cole Medin's empty hidden-scenario template in a new project, so
   there is nothing to run until the owner writes scenarios;
 - setup and "plan release", when the owner asks for them in the chat (`lib/factory-setup.mjs`; the plan is made by the
