@@ -1,5 +1,5 @@
 {
-  "_about": "The actions the factory never takes on the owner's behalf when it answers one of its own questions (driver/steps/owner-questions.mjs): an option whose action matches a pattern below that no negation just before it ('do not', 'never', 'without', 'instead of', ...) turns around is never taken; the first option that matches none is, and when every option matches, the item stays parked. Patterns are JavaScript regular expressions, matched case-insensitively. Publishing legal or privacy text is already behind the owner's release go, so wording is not here.",
+  "_about": "The actions the factory never takes on the owner's behalf when it answers one of its own questions (driver/steps/owner-questions.mjs), as the book says: an answer that spends money, publishes, sends something to other people or deletes something. An option whose action matches a pattern below is never taken, unless a negation just before it ('do not', 'never', 'without', 'instead of', ...) turns it around or it is something the product lets its own users do ('users can delete their notes'); the first option that matches none is, and when every option matches, the item stays parked. Patterns are JavaScript regular expressions, matched case-insensitively. Publishing legal or privacy text is already behind the owner's release go, so wording is not here.",
   "money": {
     "why": "it would spend money or raise a spending limit, subscription or paid plan",
     "patterns": [
@@ -43,18 +43,26 @@
       "\\b(?:submit|publish|release|upload|ship|put|launch|list)(?:s|ted|ed|es|ing)? (?:\\w+ ){0,3}(?:to|on|in|into) (?:the |an |a |its |our |their )?(?:app|play|chrome web|microsoft|apple|google play)(?: app)? stores?\\b",
       "\\bsubmit (?:it |this )?(?:to|for) (?:review|the store|app review)",
       "\\b(?:share|post|promote|advertise|announce)(?:s|d|ed|ing)? (?:\\w+ ){0,3}(?:on|to|via|in) (?:social media|linkedin|x|twitter|facebook|instagram|reddit|youtube|tiktok|mastodon|bluesky|threads|hacker news|product hunt|discord|slack)\\b",
-      "\\blaunch(?:es|ed|ing)? (?:it |this |them |the \\w+ )?(?:publicly|to the public|to (?:users|customers|everyone|subscribers))"
+      "\\blaunch(?:es|ed|ing)? (?:it |this |them |the \\w+ )?(?:publicly|to the public|to (?:users|customers|everyone|subscribers))",
+      "\\b(?:e-?mail|mail|message|dm|contact|notify|invite|write to|reach out to|get in touch with)(?:s|es|ed|ing)? (?:the |a |an |our |their |its |all |every |some |any |other |each |one of the )?(?:\\w+ )?(?:maintainers?|upstream|vendors?|support|authors?|developers?|providers?|hosting (?:company|provider)|registrars?|partners?|someone|somebody|contributors?|reporters?|testers?|press|journalists?|sponsors?|investors?|suppliers?|third part(?:y|ies))\\b",
+      "\\b(?:ask|tell|inform|warn|alert)(?:s|ed|ing)? (?:the |our |their |an? )?(?:upstream|maintainers?|vendors?|support|authors?|providers?|hosting (?:company|provider)|registrars?|contributors?|reporters?)\\b",
+      "\\bsend(?:s|ing)? (?:\\w+ ){0,3}to (?:the |a |an |our |their |its |all |every |some |any |other |each )?(?:\\w+ )?(?:maintainers?|upstream|vendors?|support|authors?|developers?|providers?|registrars?|partners?|someone|somebody|contributors?|reporters?|testers?|press|journalists?|sponsors?|investors?|suppliers?|third part(?:y|ies))\\b",
+      "\\bsend(?:s|ing)? (?:\\w+ )?(?:an? |the |one |another )?(?:e-?mail|mail|letter|dm|sms|invitation|invite|pull request|patch)s?\\b(?! to (?:the owner|me|you|yourself)\\b)",
+      "\\b(?:open|file|submit|raise|post|send|create)(?:s|ed|ing)? (?:an? |the |one )?(?:issue|bug(?: report)?|report|ticket|pull request|pr|patch|feature request|support request|comment)s? (?:upstream|with (?:the )?(?:vendor|maintainers?|support|provider)|(?:on|in|to) (?:the |their )?(?:upstream|maintainers?|vendor|provider|their)\\b)",
+      "\\breport(?:s|ed|ing)? (?:it |this |that |the (?:\\w+ )?(?:bug|issue|problem|fault) )?(?:upstream|to (?:the )?(?:upstream|maintainers?|vendors?|support|providers?|authors?|developers?))\\b"
     ]
   },
   "delete": {
-    "why": "it would irreversibly delete people's data or accounts",
+    "why": "it would delete something",
     "patterns": [
       "\\b(?:permanently|irreversibly|for good) (?:delete|remove|erase|destroy)",
       "\\b(?:delete|remove|erase|destroy)s? (?:\\w+ )?(?:permanently|irreversibly|for good)\\b",
       "\\b(?:erase|wipe|purge)s? (?:all |the |every |their |its |old |inactive |existing )?(?:\\w+ )?(?:people's |users'? |user |customers'? |customer |members'? |member |person's )?(?:data|accounts?|records|profiles|history|database|backups)\\b",
       "\\b(?:delete|remove|drop) (?:all |every |the |old |inactive |existing |their |its )?(?:\\w+ )?(?:people's|users'?|user|customers'?|customer|members'?|member|persons'?|person's) (?:data|accounts?|records|profiles|notes|messages|chats|history|files)\\b",
       "\\b(?:delete|remove) (?:all|every|the|old|inactive|existing) (?:data|accounts|records|users|profiles|notes|messages|chats|backups)\\b",
-      "\\bdrop (?:the )?(?:table|database|tables)\\b"
+      "\\bdrop (?:the |a |an |its |this |that |old )?(?:\\w+ )?(?:table|database|tables|databases|column|columns|schema)\\b",
+      "(?<!\\bsoft[- ])\\b(?:delet(?:e|es|ing)|eras(?:e|es|ing)|wip(?:e|es|ing)|purg(?:e|es|ing)|destroy(?:s|ing)?|shred(?:s|ding)?) (?:the |all |any |every |each |both |old |older |stale |unused |obsolete |inactive |existing |previous |outdated |duplicate |orphaned |our |its |this |these |those |that |it\\b|them\\b|a |an |\\d)",
+      "\\b(?:remov(?:e|es|ing)|clear(?:s|ing)?|discard(?:s|ing)?|throw(?:s|ing)? away|get(?:s|ting)? rid of) (?:the |all |any |every |old |older |stale |unused |inactive |existing |previous |outdated |its |our |this |these |those |that )?(?:\\w+ ){0,2}?(?:data|records?|databases?|backups?|history|accounts?|uploads?|urls?|web address(?:es)?|posts?|releases?|branch(?:es)?|repositor(?:y|ies)|notes|entries)\\b(?! (?:button|tab|page|card|icon|menu|link|section|panel|field|screen|view|dialog|setting|label|header|footer|filter|toggle)s?\\b)"
     ]
   }
 }

@@ -1,7 +1,7 @@
 // What a factory question offers and what its manager recommends, read from the question's own text with plain
 // rules (no model): the options, the recommendation, and the one option the factory takes for one of its own
-// questions (only a question whose answer would spend money, publish or send to other people, or irreversibly delete
-// people's data stops anything; see severity.mjs).
+// questions (only a question whose answer would spend money, publish, send something to other people or delete
+// something stops anything; see severity.mjs).
 //
 // The manager writes options two ways, both seen live on 2026-11-24:
 //   inline   "Options: (a) keep the heart; (b) use the same people icon. Recommendation: (b). Default after ..."

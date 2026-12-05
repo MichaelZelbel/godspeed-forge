@@ -22,7 +22,7 @@ Before you answer, read these files in the mission control folder:
 - `.godspeed/forge/waiting.json`: what the Forge is waiting for from the owner: the releases that wait for their go
   (each with its project and version). It may be missing, which means nothing waits. The Forge asks the owner
   nothing else: the factory answers its own questions by fixed rules, and a question whose every answer would spend
-  money, publish or delete something stays on the project's "Owner decisions needed" issue on GitHub, where the
+  money, publish, send something to other people or delete something stays on the project's "Owner decisions needed" issue on GitHub, where the
   owner answers it with a comment that starts "Owner decision" and names the question.
 - `.godspeed/forge/projects/*.json`: one file for each project set up with the Forge, named
   `<owner>--<repository>.json`. Each holds the facts a plan is made from and where the project stands: the newest

@@ -1,7 +1,7 @@
 // node driver/test/steps/test-question-rules.mjs
-// test cases: 6
+// test cases: 7
 // The plain rules the factory answers its own questions by (since 2026-11-28 nothing pages the owner): severity.mjs and
-// page-words.json say what an answer would spend, publish or delete, choices.mjs which option is taken. No model anywhere.
+// page-words.json say what an answer would spend, publish, send to other people or delete, choices.mjs which option is taken. No model anywhere.
 import { testCase } from "../../../test/cases.mjs";
 import fs from "node:fs"; import path from "node:path"; import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -83,6 +83,24 @@ testCase("nothing pages (2026-11-28): a recommendation that spends, publishes or
   const ask = severityOf({ heading: "querino.ai is still on an old build: publish what `main` holds (only you can)", body: "It needs your go." });
   assert.equal(ask.page, false); assert.equal(ask.pick.how, "held", "with nothing to pick from, a question that asks to publish is held");
   assert.equal(categoryOf("raise the limit").category, "money");
+}
+
+testCase("as the book says: an answer that sends something to other people or deletes something is never taken, while what the product lets its own users do is product behaviour");
+{
+  assert.match(WORDS.delete.why, /delete something/);
+  for (const s of ["delete the old URL", "remove the old web address", "wipe the database", "drop the users table", "purge stale backups", "delete it"])
+    assert.equal((categoryOf(s) || {}).category, "delete", `"${s}" deletes something`);
+  for (const s of ["email the maintainer", "contact support", "report it upstream", "open an issue upstream", "send a pull request to the upstream project", "ask the maintainers", "write to the vendor"])
+    assert.equal((categoryOf(s) || {}).category, "publish", `"${s}" sends something to other people`);
+  for (const s of ["users can delete their notes", "let people invite a friend", "add a delete button", "soft-delete the note", "do not delete the old URL", "the person then cannot delete their own data", "notify the user", "email the owner", "send an email to the owner", "remove the history tab", "remove the extra padding", "clear the cache"])
+    assert.equal(categoryOf(s), null, `"${s}" is not the factory deleting or sending`);
+  const sev = body => severityOf({ heading: "Old recipes", body });
+  const url = sev("Options: (a) delete the old URL; (b) keep the old URL and send it on to the new page. Recommendation: (a).");
+  assert.equal(url.pick.how, "safe choice"); assert.equal(url.pick.label, "b");
+  const mail = sev("Options: (a) email the maintainer about the bug; (b) work around it here. Recommendation: (a).");
+  assert.equal(mail.pick.how, "safe choice"); assert.equal(mail.pick.label, "b");
+  const both = sev("Options: (a) delete the old pages; (b) email the maintainer. Recommendation: (a).");
+  assert.equal(both.pick.how, "held", "every answer deletes or sends: the item waits");
 }
 
 testCase("the rule is plain code: severity.mjs and choices.mjs start no program and ask no model");

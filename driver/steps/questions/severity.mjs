@@ -2,8 +2,8 @@
 // owner, since 2026-11-28 (the first owner: "I just want a harness that takes care of all questions. Full stop."). An
 // option whose action would itself
 //   money    spend money or raise a spending limit, subscription or paid plan,
-//   publish  publish, go live, post publicly or send anything to people other than the owner,
-//   delete   irreversibly delete people's data or accounts,
+//   publish  publish, go live, post publicly or send something to people other than the owner,
+//   delete   delete something,
 // is never taken: the first option that is none of them is (a "safe choice"), and when there is none the item is held
 // (it stays parked). Everything else is decided at once with the manager's recommendation, or with none, the most
 // reversible option.
@@ -21,7 +21,10 @@ export const CATEGORIES = Object.keys(WORDS).filter(k => !k.startsWith("_"));
 const compiled = Object.fromEntries(CATEGORIES.map(c => [c, WORDS[c].patterns.map(p => new RegExp(p, "gi"))]));
 // a negation right before the words turns them around ("do not publish it yet", "without spending money"); only a
 // tight one counts, a few words at most, so a "no" earlier in the sentence never hides an action that pages
-const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop)\s+(?:\w+\s+){0,2}$/i;
+const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop)\s+(?:\w+\s+){0,2}$/i;
+// something the product lets its own users do is how the product behaves, not an act of the factory ("users can delete
+// their notes", "let people invite a friend"): only the words right before the action count
+const PRODUCT = /\b(?:(?:users?|people|persons?|members?|customers?|visitors?|clients?|accounts?|they|everyone|anyone)\s+(?:\w+\s+)?(?:can|could|may|might|will be able to|are able to|is able to)(?:\s+(?:still|also|now|then|only|always))?|(?:lets?|letting|allows?|allowing|enables?|enabling)\s+(?:the\s+|a\s+|each\s+|every\s+|its\s+|their\s+)?(?:users?|people|persons?|person|members?|customers?|visitors?|clients?|owners?|them|everyone|anyone)(?:\s+to)?)\s+$/i;
 
 // -> {category, why, matched} for the first category a text hits, else null
 export function categoryOf(text) {
@@ -29,7 +32,8 @@ export function categoryOf(text) {
   for (const c of CATEGORIES) for (const re of compiled[c]) {
     re.lastIndex = 0;
     for (let m; (m = re.exec(t));) {
-      if (!NEGATED.test(t.slice(Math.max(0, m.index - 40), m.index))) return { category: c, why: WORDS[c].why, matched: m[0] };
+      const before = t.slice(Math.max(0, m.index - 60), m.index);
+      if (!NEGATED.test(before.slice(-40)) && !PRODUCT.test(before)) return { category: c, why: WORDS[c].why, matched: m[0] };
       if (!m[0].length) re.lastIndex++;
     }
   }

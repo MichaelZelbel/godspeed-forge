@@ -49,11 +49,11 @@ const cleanHeading = h => String(h).replace(/\s*\((?:[^()]*#\d+[^()]*|new \d{4}-
 const ownerWords = owner => (!owner || owner === "the owner" ? { who: "the owner", his: "the owner's" } : { who: owner, his: `${owner}'s` });
 export const decisionHeading = owner => `${DECISION_PREFIX}${ownerWords(owner).his} standing instruction: the Forge's fixed rules for the factory's questions)`;
 const HOW_WHY = {
-  recommended: ({ who }) => `it is the manager's recommendation, and taking it spends no money, publishes or sends nothing to anyone else and deletes nobody's data, so the factory takes it at once instead of stopping to ask ${who}.`,
+  recommended: ({ who }) => `it is the manager's recommendation, and taking it spends no money, publishes nothing, sends nothing to other people and deletes nothing, so the factory takes it at once instead of stopping to ask ${who}.`,
   "keeps the mission": ({ his }) => `the recommended option would change the project's mission, which the factory never does on ${his} behalf; this option keeps the mission as it is.`,
   "most reversible": () => "the question gives no recommendation, and this is the option that is easiest to undo.",
-  "safe choice": ({ his }) => `the recommended option would spend money, publish or delete, which the factory never does on ${his} behalf; this option does none of that.`,
-  held: ({ his }) => `every way forward would spend money, publish or delete, which the factory never does on ${his} behalf, so the item stays parked.`,
+  "safe choice": ({ his }) => `the recommended option would spend money, publish, send something to other people or delete something, which the factory never does on ${his} behalf; this option does none of that.`,
+  held: ({ his }) => `every way forward would spend money, publish, send something to other people or delete something, which the factory never does on ${his} behalf, so the item stays parked.`,
   "nothing to choose": () => "the question offers nothing to choose from, so the factory takes no answer by itself and the item stays parked.",
 };
 export const HELD_TEXT = "Held: the factory spends, publishes and deletes nothing here, so the item stays parked.";

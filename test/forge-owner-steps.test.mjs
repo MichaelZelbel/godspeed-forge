@@ -157,8 +157,8 @@ testCase('a recommendation that spends money is never taken, the first harmless 
   const w = gh.S.calls.length, n = bridge.sent.length;
   assert.equal((await questionsStep.run(ctxFor([{ repository: MONEY }]))).ok, true);
   const comments = num => (gh.repo(MONEY).comments[String(num)] || []).map(c => c.body);
-  assert.match(comments(1)[0], /: option \(b\): Stay on the free plan\.\nWhy: the recommended option would spend money, publish or delete/);
-  assert.match(comments(2)[0], /: Held: the factory spends, publishes and deletes nothing here, so the item stays parked\.\nWhy: every way forward would spend money, publish or delete/);
+  assert.match(comments(1)[0], /: option \(b\): Stay on the free plan\.\nWhy: the recommended option would spend money, publish, send something to other people or delete something/);
+  assert.match(comments(2)[0], /: Held: the factory spends, publishes and deletes nothing here, so the item stays parked\.\nWhy: every way forward would spend money, publish, send something to other people or delete something/);
   assert.equal(comments(3).length, 2, 'both questions on the third item are answered there');
   const deletes = writesSince(w).filter(c => c.method === 'DELETE').map(c => c.path);
   assert.deepEqual(deletes, ['/repos/acme/money/issues/1/labels/needs-owner'], 'the held item and the item a held question still names stay parked');
