@@ -1668,7 +1668,7 @@ test("issue #155, today's case: the run's jobs answer 502, so its failed jobs ar
   const summarising = w.stopSeenDuring.filter(([n]) => ["jobs", "checks", "file", "staging-check.mjs"].includes(n));
   assert.ok(summarising.length >= 4 && summarising.every(([, s]) => s === false), `nothing that summarises or files holds the factory: ${JSON.stringify(summarising)}`);
   assert.deepEqual(w.filed.map((i) => i.title), [`Nightly scenario failed: ${JOB}`], "filed by name; the job #1105 names is not filed again, the summary job never");
-  assert.deepEqual(w.filed[0].labels, ["bug", "scenario-failure", "archon-triage"], "labelled as main's nightly files a failed everyday scenario");
+  assert.deepEqual(w.filed[0].labels, ["bug", "scenario-failure", "archon-triage", "priority"], "labelled as main's nightly files a failed everyday scenario, plus the approved mark: it holds back the approved release");
   assert.match(w.filed[0].body, /The everyday scenario "two computers move reminders" failed on the candidate of 2\.0\.0-beta\.25 \(u\)/);
   assert.match(w.filed[0].body, /Its log could not be read when this was filed/);
   assert.ok(A.namesJob(w.filed[0], JOB) && A.namesJob(ISSUE_1105, FIRST_DAY) && !A.namesJob(ISSUE_1105, JOB));

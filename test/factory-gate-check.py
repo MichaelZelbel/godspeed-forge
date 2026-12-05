@@ -26,7 +26,8 @@ script.write_text("// stand-in launch gate\n")
     {"binding": {"launch": {"workflowName": "archon-loop", "inputs": {"merge": "auto"}}, "capacity": 1}}))
 (root / ".factory/schedule.json").write_text(json.dumps({"workflow": "archon-loop", "idle_pick_minutes": 0}))
 
-world = {"board": None, "runs": [], "runs_fail": False, "started": []}
+world = {"board": None, "runs": [], "runs_fail": False, "started": [],
+         "marked": {7, 8}, "pulls": {}, "marks_fail": False}
 
 
 def fake_execute(argv, cwd=None, **kwargs):
@@ -44,7 +45,14 @@ def fake_native_json(settings, src, args, cwd):
     return {"runs": list(world["runs"])}
 
 
+def fake_approved_work(cwd):
+    if world["marks_fail"]:
+        raise ValueError("gh issue list: HTTP 502")
+    return set(world["marked"]), dict(world["pulls"])
+
+
 consumer.execute, consumer.native_json = fake_execute, fake_native_json
+gate.approved_work = fake_approved_work
 consumer.shared_root = lambda r: r
 gate.gate(consumer)
 
@@ -53,8 +61,9 @@ def stamp(seconds):
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds))
 
 
-def board(*numbers, updated="2026-12-05T08:00:00Z"):
-    return {"workable": [{"kind": "issue", "number": n} for n in numbers], "claims": [], "ended": [], "updated": updated}
+def board(*numbers, pulls=(), updated="2026-12-05T08:00:00Z"):
+    items = [{"kind": "issue", "number": n} for n in numbers] + [{"kind": "pull", "number": n} for n in pulls]
+    return {"workable": items, "claims": [], "ended": [], "updated": updated}
 
 
 def tick():
@@ -90,6 +99,17 @@ world["board"] = board(7, updated="2026-12-05T09:30:00Z")
 out["comment"] = tick()
 world["board"] = board(7, 8, updated="2026-12-05T09:40:00Z")
 out["new_item"] = tick()
+world["board"] = board(9, updated="2026-12-05T09:50:00Z")
+out["unapproved"] = tick()
+world["board"] = board(9, 8, updated="2026-12-05T09:55:00Z")
+out["mixed"] = tick()
+world["board"], world["pulls"] = board(pulls=[20], updated="2026-12-05T10:00:00Z"), {20: {7}}
+out["pull_of_approved"] = tick()
+world["board"], world["pulls"] = board(pulls=[21], updated="2026-12-05T10:05:00Z"), {21: {9}}
+out["pull_of_other"] = tick()
+world["board"], world["marks_fail"] = board(7, updated="2026-12-05T10:10:00Z"), True
+out["marks_unreadable"] = tick()
+world["marks_fail"] = False
 world["started"].clear()
 consumer.execute(["archon", "workflow", "run", "archon-loop", "--input", "holdout=.factory/holdout/HOLDOUT.md",
                   "--input", "merge=auto", "--detach"], root)

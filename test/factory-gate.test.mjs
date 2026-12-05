@@ -1,7 +1,7 @@
 // The Forge's plain check (driver/factory-gate.py) runs before Cole Medin's own factory/consumer.py, which stays as his
 // installer wrote it. factory-gate-check.py drives his real code through the check with a stand-in board and stand-in
 // runs; nothing here starts a real AI or reaches the network.
-// test cases: 5
+// test cases: 6
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,6 +36,18 @@ testCase('after a lap that picked nothing, a comment starts no lap; a new workab
   assert.equal(out.comment.launched, false);
   assert.match(out.comment.said, /^No launch: the last lap found nothing to start on this same board/);
   assert.equal(out.new_item.launched, true);
+}
+
+testCase('only work an approved release marked starts a lap; anything else waits, and marks that cannot be read start nothing');
+{
+  assert.equal(out.unapproved.launched, false);
+  assert.match(out.unapproved.said, /Waiting for an approved release \(no `priority` mark\): #9\./);
+  assert.equal(out.mixed.launched, true);
+  assert.match(out.mixed.said, /^Launch: workable #8;/);
+  assert.equal(out.pull_of_approved.launched, true);
+  assert.equal(out.pull_of_other.launched, false);
+  assert.equal(out.marks_unreadable.launched, 'stopped 0');
+  assert.match(out.marks_unreadable.said, /^No launch: GitHub could not be read \(gh issue list: HTTP 502\)/);
 }
 
 testCase('a lap is never handed the hidden scenarios; a manager run keeps them');

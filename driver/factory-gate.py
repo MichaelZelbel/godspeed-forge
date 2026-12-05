@@ -3,21 +3,31 @@
 
 Each project's factory timer runs this in place of `factory/consumer.py schedule fire` (a systemd drop-in the Forge
 writes beside his unit). It loads his consumer.py exactly as his installer wrote it and runs his own command, with
-three differences, all in what his code is shown and none in his file:
-- GitHub could not be read (the job board or the run list): the tick ends and no lap starts, where his would start one;
+four differences, all in what his code is shown and none in his file:
+- only approved work counts: an open issue counts only when it carries the `priority` mark that an approved
+  release puts on its items, and a pull request only when it is the work for such an issue. Anything else waits
+  for the owner. On a public repository anyone can open an issue, and only people the owner let in can mark one;
+- GitHub could not be read (the job board, the run list or the marks): the tick ends and no lap starts, where his
+  would start one;
 - the board's newest-change time is left out, so a comment alone never starts another lap after one that found nothing;
 - a lap is never handed the hidden scenarios (an `--input holdout=...`): they run once per release candidate.
 His hourly idle lap is off through the project's schedule (idle_pick_minutes 0), which the Forge writes.
-Nothing here starts an AI: only his code starts a lap, and only when the board shows approved work.
+Nothing here starts an AI or judges anything: only his code starts a lap, and only when the board shows approved work.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 LAP = "archon-loop"
+APPROVED = "priority"  # the mark an approved release puts on its items (the Forge's release step and keep-main-green)
+# A pull request is the work for the issues it closes or references, as Cole Medin's board reads it.
+LINKS = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|relates? to|references?)\s+#(\d+)", re.I)
 
 
 def no_launch(why: str) -> None:
@@ -44,6 +54,39 @@ def without_holdout(argv: list) -> list:
     return out
 
 
+def gh_json(args: list, cwd) -> list:
+    result = subprocess.run([shutil.which("gh") or "gh", *args], cwd=cwd, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=120)
+    if result.returncode:
+        raise ValueError(result.stderr or result.stdout or f"gh exited {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def approved_work(cwd) -> tuple:
+    """The open issues that carry the approved mark, and the issues each open pull request is the work for."""
+    marked = gh_json(["issue", "list", "--state", "open", "--label", APPROVED, "--limit", "500", "--json", "number"], cwd)
+    pulls = gh_json(["pr", "list", "--state", "open", "--limit", "200", "--json", "number,body"], cwd)
+    return ({int(i["number"]) for i in marked},
+            {int(p["number"]): {int(n) for n in LINKS.findall(p.get("body") or "")} for p in pulls})
+
+
+def only_approved(board: dict, cwd) -> None:
+    """Leaves on the board only the work an approved release marked; says once per tick what waits for the owner."""
+    try:
+        marked, pulls = approved_work(cwd)
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as error:
+        no_launch(str(error))
+    keep, waits = [], []
+    for item in board.get("workable") or []:
+        number = int(item.get("number", 0))
+        ok = number in marked if item.get("kind") == "issue" else bool(pulls.get(number, set()) & marked)
+        (keep if ok else waits).append(item)
+    if waits:
+        print("Waiting for an approved release (no `priority` mark): "
+              + ", ".join(f"#{item.get('number')}" for item in waits) + ".", flush=True)
+    board["workable"] = keep
+
+
 def load(consumer_path: Path):
     sys.path.insert(0, str(consumer_path.parent))
     spec = importlib.util.spec_from_file_location("consumer", consumer_path)
@@ -67,8 +110,10 @@ def gate(consumer) -> None:
                 board = json.loads(lines[-1])
             except (IndexError, ValueError):
                 no_launch("the job board gave no answer")
-            if isinstance(board, dict):
-                board.pop("updated", None)
+            if not isinstance(board, dict):
+                no_launch("the job board gave no answer")
+            board.pop("updated", None)
+            only_approved(board, args[0] if args else kwargs.get("cwd"))
             result.stdout = "\n".join(lines[:-1] + [json.dumps(board)]) + "\n"
         return result
 

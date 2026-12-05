@@ -29,14 +29,14 @@ The Forge gives anyone who has Godspeed and a GitHub project a whole development
 The Forge does not contain Cole Medin's factory and never changes it. His repository carries no
 license, so his code is not ours to hand out. The Forge installs his factory from his own repository
 at one pinned revision, the way his README asks a coding agent to, and everything the Forge adds
-(planning, deciding the factory's questions, staging, the go and take-back) sits beside it. Each project's five-minute timer first runs the Forge's own plain check (`driver/factory-gate.py`), which loads his `factory/consumer.py` exactly as his installer wrote it: when GitHub cannot be read, after a mere comment on a board that already gave a lap nothing to do, or with the hidden tests for a lap, it lets no lap start; otherwise his code decides. Every install and update sets this up for every project, so every Forge server runs the same factory.
+(planning, deciding the factory's questions, staging, the go and take-back) sits beside it. Each project's five-minute timer first runs the Forge's own plain check (`driver/factory-gate.py`), which loads his `factory/consumer.py` exactly as his installer wrote it: it shows his code only the work an approved release marked `priority`, and when GitHub cannot be read, after a mere comment on a board that already gave a lap nothing to do, or with the hidden tests for a lap, it lets no lap start; otherwise his code decides. Every install and update sets this up for every project, so every Forge server runs the same factory.
 
 The Forge installs Cole Medin's AI software factory with his installer. The Archon code it runs comes from
 [a public copy of his](https://github.com/MichaelZelbel/Archon), under his MIT license with his name: his
 version `1cfb8fc5` plus five changes. Building runs on the medium tier. A comment headed `Manager decision
 (Mission Control, not Michael)` carries the owner's authority for technical matters only, and one headed `Manager
 decision (Mission Control, on Michael's standing instruction` settles product, scope, look and feel and behaviour too. What the loop finds
-beyond its own job goes as one `Found:` comment onto a `found-list` issue instead of a new issue each. The tickets of an approved release (labelled `priority`) are worked first, and the next item is chosen in code, not by an AI reading a prompt. See the
+beyond its own job goes as one `Found:` comment onto a `found-list` issue instead of a new issue each. Only the tickets of an approved release (labelled `priority`) start work; anything else waits for you, so on a public repository a stranger's issue never starts an AI. The next item is chosen in code, not by an AI reading a prompt. See the
 [difference](https://github.com/MichaelZelbel/Archon/compare/1cfb8fc541580fe5edf15e9a504b572bc9bb45bb...ddc9835236f9aa1b04daa45ac3ea812d63484723).
 
 ## Status
