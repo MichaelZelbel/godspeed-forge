@@ -108,12 +108,16 @@ test("over a Forge 0.3: its AI runs are stopped, the dead-man, the keeper and it
   fs.mkdirSync(path.join(keeper, "previous"), { recursive: true });
   for (const n of ["keeper.mjs", "deadman.mjs", "HOLD"]) fs.writeFileSync(path.join(keeper, n), "old\n");
   fs.writeFileSync(path.join(s.settingsDir, "driver.env"), "FD_REPO=owner/repository\n");
-  s.transient = ["factory-helper-ops-1.service", "factory-act-3.service", "factory-repair-1.service", "forge-step-plan.service", "forge-step-questions.service", "forge-step-stage.service"];
+  fs.writeFileSync(path.join(s.unitsDir, "factory-driver.service"), "[Service]\nExecStart=/usr/bin/node /usr/lib/driver/driver.mjs\n");
+  s.transient = ["factory-helper-ops-1.service", "factory-act-3.service", "factory-repair-1.service", "forge-step-plan.service", "forge-step-questions.service", "forge-step-stage.service", "forge-step-owner-questions.service"];
   for (const f of RETIRED_WATCHER.files) s.contents[f] = `sha-of-${path.basename(f)}`;
   for (const v of RETIRED_WATCHER.variables) s.variables.add(v);
   const lines = await installDriver({ source, settingsDir: s.settingsDir, deps: s.deps });
   for (const u of ["factory-helper-ops-1.service", "factory-act-3.service", "factory-repair-1.service", "forge-step-plan.service", "forge-step-questions.service"]) assert.ok(s.calls.includes(`systemctl stop ${u}`), `${u} is stopped`);
   assert.ok(!s.calls.includes("systemctl stop forge-step-stage.service"), "a step that is still part of the driver is left running");
+  const halt = s.calls.indexOf("systemctl stop factory-driver.timer factory-driver.service");
+  assert.ok(halt >= 0 && halt < s.calls.findIndex(c => c.startsWith("systemctl list-units")), "the old driver stops before its runs are looked for, so no round of it starts another");
+  assert.ok(s.calls.includes("systemctl stop forge-step-owner-questions.service"), "a run of the old owner-questions step, which could ask an AI, is stopped; the next round starts the new one");
   for (const u of RETIRED_UNITS) { assert.ok(s.calls.includes(`systemctl disable --now ${u}`), u); assert.equal(fs.existsSync(path.join(s.unitsDir, u)), false, `${u} is removed`); }
   assert.equal(fs.existsSync(path.join(s.unitsDir, RETIRED_DROP_IN)), false, "the keeper's hook on the driver is removed");
   assert.equal(fs.existsSync(path.join(s.unitsDir, path.dirname(RETIRED_DROP_IN))), false, "and its folder, now empty");
@@ -125,7 +129,7 @@ test("over a Forge 0.3: its AI runs are stopped, the dead-man, the keeper and it
   for (const v of RETIRED_WATCHER.variables) assert.ok(s.calls.includes(`gh variable delete ${v} --repo owner/records`), v);
   assert.ok(s.calls.indexOf("systemctl disable --now factory-deadman.timer") < s.calls.indexOf("systemctl enable --now factory-driver.timer"), "the old parts go before the driver's timer is on");
   const said = lines.join(" | ");
-  assert.match(said, /Stopped 5 run\(s\) an older driver had started/);
+  assert.match(said, /Stopped 6 run\(s\) an older driver had started/);
   assert.match(said, /Turned off and removed what an older Forge ran beside the driver/);
   assert.match(said, /Removed the keeper's and the dead-man's files from .* \(keeper\.mjs, deadman\.mjs, HOLD, last-good, previous\) and the folder\./);
   assert.match(said, /Took the outside watcher out of owner\/records/);
@@ -219,6 +223,10 @@ test("installing again is an upgrade: what is no longer part of the driver is re
   assert.equal(fs.existsSync(path.join(driverDir, "onduty.mjs")), false); assert.equal(fs.existsSync(path.join(driverDir, "briefs", "ops.md")), false);
   assert.equal(sha(path.join(driverDir, "driver.mjs")), sha(path.join(source, "driver.mjs")));
   assert.ok(lines.some(l => /removed 2 that are no longer part of it/.test(l)));
+  // an upgrade that stops half way leaves the driver's timer as it was
+  s.calls.length = 0; s.failing = [/daemon-reload/];
+  assert.match(await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps })), /did not reload/);
+  assert.ok(s.calls.indexOf("systemctl stop factory-driver.timer factory-driver.service") < s.calls.indexOf("systemctl start factory-driver.timer"), s.calls.join(" | "));
 });
 
 test("the command: `driver install` says the plain sentence a stop gives; a wrong word prints the usage; a good install is 0", async () => {

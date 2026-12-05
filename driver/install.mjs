@@ -45,6 +45,11 @@ export const driverFiles = source => listFiles(source).filter(shipped);
 export const RETIRED_UNITS = ["factory-deadman.timer", "factory-deadman.service", "factory-driver-keeper.service", "factory-driver-rollback.service", "factory-driver-repair.service", "godspeed-forge-watch-keep.timer", "godspeed-forge-watch-keep.service"];
 export const RETIRED_DROP_IN = "factory-driver.service.d/keeper.conf";
 export const RETIRED_RUNS = ["factory-helper-*", "factory-act-*", "factory-repair-*", "forge-step-plan.service", "forge-step-questions.service", "forge-step-question-check.service", "forge-step-test-machine.service"];
+// A run of a step that stays, stopped on an upgrade because its older code could ask an AI (the owner-questions step of
+// 0.3.x asked Claude or Codex); the next round starts it again with the new code, and it carries on where it stopped.
+export const OLD_CODE_RUNS = ["forge-step-owner-questions.service"];
+// Whether a driver was installed here before: its unit is there (read before the install writes the new one).
+const hadDriver = D => fs.existsSync(path.join(D.unitsDir, "factory-driver.service"));
 // In server.keeper_dir: the keeper's and the dead-man's programs, the copies of earlier driver sets the keeper kept, the HOLD note.
 export const RETIRED_KEEPER_FILES = ["keeper.mjs", "deadman.mjs", "HOLD", "last-good", "previous", "incoming-previous", "rolled-back"];
 // In notices.watch_repo: the outside watcher's workflows and program, and its repository variables.
@@ -84,9 +89,10 @@ export function renderUnits(source, loaded, driverDir = loaded.get("server.drive
 export function retireOld(loaded, D = realDeps) {
   const g = loaded.get, say = [];
   // the transient AI runs first, so nothing of theirs goes on while the rest is taken away
-  const ls = D.run("systemctl", ["list-units", "--all", "--plain", "--no-legend", "--no-pager", ...RETIRED_RUNS]);
-  // only the retired names: a step that is still part of the driver (forge-step-stage, ...) is never stopped here
-  const retired = n => /\.(service|scope)$/.test(n) && RETIRED_RUNS.some(p => (p.endsWith("*") ? n.startsWith(p.slice(0, -1)) : n === p));
+  const names = [...RETIRED_RUNS, ...(hadDriver(D) ? OLD_CODE_RUNS : [])];
+  const ls = D.run("systemctl", ["list-units", "--all", "--plain", "--no-legend", "--no-pager", ...names]);
+  // only these names: a step that is still part of the driver and asks no AI (forge-step-stage, ...) is never stopped here
+  const retired = n => /\.(service|scope)$/.test(n) && names.some(p => (p.endsWith("*") ? n.startsWith(p.slice(0, -1)) : n === p));
   const running = ls.status === 0 ? [...new Set(String(ls.stdout || "").split("\n").map(l => l.trim().split(/\s+/)[0]).filter(n => n && retired(n)))] : [];
   const stopped = [], notStopped = [];
   for (const u of running) { const r = D.run("systemctl", ["stop", u]); (r.status === 0 ? stopped : notStopped).push(u); }
@@ -199,7 +205,16 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   if (within(src, driverDir) || within(driverDir, src)) throw new InstallStop(`server.driver_dir (${driverDir}) must not be the add-on's own folder or inside it, or the add-on inside it. Choose another folder in the settings. Nothing was changed.`);
   const keeperDir = g("server.keeper_dir");
   if (keeperDir && (within(path.resolve(keeperDir), driverDir) || within(path.resolve(keeperDir), src))) throw new InstallStop(`server.keeper_dir (${keeperDir}) holds the driver or the add-on; an older Forge's keeper never lived there. Correct the settings. Nothing was changed.`);
-  // 2. what an older Forge left
+  // 2. what an older Forge left. On an upgrade the old driver stops first, its timer and a round under way, so no round
+  // of it starts anything while the rest is taken away; its timer comes on again below, or as it was when the install
+  // stops.
+  let timerWasOn = false;
+  if (hadDriver(D)) {
+    timerWasOn = D.run("systemctl", ["is-active", "--quiet", "factory-driver.timer"]).status === 0;
+    const halted = D.run("systemctl", ["stop", "factory-driver.timer", "factory-driver.service"]);
+    if (halted.status !== 0 && !gone(halted)) say.push(`The older driver could not be stopped before its parts were taken away (${firstError(halted)}).`);
+  }
+  const asItWas = () => { if (timerWasOn) D.run("systemctl", ["start", "factory-driver.timer"]); };
   say.push(...retireOld(loaded, D));
   say.push(...questionsMoveOver(loaded));
   // 3. the driver's files
@@ -220,10 +235,10 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   for (const f of files) { try { if (sha(path.join(src, f)) !== sha(path.join(driverDir, f))) wrong.push(f); } catch { wrong.push(f); } }
   for (const [name, text] of Object.entries(units)) { if (fs.readFileSync(path.join(D.unitsDir, name), "utf8") !== text) wrong.push(name); }
   const putBack = () => { for (const [name, text] of Object.entries(previous)) { const to = path.join(D.unitsDir, name); if (text === null) fs.rmSync(to, { force: true }); else fs.writeFileSync(to, text); } };
-  if (wrong.length) { putBack(); throw new InstallStop(`The installed files differ from the add-on's: ${wrong.slice(0, 5).join(", ")}${wrong.length > 5 ? ` and ${wrong.length - 5} more` : ""}. The install failed and the previous units are back.`); }
+  if (wrong.length) { putBack(); asItWas(); throw new InstallStop(`The installed files differ from the add-on's: ${wrong.slice(0, 5).join(", ")}${wrong.length > 5 ? ` and ${wrong.length - 5} more` : ""}. The install failed and the previous units are back.`); }
   say.push("Checked every installed file against the add-on's.");
   const reload = D.run("systemctl", ["daemon-reload"]);
-  if (reload.status !== 0) { putBack(); throw new InstallStop(`systemd did not reload its units: ${firstError(reload)}. The previous units are back.`); }
+  if (reload.status !== 0) { putBack(); asItWas(); throw new InstallStop(`systemd did not reload its units: ${firstError(reload)}. The previous units are back.`); }
   const on = D.run("systemctl", ["enable", "--now", "factory-driver.timer"]);
   if (on.status !== 0) throw new InstallStop(`factory-driver.timer could not be turned on: ${firstError(on)}`);
   say.push("Wrote the driver's unit and turned on its timer: one plain round every five minutes.");

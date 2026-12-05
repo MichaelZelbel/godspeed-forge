@@ -157,9 +157,10 @@ async function lookAt(ctx, state, project, access, now) {
     // the journal is the record of what was decided for the owner: unwritten, the decision is not recorded and the next run
     // (which finds it on every item and posts nothing) writes it then
     if (!journal(ctx, { t: "decision", at, repo: repository, question: q.heading, key: q.key, how: d.how, choice: String(d.choice).slice(0, 400), targets, by: "the owner-questions step" })) { said.push(`"${q.heading}" is posted, but the driver's journal could not be written; it is recorded next run`); continue; }
-    // a decision found on GitHub, not posted now, had its park lifted (or not) by the run that posted it: never lifted again,
-    // so an item the loop parked again later for another reason stays parked
-    done.set(q.key, { status: d.held ? "held" : "decided", items, decided: { at, how: d.how, choice: String(d.choice).slice(0, 400), targets, posted: posted > 0, lifted: d.held || !posted ? at : null } });
+    // a decision found on GitHub but not in the record comes from a run that stopped after posting it, before the record
+    // and the park's lifting (or from a lost record): its park is lifted now. An item the loop parked again for another
+    // reason has a new open question naming it, which keeps it parked (holding, below).
+    done.set(q.key, { status: d.held ? "held" : "decided", items, decided: { at, how: d.how, choice: String(d.choice).slice(0, 400), targets, posted: posted > 0, lifted: d.held ? at : null } });
     said.push(`${d.held ? "held" : "decided"} "${q.heading}" (${d.how}${already ? `, already on ${already} of its items` : ""})`);
   }
   if (ctx.dry) return said;

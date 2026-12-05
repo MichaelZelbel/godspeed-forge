@@ -23,8 +23,11 @@ const compiled = Object.fromEntries(CATEGORIES.map(c => [c, WORDS[c].patterns.ma
 // tight one counts, a few words at most, so a "no" earlier in the sentence never hides an action that pages
 const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop)\s+(?:\w+\s+){0,2}$/i;
 // something the product lets its own users do is how the product behaves, not an act of the factory ("users can delete
-// their notes", "let people invite a friend"): only the words right before the action count
-const PRODUCT = /\b(?:(?:users?|people|persons?|members?|customers?|visitors?|clients?|accounts?|they|everyone|anyone)\s+(?:\w+\s+)?(?:can|could|may|might|will be able to|are able to|is able to)(?:\s+(?:still|also|now|then|only|always))?|(?:lets?|letting|allows?|allowing|enables?|enabling)\s+(?:the\s+|a\s+|each\s+|every\s+|its\s+|their\s+)?(?:users?|people|persons?|person|members?|customers?|visitors?|clients?|owners?|them|everyone|anyone)(?:\s+to)?)\s+$/i;
+// their notes", "a closed person can still read their messages and delete their account", "let people invite a friend"):
+// only the words right before the action count
+const WHO = "(?:users?|people|persons?|members?|customers?|visitors?|clients?|accounts?|they|you|everyone|anyone)";
+const MAY = "(?:can|could|may|might|be able to|will be able to|are able to|is able to)(?:\\s+(?:still|also|now|then|only|always))?";
+const PRODUCT = new RegExp(`\\b(?:${WHO}\\s+(?:\\w+\\s+)?${MAY}(?:\\s+(?:[\\w']+\\s+){1,4}(?:and|or))?|(?:lets?|letting|allows?|allowing|enables?|enabling)\\s+(?:the\\s+|a\\s+|each\\s+|every\\s+|its\\s+|their\\s+)?(?:${WHO.slice(3, -1)}|person|owners?|them)(?:\\s+to)?)\\s+$`, "i");
 
 // -> {category, why, matched} for the first category a text hits, else null
 export function categoryOf(text) {

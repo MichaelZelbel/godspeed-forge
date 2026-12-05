@@ -88,11 +88,11 @@ testCase("nothing pages (2026-11-28): a recommendation that spends, publishes or
 testCase("as the book says: an answer that sends something to other people or deletes something is never taken, while what the product lets its own users do is product behaviour");
 {
   assert.match(WORDS.delete.why, /delete something/);
-  for (const s of ["delete the old URL", "remove the old web address", "wipe the database", "drop the users table", "purge stale backups", "delete it"])
+  for (const s of ["delete the old URL", "remove the old web address", "wipe the database", "drop the users table", "purge stale backups", "delete it", "delete backups", "delete URL", "destroy database", "wipe logs", "clear the logs"])
     assert.equal((categoryOf(s) || {}).category, "delete", `"${s}" deletes something`);
   for (const s of ["email the maintainer", "contact support", "report it upstream", "open an issue upstream", "send a pull request to the upstream project", "ask the maintainers", "write to the vendor"])
     assert.equal((categoryOf(s) || {}).category, "publish", `"${s}" sends something to other people`);
-  for (const s of ["users can delete their notes", "let people invite a friend", "add a delete button", "soft-delete the note", "do not delete the old URL", "the person then cannot delete their own data", "notify the user", "email the owner", "send an email to the owner", "remove the history tab", "remove the extra padding", "clear the cache"])
+  for (const s of ["users can delete their notes", "let people invite a friend", "add a delete button", "soft-delete the note", "do not delete the old URL", "the person then cannot delete their own data", "notify the user", "email the owner", "send an email to the owner", "remove the history tab", "remove the extra padding", "clear the cache", "a closed person can still read their messages and delete their account", "should people be able to delete their account", "the delete button", "(Delete, Back, Save)", "delete is slow"])
     assert.equal(categoryOf(s), null, `"${s}" is not the factory deleting or sending`);
   const sev = body => severityOf({ heading: "Old recipes", body });
   const url = sev("Options: (a) delete the old URL; (b) keep the old URL and send it on to the new page. Recommendation: (a).");

@@ -140,6 +140,17 @@ testCase('running the step again posts nothing, and a decision already on the it
   const rec = readQuestions(state).questions.find(x => x.repository === HALF);
   assert.equal(rec.status, 'decided');
   assert.equal(rec.decided.posted, false);
+  // a run that stopped after posting, before needs-owner came off: the next run takes it off and posts nothing
+  const STOPPED = 'acme/stopped-run';
+  const sApps = setUpProject(state, gh, STOPPED);
+  gh.issue(STOPPED, { title: 'The tour', labels: ['needs-owner'] });
+  const sBody = '### 1. Should the tour start by itself? (#1)\nWhen you open the app, nothing starts.\n- (a) Start it.\n- (b) Wait for a tap.\n\nRecommendation: (b).\n';
+  gh.issue(STOPPED, { title: 'Owner decisions needed', body: sBody, user: { login: `${sApps.builder.slug}[bot]`, type: 'Bot' } });
+  const [sq] = parseQuestions(sBody);
+  gh.repo(STOPPED).comments['1'] = [{ id: 78, body: `${questionsStep.decisionHeading()} on the question "${sq.heading}": wait for a tap.\n${questionsStep.decisionMarker(sq.key)}`, user: { login: `${sApps.builder.slug}[bot]` } }];
+  const w3 = gh.S.calls.length;
+  assert.equal((await questionsStep.run(ctxFor([{ repository: STOPPED }]))).ok, true);
+  assert.deepEqual(writesSince(w3).map(c => `${c.method} ${c.path}`), [`DELETE /repos/${STOPPED}/issues/1/labels/needs-owner`], 'the park comes off, and the decision is not posted again');
 }
 
 testCase('a recommendation that spends money is never taken, the first harmless option is; when every option would, the item is held and stays parked; needs-owner comes off only an item no open question still holds');
