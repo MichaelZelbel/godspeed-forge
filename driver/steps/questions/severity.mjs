@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { pickOption, parseOptions, changesMission } from "./choices.mjs";
+import { pickOption, parseOptions } from "./choices.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const WORDS = JSON.parse(fs.readFileSync(path.join(HERE, "page-words.json"), "utf8"));
@@ -21,7 +21,8 @@ export const CATEGORIES = Object.keys(WORDS).filter(k => !k.startsWith("_"));
 const compiled = Object.fromEntries(CATEGORIES.map(c => [c, WORDS[c].patterns.map(p => new RegExp(p, "gi"))]));
 // a negation right before the words turns them around ("do not publish it yet", "without spending money"); only a
 // tight one counts, a few words at most, so a "no" earlier in the sentence never hides an action that pages
-const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop)\s+(?:\w+\s+){0,2}$/i;
+// ("Do not delay and email the maintainer" is no negation of the email: the words between never hold "and", "or", "then")
+const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop)\s+(?:(?!(?:and|or|then|but|so|also)\b)\w+\s+){0,2}$/i;
 // something the product lets its own users do is how the product behaves, not an act of the factory ("users can delete
 // their notes", "a closed person can still read their messages and delete their account", "let people invite a friend"):
 // only the words right before the action count
@@ -61,12 +62,15 @@ export function actionText(q, pick = pickOption(q)) {
 export function severityOf(q) {
   const pick = pickOption(q);
   const options = pick ? pick.options : parseOptions(q.body);
-  // inline options share their action with the sentence before "(a)" and with the heading, so those count too
+  // inline options share their action with the sentence before "(a)" and with the heading, so those count too; so does the
+  // heading for a listed option of three words or fewer, which only answers it ("Who should we email?": "Alice")
   const stem = options.length && options[0].stem !== undefined ? `${q.heading} ${options[0].stem} ` : "";
-  if (pick && !pick.labelUnresolved && !categoryOf(stem + actionText(q, pick))) return { page: false, pick };
-  const safe = (pick || !options.length) && options.find(o => o !== (pick && pick.option) && !categoryOf(stem + o.text) && !changesMission(o.text)); // never the rejected pick, never a mission change
+  const heading = `${String(q.heading || "").replace(/[?:]/g, " ")} `;
+  const before = text => stem || (String(text || "").trim().split(/\s+/).filter(Boolean).length <= 3 ? heading : "");
+  if (pick && !pick.labelUnresolved && !categoryOf(before(pick.text) + actionText(q, pick))) return { page: false, pick };
+  const safe = (pick || !options.length) && options.find(o => o !== (pick && pick.option) && !categoryOf(before(o.text) + o.text)); // never the rejected pick
   if (safe) return { page: false, pick: { how: "safe choice", label: safe.label, option: safe, text: safe.text, recommendation: pick ? pick.recommendation : "", options } };
-  if (categoryOf(pick ? stem + actionText(q, pick) : `${q.heading} ${q.body || ""}`)) {
+  if (categoryOf(pick ? before(pick.text) + actionText(q, pick) : `${q.heading} ${q.body || ""}`)) {
     return { page: false, pick: { how: "held", label: null, option: null, text: "Held: the factory spends, publishes and deletes nothing here, so the item stays parked.", recommendation: (pick && pick.recommendation) || "", options } };
   }
   return { page: false, pick };

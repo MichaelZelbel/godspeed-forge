@@ -157,6 +157,24 @@ test("what an older Forge left and cannot be taken away is said, and the install
   assert.ok(fs.existsSync(path.join(s.unitsDir, "factory-deadman.timer")), "a unit that could not be turned off is not deleted under systemd");
   assert.equal(fs.existsSync(path.join(keeper, "HOLD")), false, "the HOLD note goes");
   assert.ok(fs.existsSync(path.join(keeper, "notes.txt")), "the owner's own file stays, and so does the folder");
+  assert.equal(lines.problems.length, 3, lines.problems.join(" | "));
+  // the whole install: the driver is put in place and its timer turned on, and then the install fails, naming what is left
+  s.calls.length = 0;
+  const m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps }));
+  assert.match(m, /The driver is installed and runs, but these parts of an older Forge are still there: .*factory-deadman\.timer.*factory-act-9\.service|The driver is installed and runs, but these parts of an older Forge are still there: .*factory-act-9\.service.*factory-deadman\.timer/);
+  assert.match(m, /in owner\/records: factory-watch\.yml could not be turned off/);
+  assert.ok(s.calls.includes("systemctl enable --now factory-driver.timer"), "the new driver runs all the same");
+});
+
+test("when the driver's timer cannot be turned on, the previous units are back and its timer as it was", async () => {
+  const s = server();
+  fs.mkdirSync(s.unitsDir, { recursive: true });
+  fs.writeFileSync(path.join(s.unitsDir, "factory-driver.service"), "[Service]\nExecStart=/old\n");
+  s.failing = [/^systemctl enable --now factory-driver\.timer$/];
+  assert.match(await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps })), /could not be turned on: Access denied\. The previous units are back\./);
+  assert.equal(fs.readFileSync(path.join(s.unitsDir, "factory-driver.service"), "utf8"), "[Service]\nExecStart=/old\n");
+  assert.equal(fs.existsSync(path.join(s.unitsDir, "factory-driver.timer")), false, "a unit that was not there before is not left");
+  assert.ok(s.calls.lastIndexOf("systemctl start factory-driver.timer") > s.calls.indexOf("systemctl enable --now factory-driver.timer"), s.calls.join(" | "));
 });
 
 test("where the older questions step answered the factory's questions and the settings turned owner-questions off, the install turns it on; anywhere else the settings are left as they are", async () => {

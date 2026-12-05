@@ -77,14 +77,9 @@ export function parseRecommendation(body) {
 const UNDOABLE = /\b(keep|kept|leave|left as|as it is|as is|unchanged|wait|for now|until|do nothing|nothing changes|no change|stays?|later|follow-up|optional)\b/gi;
 const FINAL = /\b(delete|deleted|remove|removes|drop|close|closes|replace|retire|migrate|rewrite|permanent(?:ly)?|for good|cannot)\b/gi;
 const score = t => (String(t).match(UNDOABLE) || []).length - 2 * (String(t).match(FINAL) || []).length;
-// what the project is: its mission, its purpose, who it is for. An option that changes one of these is never taken for
-// him; the option that keeps it is.
-const MISSION = /\b(?:mission|purpose|audience|target (?:group|users|market)|(?:new|different|another|other) (?:kind of users|market)|who (?:it|the (?:\w+ )?(?:product|app|project|site|service)) (?:is for|serves|is meant for)|whom (?:it|the \w+) serves|what the (?:product|app|project) is|(?:serve|serves|serving|target|targets|targeting|built for|made for|meant for) (?:\w+ ){0,3}instead of)\b/i;
-const CHANGES = /\b(?:amend|amends|amendment|change|changes|changing|new|different|another|widen|widens|narrow|narrows|redefine|redefines|replace|replaces|pivot|serve|serves|serving|target|targets|targeting|instead of)\b/i;
-
 // The option the factory takes for one of its own questions.
-// -> {how: "recommended" | "keeps the mission" | "most reversible", label, option, text, recommendation} | null (nothing to pick
-// from, or only options that change the mission)
+// -> {how: "recommended" | "most reversible", label, option, text, recommendation} | null (nothing to pick from). As the book
+// says, the recommendation is what it takes; severity.mjs turns it down only when it spends, publishes, sends or deletes.
 export function pickOption(q) {
   const body = String(q.body || "");
   const options = parseOptions(body);
@@ -95,16 +90,10 @@ export function pickOption(q) {
   if (rec) {
     const opt = rec.label ? byLabel(rec.label) : null;
     const said = opt ? opt.text : rec.text;
-    // a mission change is never taken for him: the option that keeps the mission as it is
-    if (MISSION.test(said) && CHANGES.test(said)) {
-      const keep = options.filter(o => !(MISSION.test(o.text) && CHANGES.test(o.text))).sort((a, b) => score(b.text) - score(a.text))[0];
-      if (keep) return { how: "keeps the mission", label: keep.label, option: keep, text: keep.text, recommendation: rec.text, options };
-      return null; // no option keeps it: nothing is taken by rule, and the item is held
-    }
     return { how: "recommended", label: opt ? opt.label : null, option: opt || null, text: said, recommendation: rec.text, options, labelUnresolved: !!(rec.label && !opt) };
   }
-  // with no recommendation: the most reversible of the options that keep the mission; none keeps it, nothing by rule
-  const keeping = options.map((o, i) => ({ o, i, s: score(o.text) })).filter(x => !(MISSION.test(x.o.text) && CHANGES.test(x.o.text)));
+  // with no recommendation: the most reversible option
+  const keeping = options.map((o, i) => ({ o, i, s: score(o.text) }));
   if (keeping.length) {
     const best = keeping.sort((a, b) => b.s - a.s || a.i - b.i)[0].o;
     return { how: "most reversible", label: best.label, option: best, text: best.text, recommendation: "", options };
@@ -112,7 +101,6 @@ export function pickOption(q) {
   return null;
 }
 
-export const changesMission = t => MISSION.test(t) && CHANGES.test(t);
 
 // The items a question is about: the issue and pull request numbers in its heading ("(#958 / PR #990, #950 / PR #953)").
 export const itemsOf = heading => [...new Set([...String(heading || "").matchAll(/#(\d+)/g)].map(m => Number(m[1])).filter(n => n > 0))].slice(0, 6);

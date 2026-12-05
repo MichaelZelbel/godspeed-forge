@@ -3,7 +3,7 @@
 // needed" issue (the pinned manager's list, owner/questions.mjs) and decides each question it has not decided yet, at
 // once, by fixed rules in plain code (questions/severity.mjs and questions/choices.mjs; no AI, no model):
 //   - the manager's recommendation, unless taking it spends money, publishes, sends something to other people or deletes
-//     something, or changes the project's mission;
+//     something;
 //   - else the first option that does none of these (with no recommendation: the option that is easiest to undo);
 //   - when every option would, or the question offers nothing to choose from, the item waits (held): it stays parked.
 // The decision is posted once as a comment on each item the question names (on the questions issue when it names none),
@@ -50,7 +50,6 @@ const ownerWords = owner => (!owner || owner === "the owner" ? { who: "the owner
 export const decisionHeading = owner => `${DECISION_PREFIX}${ownerWords(owner).his} standing instruction: the Forge's fixed rules for the factory's questions)`;
 const HOW_WHY = {
   recommended: ({ who }) => `it is the manager's recommendation, and taking it spends no money, publishes nothing, sends nothing to other people and deletes nothing, so the factory takes it at once instead of stopping to ask ${who}.`,
-  "keeps the mission": ({ his }) => `the recommended option would change the project's mission, which the factory never does on ${his} behalf; this option keeps the mission as it is.`,
   "most reversible": () => "the question gives no recommendation, and this is the option that is easiest to undo.",
   "safe choice": ({ his }) => `the recommended option would spend money, publish, send something to other people or delete something, which the factory never does on ${his} behalf; this option does none of that.`,
   held: ({ his }) => `every way forward would spend money, publish, send something to other people or delete something, which the factory never does on ${his} behalf, so the item stays parked.`,

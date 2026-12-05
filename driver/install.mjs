@@ -85,9 +85,11 @@ export function renderUnits(source, loaded, driverDir = loaded.get("server.drive
   return Object.fromEntries(["factory-driver.service", "factory-driver.timer"].map(f => [f, fill(fs.readFileSync(path.join(dir, f), "utf8"), values)]));
 }
 
-// Step 2: what an older Forge left. -> lines said. Nothing here stops the install: what could not be taken away is said.
+// Step 2: what an older Forge left. -> lines said, with .problems: what could not be taken away. Nothing here stops the
+// install half way; the install fails at its end when anything is left (installDriver).
 export function retireOld(loaded, D = realDeps) {
-  const g = loaded.get, say = [];
+  const g = loaded.get, say = [], problems = [];
+  say.problems = problems;
   // the transient AI runs first, so nothing of theirs goes on while the rest is taken away
   const names = [...RETIRED_RUNS, ...(hadDriver(D) ? OLD_CODE_RUNS : [])];
   const ls = D.run("systemctl", ["list-units", "--all", "--plain", "--no-legend", "--no-pager", ...names]);
@@ -97,7 +99,7 @@ export function retireOld(loaded, D = realDeps) {
   const stopped = [], notStopped = [];
   for (const u of running) { const r = D.run("systemctl", ["stop", u]); (r.status === 0 ? stopped : notStopped).push(u); }
   if (stopped.length) say.push(`Stopped ${stopped.length} run(s) an older driver had started (${stopped.join(", ")}).`);
-  if (notStopped.length) say.push(`These runs of an older driver could not be stopped: ${notStopped.join(", ")}. Stop them by hand.`);
+  if (notStopped.length) { say.push(`These runs of an older driver could not be stopped: ${notStopped.join(", ")}. Stop them by hand.`); problems.push(...notStopped.map(u => `the run ${u}`)); }
   // the dead-man, the keeper and its units, and the keeper's hook on the driver
   const removed = [], notRemoved = [];
   for (const u of RETIRED_UNITS) {
@@ -116,7 +118,7 @@ export function retireOld(loaded, D = realDeps) {
     const r = D.run("systemctl", ["daemon-reload"]);
     say.push(`Turned off and removed what an older Forge ran beside the driver: ${removed.join(", ")}${r.status === 0 ? "" : ` (systemd did not reload: ${firstError(r)})`}.`);
   }
-  if (notRemoved.length) say.push(`These parts of an older Forge could not be removed: ${notRemoved.join("; ")}. Turn them off by hand.`);
+  if (notRemoved.length) { say.push(`These parts of an older Forge could not be removed: ${notRemoved.join("; ")}. Turn them off by hand.`); problems.push(...notRemoved); }
   // the keeper's folder: only what the keeper put there
   const keeperDir = g("server.keeper_dir");
   if (keeperDir && path.isAbsolute(keeperDir)) {
@@ -144,7 +146,7 @@ export function retireOld(loaded, D = realDeps) {
     }
     for (const v of RETIRED_WATCHER.variables) { const r = gh("variable", "delete", v, "--repo", repo); if (r.status !== 0 && !gone(r)) left.push(`the variable ${v} could not be removed (${firstError(r)})`); }
     if (off.length || deleted.length) say.push(`Took the outside watcher out of ${repo}${off.length ? `: turned off ${off.join(", ")}` : ""}${deleted.length ? `${off.length ? ";" : ":"} removed ${deleted.join(", ")}` : ""}.`);
-    if (left.length) say.push(`Not everything of the outside watcher could be taken out of ${repo}: ${left.join("; ")}.`);
+    if (left.length) { say.push(`Not everything of the outside watcher could be taken out of ${repo}: ${left.join("; ")}.`); problems.push(...left.map(l => `in ${repo}: ${l}`)); }
   }
   // the old environment file the keeper's and the dead-man's units read
   const envFile = path.join(loaded.dir, "driver.env");
@@ -215,7 +217,8 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
     if (halted.status !== 0 && !gone(halted)) say.push(`The older driver could not be stopped before its parts were taken away (${firstError(halted)}).`);
   }
   const asItWas = () => { if (timerWasOn) D.run("systemctl", ["start", "factory-driver.timer"]); };
-  say.push(...retireOld(loaded, D));
+  const retired = retireOld(loaded, D);
+  say.push(...retired);
   say.push(...questionsMoveOver(loaded));
   // 3. the driver's files
   const files = driverFiles(src);
@@ -240,9 +243,11 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   const reload = D.run("systemctl", ["daemon-reload"]);
   if (reload.status !== 0) { putBack(); asItWas(); throw new InstallStop(`systemd did not reload its units: ${firstError(reload)}. The previous units are back.`); }
   const on = D.run("systemctl", ["enable", "--now", "factory-driver.timer"]);
-  if (on.status !== 0) throw new InstallStop(`factory-driver.timer could not be turned on: ${firstError(on)}`);
+  if (on.status !== 0) { putBack(); D.run("systemctl", ["daemon-reload"]); asItWas(); throw new InstallStop(`factory-driver.timer could not be turned on: ${firstError(on)}. The previous units are back.`); }
   say.push("Wrote the driver's unit and turned on its timer: one plain round every five minutes.");
   // 5. no idle laps
   say.push(...noIdleLaps(loaded));
+  // what an older Forge left and could not be taken away fails the install, after the driver runs: said, never hidden
+  if (retired.problems.length) throw new InstallStop(`${say.join(String.fromCharCode(10))}${String.fromCharCode(10)}The driver is installed and runs, but these parts of an older Forge are still there: ${retired.problems.join("; ")}. Run this install again, or turn them off by hand.`);
   return say;
 }

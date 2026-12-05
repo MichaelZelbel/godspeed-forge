@@ -55,14 +55,14 @@ testCase("today's second project: 4 numbered questions, none pages (privacy word
   assert.deepEqual(second.map(q => q.number), [7, 8, 9, 10]);
   for (const q of second) assert.equal(severityOf(q).page, false, `"${q.heading}" is decided by Mission Control`);
   assert.equal(severityOf(find(second, "A closed account")).pick.option.label, "a");
-  assert.equal(severityOf(find(second, "May an assistant")).pick.option.label, "a", "the option that keeps the mission");
+  assert.equal(severityOf(find(second, "May an assistant")).pick.option.label, "a", "the recommendation");
   assert.match(severityOf(find(second, "#60")).pick.text, /privacy §6 and §8 reworded/, "privacy wording is the factory's to decide; its going live is behind the owner's release go");
 }
 
-testCase("a mission change is never taken for him, and with no recommendation the most reversible option is");
+testCase("as the book says, the recommendation is taken unless it spends, publishes, sends or deletes (a change of the project's mission too), and with no recommendation the most reversible option is");
 {
-  const mission = pickOption({ heading: "Assistants", body: "- **A.** Keep it person-only.\n- **B.** Let an assistant do it (a schema change and a mission amendment).\n\nRecommendation: **B**." });
-  assert.equal(mission.how, "keeps the mission"); assert.equal(mission.option.label, "a");
+  const mission = severityOf({ heading: "Assistants", body: "- **A.** Keep it person-only.\n- **B.** Let an assistant do it (a schema change and a mission amendment).\n\nRecommendation: **B**." });
+  assert.equal(mission.pick.how, "recommended"); assert.equal(mission.pick.option.label, "b");
   const none = pickOption({ heading: "Old notes", body: "Options: (a) delete the old notes; (b) keep them for now; (c) move them elsewhere." });
   assert.equal(none.how, "most reversible"); assert.equal(none.option.label, "b");
   assert.equal(pickOption({ heading: "Status", body: "For your information, no decision needed." }), null, "nothing to pick from: the item is held");
@@ -99,6 +99,10 @@ testCase("as the book says: an answer that sends something to other people or de
   assert.equal(url.pick.how, "safe choice"); assert.equal(url.pick.label, "b");
   const mail = sev("Options: (a) email the maintainer about the bug; (b) work around it here. Recommendation: (a).");
   assert.equal(mail.pick.how, "safe choice"); assert.equal(mail.pick.label, "b");
+  for (const s of ["Pay Alice now", "Email Alice the report", "Do not delay and email the maintainer"]) assert.ok(categoryOf(s), `"${s}" spends or sends`);
+  assert.equal(categoryOf("do not email the maintainer"), null, "a negation right before it turns it around");
+  const who = severityOf({ heading: "Who should we email?", body: "- **A.** Alice\n- **B.** the owner\n\nRecommendation: **A**." });
+  assert.equal(who.pick.how, "safe choice", "a short option answers the heading: emailing Alice is sending to another person"); assert.equal(who.pick.label, "b");
   const both = sev("Options: (a) delete the old pages; (b) email the maintainer. Recommendation: (a).");
   assert.equal(both.pick.how, "held", "every answer deletes or sends: the item waits");
 }
