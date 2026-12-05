@@ -23,8 +23,16 @@ const compiled = Object.fromEntries(CATEGORIES.map(c => [c, WORDS[c].patterns.ma
 // a negation right before the words turns them around ("do not publish it yet", "without spending money"); only a
 // tight one counts, a few words at most, so a "no" earlier in the sentence never hides an action that pages
 // ("Do not delay and email the maintainer" is no negation of the email: the words between never hold "and", "or", "then";
-// nor are "do not hesitate to email", "don't forget to delete")
-const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop)\s+(?!(?:hesitate|forget|fail|neglect|delay|wait|miss|hold off)\b)(?:(?!(?:and|or|then|but|so|also)\b)\w+\s+){0,2}$/i;
+// nor are "do not hesitate to email", "don't forget to delete", "not merely publish"). Two negations cancel out
+// ("cannot avoid paying", "cannot afford not to deploy", "do not stop deleting")
+const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop|prevent|prevents|preventing)\s+(?!(?:hesitate|forget|fail|neglect|delay|wait|miss|hold off|merely|only|just|simply|solely|necessarily)\b)(?:(?!(?:and|or|then|but|so|also)\b)\w+\s+){0,2}$/i;
+const NEGATOR = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop|stops|stopping|prevent|prevents|preventing)\b/gi;
+function negated(before) {
+  const tail = before.slice(-40);
+  if (!NEGATED.test(tail)) return false;
+  const clause = tail.split(/[.;,!?]|\b(?:and|or|then|but|so|also)\b/i).pop();
+  return (clause.match(NEGATOR) || []).length % 2 === 1;
+}
 // something the product lets its own users do is how the product behaves, not an act of the factory ("users can delete
 // their notes", "a closed person can still read their messages and delete their account", "let people invite a friend"):
 // only the words right before the action count. "you" is not one of them: in a manager's question it can be the factory
@@ -47,7 +55,7 @@ export function categoryOf(text) {
     re.lastIndex = 0;
     for (let m; (m = re.exec(t));) {
       const before = t.slice(Math.max(0, m.index - 60), m.index);
-      if (!NEGATED.test(before.slice(-40)) && !PRODUCT.test(before)) return { category: c, why: WORDS[c].why, matched: m[0] };
+      if (!negated(before) && !PRODUCT.test(before)) return { category: c, why: WORDS[c].why, matched: m[0] };
       if (!m[0].length) re.lastIndex++;
     }
   }
