@@ -40,8 +40,9 @@ const shipped = rel => !(rel === "test" || rel.startsWith("test/") || rel.starts
 export const driverFiles = source => listFiles(source).filter(shipped);
 
 // What an older Forge installed and the Forge 0.4.0 takes away (it has no AI outside a job and nothing that restarts
-// another part). Units: stopped, turned off and their files removed. Transient units: stopped when one runs.
-export const RETIRED_UNITS = ["factory-deadman.timer", "factory-deadman.service", "factory-driver-keeper.service", "factory-driver-rollback.service", "factory-driver-repair.service"];
+// another part, such as the hourly timer that re-enabled and restarted the watching page). Units: stopped, turned off
+// and their files removed. Transient units: stopped when one runs.
+export const RETIRED_UNITS = ["factory-deadman.timer", "factory-deadman.service", "factory-driver-keeper.service", "factory-driver-rollback.service", "factory-driver-repair.service", "godspeed-forge-watch-keep.timer", "godspeed-forge-watch-keep.service"];
 export const RETIRED_DROP_IN = "factory-driver.service.d/keeper.conf";
 export const RETIRED_RUNS = ["factory-helper-*", "factory-act-*", "factory-repair-*", "forge-step-plan.service", "forge-step-questions.service", "forge-step-question-check.service", "forge-step-test-machine.service"];
 // In server.keeper_dir: the keeper's and the dead-man's programs, the copies of earlier driver sets the keeper kept, the HOLD note.

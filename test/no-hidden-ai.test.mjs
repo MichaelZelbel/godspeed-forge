@@ -91,9 +91,18 @@ testCase('no unit starts another when it ends, and nothing switches a workflow o
     const text = codeOf(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
     if (/^\s*(?:OnSuccess|OnFailure)\s*=/m.test(text) || /['"`]OnSuccess=|['"`]OnFailure=/.test(text)) bad.push(`${rel}: a unit that starts another when it ends`);
     if (/\bworkflow\s+enable\b|['"`]workflow['"`]\s*,\s*['"`]enable['"`]|\/actions\/workflows\/[^\s'"`]*\/enable\b/.test(text)) bad.push(`${rel}: switches a GitHub workflow back on`);
-    if (/['"`](?:enable|start|restart)['"`][^\n]*(?:factory-deadman|factory-driver-keeper|factory-driver-repair|factory-driver-rollback|factory-watch|factory-act-|factory-helper-|auto-plan|test-machine)/.test(text)) bad.push(`${rel}: starts a retired unit`);
+    if (/['"`](?:enable|start|restart)['"`][^\n]*(?:factory-deadman|factory-driver-keeper|factory-driver-repair|factory-driver-rollback|factory-watch|factory-act-|factory-helper-|auto-plan|test-machine|KEEP_UNIT|watch-keep)/.test(text)) bad.push(`${rel}: starts a retired unit`);
   }
   assert.deepEqual(bad, []);
+  // every timer the Forge sets up, each a plain job; the hourly one that set the watching page up again and restarted
+  // what it found stopped (godspeed-forge-watch-keep, before 0.4.0) is not among them
+  const TIMERS = {
+    'driver/units/factory-driver.timer': "the driver's plain round every five minutes",
+    'lib/install/inbox-units.mjs': "reads the owner's requests from the chat once a minute, plain code",
+    'factory/consumer.py': "the factory's trigger: the launch gate starts a lap only for an approved item that is ready to build",
+  };
+  const timers = files.filter(rel => /(?:OnCalendar|OnUnitActiveSec|OnBootSec|OnActiveSec|OnStartupSec)=/.test(codeOf(fs.readFileSync(path.join(ROOT, rel), 'utf8')))).sort();
+  assert.deepEqual(timers, Object.keys(TIMERS).sort(), 'a timer that is not on the list: say what plain job it does, or take it away');
   // the driver's own two units: a timer and the plain round it starts, nothing else
   const units = fs.readdirSync(path.join(ROOT, 'driver', 'units')).sort();
   assert.deepEqual(units, ['factory-driver.service', 'factory-driver.timer']);

@@ -47,4 +47,4 @@ Only for a job, and nothing else in the Forge starts one (`test/no-hidden-ai.tes
 
 The factory driver (`driver/`) is a plain timer job: it runs its steps every five minutes and tells the owner once
 when one stopped itself or keeps failing. It has no AI helpers, no acting runs, no keeper, no dead-man and no outside
-watcher, and the factory's questions are answered by fixed rules in code (`driver/steps/owner-questions.mjs`).
+watcher, nothing restarts another part on a timer (the watching page included), and the factory's questions are answered by fixed rules in code (`driver/steps/owner-questions.mjs`).

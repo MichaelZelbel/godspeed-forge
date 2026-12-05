@@ -1,7 +1,7 @@
 // The page where the owner watches the factory (lib/watch.mjs), its chat answer (lib/owner/watch.mjs) and the lines
 // setup ends with. The server is a stand-in: a folder of the test's own is its file system, and systemctl, docker, git,
 // bun, caddy and the page's answers are stand-ins, so nothing is installed and nothing reaches the network.
-// test cases: 28
+// test cases: 29
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -11,8 +11,8 @@ import { testCase } from './cases.mjs';
 import { assertPlain } from './forge-owner-fakes.mjs';
 import { ARCHON_REVISION, ARCHON_SOURCE } from '../lib/constants.mjs';
 import {
-  ADDON_DIR, CONTAINER, DOCKER_CADDYFILE, FORGE_CADDYFILE, FORGE_UNIT, KEEP_UNIT, NOT_HERE, PAGES_DIR, SAY, SITE_FILE, UNIT, USER, WHY,
-  dockerCaddyfile, ensureWatchPage, factoryArchon, pageDir, readRecord, runWatchCommand, siteText, watchLines
+  ADDON_DIR, CONTAINER, DOCKER_CADDYFILE, FORGE_CADDYFILE, FORGE_UNIT, RETIRED_KEEP_UNIT, NOT_HERE, PAGES_DIR, SAY, SITE_FILE, UNIT, USER, WHY,
+  dockerCaddyfile, ensureWatchPage, factoryArchon, pageDir, readRecord, retireKeep, runWatchCommand, siteText, watchLines
 } from '../lib/watch.mjs';
 import { SAY as CHAT, watch as chatWatch } from '../lib/owner/watch.mjs';
 import { prepare, SIDE_FILES, usesDatabaseServer } from '../lib/watch-prepare.mjs';
@@ -142,7 +142,7 @@ testCase("on Godspeed's Docker server the page is built from the pinned Archon, 
   assert.ok(lines.includes(`chmod -R a+rX ${DIR}`), "the build is readable for the factory's account");
   assert.equal(read(at(root, `${DIR}/.forge-built`)), `${ARCHON_REVISION}\n`);
   const unit = read(at(root, `/etc/systemd/system/${UNIT}.service`));
-  for (const line of ['Environment=HOST=127.0.0.1', 'IPAddressDeny=any', 'IPAddressAllow=localhost', 'Restart=always', 'WantedBy=multi-user.target', 'Environment="HOME=/root"', 'WorkingDirectory=/root',
+  for (const line of ['Environment=HOST=127.0.0.1', 'IPAddressDeny=any', 'IPAddressAllow=localhost', 'Restart=on-failure', 'WantedBy=multi-user.target', 'Environment="HOME=/root"', 'WorkingDirectory=/root',
     'ProtectSystem=strict', 'ProtectHome=read-only', 'CapabilityBoundingSet=', 'AmbientCapabilities=', 'RestrictNamespaces=true', 'SystemCallFilter=~@mount', 'ReadWritePaths="-/root/.archon/archon.db-wal" "-/root/.archon/archon.db-shm"',
     `ExecStartPre=+"/usr/local/bin/bun" "/usr/local/lib/godspeed-forge/lib/watch-prepare.mjs" "${DIR}"`,
     `ExecStart="/usr/local/bin/bun" "${DIR}/packages/cli/src/cli.ts" serve --port 3190`]) assert.ok(unit.includes(`${line}\n`), line);
@@ -161,9 +161,37 @@ testCase("on Godspeed's Docker server the page is built from the pinned Archon, 
   assert.ok(!String(read(path.join(p.paths.state, 'watch.log'))).includes(record.password), 'the log never holds the password');
   assert.ok(s.asked.some(q => q.secure && q.port === 48445 && q.host === 'srv1.example.com') && s.asked.some(q => !q.secure && q.port === 3190), 'the address and Archon behind it were both asked');
   for (const q of s.asked) assert.ok(!('auth' in q) && !JSON.stringify(q).includes(record.password), 'no check sends the sign-in, whatever answers on the port');
-  const keep = read(at(root, `/etc/systemd/system/${KEEP_UNIT}.timer`));
-  assert.ok(keep.includes('OnUnitActiveSec=1h\n') && read(at(root, `/etc/systemd/system/${KEEP_UNIT}.service`)).includes('ExecStart="/usr/bin/node" "/usr/local/lib/godspeed-forge/bin/godspeed-forge.mjs" watch keep\n'));
-  assert.ok(lines.includes(`systemctl enable ${UNIT}.service ${KEEP_UNIT}.timer`));
+  assert.ok(lines.includes(`systemctl enable ${UNIT}.service`), 'the page enables its own service and nothing else');
+  assert.ok(!fs.existsSync(at(root, `/etc/systemd/system/${RETIRED_KEEP_UNIT}.timer`)) && !lines.some(l => l.includes(RETIRED_KEEP_UNIT)), 'no timer looks after the page');
+}
+
+testCase("the hourly timer an older Forge set up for the page is switched off and removed, by the page's setup and by its own last run");
+{
+  const root = fresh();
+  dockerGodspeed(root);
+  const units = at(root, '/etc/systemd/system');
+  const oldKeep = () => {
+    fs.mkdirSync(units, { recursive: true });
+    fs.writeFileSync(path.join(units, `${RETIRED_KEEP_UNIT}.timer`), '[Timer]\nOnUnitActiveSec=1h\n');
+    fs.writeFileSync(path.join(units, `${RETIRED_KEEP_UNIT}.service`), '[Service]\nExecStart="/usr/bin/node" "/usr/local/lib/godspeed-forge/bin/godspeed-forge.mjs" watch keep\n');
+  };
+  oldKeep();
+  const s = server(root);
+  assert.equal((await page(root, s).go()).ok, true);
+  const lines = commandLines(s);
+  assert.ok(lines.includes(`systemctl disable --now ${RETIRED_KEEP_UNIT}.timer`), lines.join('\n'));
+  assert.ok(!lines.some(l => /systemctl (?:enable|start|restart)\b/.test(l) && l.includes(RETIRED_KEEP_UNIT)), 'never switched on again');
+  assert.ok(!lines.some(l => l === `systemctl stop ${RETIRED_KEEP_UNIT}.service` || l === `systemctl disable --now ${RETIRED_KEEP_UNIT}.service`), 'its service, maybe this very run, is never stopped');
+  for (const kind of ['timer', 'service']) assert.equal(fs.existsSync(path.join(units, `${RETIRED_KEEP_UNIT}.${kind}`)), false, kind);
+  // the old timer's last run, before the install took it away: it only switches the timer off
+  oldKeep();
+  const calls = [];
+  const said = [];
+  const host = { platform: 'linux', uid: 0, systemd: () => true };
+  assert.equal(await runWatchCommand(['keep'], { ...host, root, fs, run: async (command, args) => { calls.push([command, ...args].join(' ')); return { status: 0, stdout: '', stderr: '' }; }, ensure: async () => { throw new Error('the page is not set up again'); }, output: l => said.push(l) }), 0);
+  assert.deepEqual(said, [SAY.keepGone]);
+  assert.deepEqual(calls, [`systemctl disable --now ${RETIRED_KEEP_UNIT}.timer`, `systemctl disable ${RETIRED_KEEP_UNIT}.service`, 'systemctl daemon-reload']);
+  assert.equal(await retireKeep({ root, fs, run: async () => { throw new Error('nothing to switch off'); } }), false, 'once gone, nothing is run');
 }
 
 testCase('running it again keeps the sign-in and changes nothing that works');
@@ -288,7 +316,7 @@ testCase('with no Godspeed web address, a server on a tailnet gets the page thro
   const caddyfile = read(at(root, FORGE_CADDYFILE));
   assert.equal(caddyfile, dockerCaddyfile(siteText({ host: record.host, port: record.port, upstream: record.upstream, callbackPort: record.callbackPort, user: USER, hash: HASH })));
   const unit = read(at(root, `/etc/systemd/system/${FORGE_UNIT}`));
-  for (const line of ['ExecStart="/usr/bin/caddy" run --config "/opt/godspeed-forge/https/own.Caddyfile" --adapter caddyfile', 'ProtectSystem=strict', 'NoNewPrivileges=true', 'Restart=always', 'WantedBy=multi-user.target']) assert.ok(unit.includes(`${line}\n`), line);
+  for (const line of ['ExecStart="/usr/bin/caddy" run --config "/opt/godspeed-forge/https/own.Caddyfile" --adapter caddyfile', 'ProtectSystem=strict', 'NoNewPrivileges=true', 'Restart=on-failure', 'WantedBy=multi-user.target']) assert.ok(unit.includes(`${line}\n`), line);
   const lines = commandLines(s);
   const order = ['/usr/bin/caddy validate --config /opt/godspeed-forge/https/own.Caddyfile --adapter caddyfile', 'systemctl daemon-reload', `systemctl enable ${FORGE_UNIT}`, `systemctl restart ${FORGE_UNIT}`].map(l => lines.lastIndexOf(l));
   assert.ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), `published in order: ${lines.join('\n')}`);
@@ -471,7 +499,7 @@ testCase('the site asks for the sign-in first, lets only GET and HEAD reach Arch
   assert.equal(dockerCaddyfile('site\n'), '{\n\tadmin off\n\tauto_https disable_redirects\n}\n\nsite\n');
 }
 
-testCase('setup ends with the address and the sign-in in plain words, godspeed-forge watch says the same, and its hourly run never prints the password');
+testCase('setup ends with the address and the sign-in in plain words, and godspeed-forge watch says the same');
 {
   const record = { host: 'srv1.example.com', port: 48445, user: 'forge', password: 'Kq7dWm2xPz9bTn4hRv3s' };
   const host = { platform: 'linux', uid: 0, systemd: () => true };
@@ -488,10 +516,6 @@ testCase('setup ends with the address and the sign-in in plain words, godspeed-f
   assert.equal(await runWatchCommand([], { ...host, ensure, output: l => out.push(l) }), 0);
   assert.equal(out.length, 2);
   assert.ok(out[0].includes(record.password));
-  const kept = [];
-  assert.equal(await runWatchCommand(['keep'], { ...host, ensure, output: l => kept.push(l) }), 0);
-  assert.deepEqual(kept, ['The page where you watch the factory answers at https://srv1.example.com:48445.']);
-  assert.equal(await runWatchCommand(['keep'], { ...host, ensure: async () => ({ ok: false, why: WHY.busy }), output: () => {} }), 0, 'another run setting it up is no failure');
   const refused = [];
   assert.equal(await runWatchCommand([], { platform: 'linux', uid: 1000, systemd: () => true, output: l => refused.push(l) }), 1);
   assert.deepEqual(refused, [NOT_HERE]);
@@ -565,7 +589,7 @@ testCase("a project's own settings never make the page download and build an Arc
   assert.ok(!commandLines(s).some(l => l.includes('someone')), 'never cloned');
 }
 
-testCase('a new version that does not answer gives way to the one before, which runs again, and the hourly check does not try it again');
+testCase('a new version that does not answer gives way to the one before, which runs again, and the next setup tries it again');
 {
   const root = fresh();
   dockerGodspeed(root);
@@ -582,8 +606,6 @@ testCase('a new version that does not answer gives way to the one before, which 
   assert.ok(fs.existsSync(at(root, `${pageDir(COLE.revision)}/.forge-built`)) && fs.existsSync(at(root, `${pageDir(ARCHON_REVISION)}/.forge-built`)), 'both builds stay');
   assert.match(read(path.join(p.paths.state, 'watch.log')), /did not answer/);
   const restarts = s.state.restarts;
-  assert.equal((await page(root, s, { wait: false }).go()).ok, true);
-  assert.equal(s.state.restarts, restarts, 'the hourly check leaves the page running on the version before');
   await page(root, s).go();
   assert.equal(s.state.restarts, restarts + 2, 'setup or the install line tries the new version again, and gives way again');
 }
@@ -632,7 +654,7 @@ testCase('a factory that keeps its records in a database server gets no page, be
   for (const [text, uses] of [['# DATABASE_URL=postgresql://x\n', false], ['DATABASE_URL=\n', false], ['OTHER=1\n', false]]) assert.equal(usesDatabaseServer(text), uses, text);
 }
 
-testCase('a failure that throws, even before the page takes its lock, never escapes: setup and the hourly run each say it in one sentence');
+testCase('a failure that throws, even before the page takes its lock, never escapes: setup says it in one sentence');
 {
   const root = fresh();
   const broken = { ...fs, mkdirSync: () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); } };
@@ -642,7 +664,7 @@ testCase('a failure that throws, even before the page takes its lock, never esca
   const thrown = async () => { throw new Error('boom'); };
   assert.deepEqual(await watchLines({ ...host, ensure: thrown }), { ok: false, lines: [SAY.failed(WHY.start, SAY.againWatch)] });
   const said = [];
-  assert.equal(await runWatchCommand(['keep'], { ...host, ensure: thrown, output: l => said.push(l) }), 1);
+  assert.equal(await runWatchCommand([], { ...host, ensure: thrown, output: l => said.push(l) }), 1);
   assert.deepEqual(said, [SAY.failed(WHY.start, SAY.againWatch)]);
 }
 
