@@ -874,12 +874,26 @@ def empty_lap_since(runs: list[dict], since: float) -> bool:
     return False
 
 
+def launch_board(recorded) -> str | None:
+    """The board recorded at the last launch, as workable items and claims. A record written
+    before this release also carried the board's `updated` time as a third part, which no
+    longer counts, so an update alone never reads as a changed board."""
+    try:
+        parts = json.loads(recorded)
+    except (TypeError, ValueError):
+        return recorded
+    return json.dumps(parts[:2]) if isinstance(parts, list) and len(parts) == 3 else recorded
+
+
 def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
     """Whether this tick should start a lap. A workflow without a launch gate always
     launches. With one, the tick first clears runs that never started and claims of runs
     that ended, then launches only when there is workable work and no lap is still
-    choosing its item, plus one lap per idle period for bookkeeping. Any failure to read
-    the board launches, as before the gate existed."""
+    choosing its item. A lap is an AI run, so nothing else starts one: a board the gate
+    cannot read is no launch (the next tick reads it again), there is no lap for
+    bookkeeping while nothing is workable (a schedule.json that still carries
+    idle_pick_minutes is read without error and that key is ignored), and after a lap that
+    picked nothing only a change in the workable items or the claims starts another."""
     try:
         binding = json.loads((shared_root(root) / TRIGGER).read_text(encoding="utf-8"))["binding"]
         launch_config = binding["launch"]
@@ -887,10 +901,6 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
         capacity = binding.get("capacity")
     except (OSError, ValueError, KeyError, TypeError):
         return True
-    try:
-        schedule_data = json.loads((shared_root(root) / SCHEDULE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        schedule_data = {}
     gate = MANIFEST.get("launch_gates", {}).get(workflow)
     script = source / MANIFEST["source_directory"] / gate if gate else None
     if script is None or not script.is_file():
@@ -901,7 +911,7 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
 
     def launch(reason: str) -> bool:
         write(f"Launch: {reason}\n")
-        tick_state(root, last_launch=time.time(), last_launch_board=signature)
+        tick_state(root, last_launch=time.time(), last_launch_board=signature, board_moved=False)
         return True
 
     try:
@@ -918,7 +928,8 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
             raise ValueError((result.stderr or result.stdout)[-500:])
         board = json.loads(result.stdout.strip().splitlines()[-1])
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
-        return launch(f"the launch gate could not read the board ({str(error)[:300]}).")
+        write(f"No launch: the launch gate could not read the board ({str(error)[:300]}).\n")
+        return False
     for claim in board.get("ended", []):
         write(f"Released the claim run {claim['run']} left on #{claim['number']} when it ended.\n")
     workable = board.get("workable", [])
@@ -933,30 +944,26 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
     # nothing (a real lap takes far longer); if the board is unchanged since that launch,
     # another lap would see the same and pick nothing too, so wait for the board to change
     # (seen live: items the gate counts as workable that pick stays clear of, because they
-    # touch what a live claim is changing).
-    # `updated` (the newest change to any open item) makes an answer count as a change: an
-    # owner decision that lifts a park leaves the same workable items and claims as before
-    # the park (seen live: the factory idled 40 minutes after the owner unblocked an item).
+    # touch what a live claim is changing). Only the workable items and the claims count: a
+    # comment changes neither and starts no lap. An item that left the workable set and came
+    # back (parked, then a decision lifted the park) is a change, so any tick that saw a
+    # different board since the launch lets the next workable board launch again.
     signature = json.dumps([sorted(f"{item.get('kind')}:{item.get('number')}" for item in workable),
-                            sorted(claim["run"] for claim in board.get("claims", [])),
-                            str(board.get("updated", ""))])
+                            sorted(claim["run"] for claim in board.get("claims", []))])
+    moved = bool(state.get("board_moved")) or signature != launch_board(state.get("last_launch_board"))
+    if moved and not state.get("board_moved"):
+        tick_state(root, board_moved=True)
     # Archon skips a start when every slot is busy; say so instead of recording a launch.
     if isinstance(capacity, int) and len(active) >= capacity:
         write(f"No launch: all {capacity} slot(s) busy; workable {names}.\n")
         return False
-    if workable and not choosing and signature == state.get("last_launch_board") and \
-            empty_lap_since(runs, state.get("last_launch", 0)):
+    if workable and not choosing and not moved and empty_lap_since(runs, state.get("last_launch", 0)):
         write(f"No launch: the last lap found nothing to start on this same board (workable {names}).\n")
         return False
     # One pick at a time: two laps choosing at once converge on the same item and the
     # later one loses the claim race (seen live). The next tick sees the first lap's claim.
     if workable and not choosing:
         return launch(f"workable {names}; no lap still choosing.")
-    idle = schedule_data.get("idle_pick_minutes", 60)
-    if not isinstance(idle, (int, float)) or isinstance(idle, bool) or idle < 0:
-        raise ValueError("schedule.json idle_pick_minutes must be a number of minutes (0 turns it off)")
-    if idle and not active and time.time() - state.get("last_launch", 0) >= idle * 60:
-        return launch(f"nothing workable, but no lap has looked in {idle} minutes (bookkeeping).")
     write(f"No launch: workable {names}; {len(active)} lap(s) active, {len(choosing)} still choosing.\n")
     return False
 

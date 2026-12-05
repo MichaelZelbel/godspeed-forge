@@ -85,14 +85,14 @@ testCase('turn on automatic work writes the schedule, installs the timer and res
   const s = await server();
   const answer = await workOn(request('work-on'), s.ctx, plainServer);
   assert.deepEqual(answer, { ok: true, say: 'Automatic work is on for owner/app. Every five minutes the factory looks for work, makes one change at a time and merges each change that passes its checks. Say "pause the factory" to stop it starting new work.' });
-  assert.deepEqual(JSON.parse(await readFile(join(s.checkouts['owner/app'], '.factory/schedule.json'), 'utf8')), { workflow: 'archon-loop', parallel: 1, inputs: { merge: 'auto' } });
+  assert.deepEqual(JSON.parse(await readFile(join(s.checkouts['owner/app'], '.factory/schedule.json'), 'utf8')), { workflow: 'archon-loop', parallel: 1, idle_pick_minutes: 0, inputs: { merge: 'auto' } });
   assert.deepEqual((await calls(s.checkouts['owner/app'])).map(c => c.args), [['schedule', 'install', '--apply'], ['unpause']]);
 }
 
-testCase('a schedule already there keeps its own inputs and keys, with archon-loop, merge auto and one lap at a time');
-assert.deepEqual(scheduleFor({ workflow: 'archon-manager', parallel: 3, base_branch: 'develop', inputs: { runtime: '/private/runtime.json', merge: 'approve' } }),
-  { workflow: 'archon-loop', parallel: 1, base_branch: 'develop', inputs: { runtime: '/private/runtime.json', merge: 'auto' } });
-assert.deepEqual(scheduleFor(null), { workflow: 'archon-loop', parallel: 1, inputs: { merge: 'auto' } });
+testCase('a schedule already there keeps its own inputs and keys, with archon-loop, merge auto, one lap at a time and no idle laps');
+assert.deepEqual(scheduleFor({ workflow: 'archon-manager', parallel: 3, idle_pick_minutes: 60, base_branch: 'develop', inputs: { runtime: '/private/runtime.json', merge: 'approve' } }),
+  { workflow: 'archon-loop', parallel: 1, base_branch: 'develop', idle_pick_minutes: 0, inputs: { runtime: '/private/runtime.json', merge: 'auto' } });
+assert.deepEqual(scheduleFor(null), { workflow: 'archon-loop', parallel: 1, idle_pick_minutes: 0, inputs: { merge: 'auto' } });
 
 testCase('on Linux the timer\'s user gets lingering first, which root must have and anyone else may be refused');
 {
