@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { round, takeLock, describe, ownerNotes, cli, FAILURES_TO_TELL } from "../driver.mjs";
+import { round, takeLock, describe, ownerNotes, cli, FAILURES_TO_TELL, LOCK_STALE_MINUTES } from "../driver.mjs";
 import { lastFile } from "../steps.mjs";
 
 const MIN = 60000, NOW = Date.parse("2026-12-05T10:00:00Z");
@@ -47,20 +47,32 @@ test("a round starts the steps that are due, collects what they wrote, and recor
   assert.deepEqual(f.sent, [], "a good run tells nobody anything");
 });
 
-test("two rounds at once: a live round's lock stops the second; a dead round's lock is taken over", async () => {
+test("two rounds at once: a live round's lock stops the second; a dead round's lock, an old one and an unreadable one are taken over", async () => {
   const dir = tmp();
   const release = takeLock(dir);
   assert.ok(release);
-  fs.writeFileSync(path.join(dir, "round.lock"), JSON.stringify({ pid: process.ppid, at: "x" })); // a live process holds it
+  const at = new Date().toISOString();
+  fs.writeFileSync(path.join(dir, "round.lock"), JSON.stringify({ pid: process.ppid, at })); // a live process holds it
   assert.equal(takeLock(dir), null);
-  fs.writeFileSync(path.join(dir, "round.lock"), JSON.stringify({ pid: 2147483646, at: "x" })); // nobody has this pid
+  fs.writeFileSync(path.join(dir, "round.lock"), JSON.stringify({ pid: 2147483646, at })); // nobody has this pid
   const again = takeLock(dir);
-  assert.ok(again, "a stale lock is taken over");
+  assert.ok(again, "a dead round's lock is taken over");
   again();
   assert.equal(fs.existsSync(path.join(dir, "round.lock")), false);
+  // a round that died in a crash or a reboot: its pid may belong to another process by now, so its age decides
+  fs.writeFileSync(path.join(dir, "round.lock"), JSON.stringify({ pid: process.ppid, at: new Date(Date.now() - (LOCK_STALE_MINUTES * 60000 + 1000)).toISOString() }));
+  const old = takeLock(dir);
+  assert.ok(old, `a lock older than ${LOCK_STALE_MINUTES} minutes is taken over even when its pid is alive`);
+  old();
+  fs.writeFileSync(path.join(dir, "round.lock"), JSON.stringify({ pid: process.ppid, at: new Date(Date.now() - (LOCK_STALE_MINUTES - 1) * 60000).toISOString() }));
+  assert.equal(takeLock(dir), null, "a younger one still holds");
+  fs.writeFileSync(path.join(dir, "round.lock"), JSON.stringify({ pid: process.ppid, at: "x" }));
+  const unreadable = takeLock(dir);
+  assert.ok(unreadable, "a lock without a time it was taken is taken over");
+  unreadable();
   const f = fixture();
   fs.mkdirSync(f.stateDir, { recursive: true });
-  fs.writeFileSync(path.join(f.stateDir, "round.lock"), JSON.stringify({ pid: process.ppid }));
+  fs.writeFileSync(path.join(f.stateDir, "round.lock"), JSON.stringify({ pid: process.ppid, at }));
   assert.deepEqual(await round(f.ctx, f.at(NOW)), { busy: true });
   assert.equal(f.runs.length, 0);
 });

@@ -18,7 +18,8 @@ import { pickOption, parseOptions } from "./choices.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const WORDS = JSON.parse(fs.readFileSync(path.join(HERE, "page-words.json"), "utf8"));
 export const CATEGORIES = Object.keys(WORDS).filter(k => !k.startsWith("_"));
-const compiled = Object.fromEntries(CATEGORIES.map(c => [c, WORDS[c].patterns.map(p => new RegExp(p, "gi"))]));
+// a pattern that starts with (?c) is matched as written, so it can tell a name ("Remove Alice") from a word
+const compiled = Object.fromEntries(CATEGORIES.map(c => [c, WORDS[c].patterns.map(p => p.startsWith("(?c)") ? new RegExp(p.slice(4), "g") : new RegExp(p, "gi"))]));
 // a negation right before the words turns them around ("do not publish it yet", "without spending money"); only a
 // tight one counts, a few words at most, so a "no" earlier in the sentence never hides an action that pages
 // ("Do not delay and email the maintainer" is no negation of the email: the words between never hold "and", "or", "then";

@@ -36,7 +36,11 @@ const readJson = (f, d) => {
 };
 function writeJson(f, data) { fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o755 }); const t = `${f}.${process.pid}.tmp`; fs.writeFileSync(t, JSON.stringify(data, null, 2) + "\n"); fs.renameSync(t, f); }
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
-// -> a release function, or null while another round (a live pid) holds the lock; a dead pid's lock is taken over
+// A round takes seconds (each step runs in its own unit), so a lock this old was left by a round that died (a crash, a
+// reboot) and its pid may now belong to another process: it is taken over, as the 0.3 driver's housekeeping did.
+export const LOCK_STALE_MINUTES = 20;
+// -> a release function, or null while another round (a live pid, a lock younger than LOCK_STALE_MINUTES) holds the
+// lock; a dead pid's, an old or an unreadable lock is taken over
 export function takeLock(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
   const f = path.join(dir, "round.lock");
@@ -48,8 +52,9 @@ export function takeLock(dir) {
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
       const held = readJson(f, null);
-      if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held.pid)) return null;
-      fs.rmSync(f, { force: true }); // stale (dead pid or unreadable): taken over
+      const age = held ? Date.now() - Date.parse(held.at) : NaN;
+      if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held.pid) && age >= -60000 && age < LOCK_STALE_MINUTES * 60000) return null;
+      fs.rmSync(f, { force: true }); // stale (dead pid, too old, or unreadable): taken over
     }
   }
   return null;
