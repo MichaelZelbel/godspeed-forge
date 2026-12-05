@@ -115,8 +115,12 @@ testCase("as the book says: an answer that sends something to other people or de
   for (const s of ["Send the reset link to the user", "send the request to the server", "send the build to staging", "send it to the owner", "send the person to the login page"]) assert.equal(categoryOf(s), null, `"${s}" sends nothing to another person`);
   const backups = severityOf({ heading: "Should we delete the old backups?", body: "- **A.** All backups older than thirty days\n- **B.** Archive them instead\n\nRecommendation: **A**." });
   assert.equal(backups.pick.how, "safe choice", "an answer naming only what to delete carries its question's delete"); assert.equal(backups.pick.label, "b");
-  const allOfThem = severityOf({ heading: "Should we email the maintainers?", body: "- **A.** Yes, all of them today\n- **B.** Work around it here\n\nRecommendation: **A**." });
+  const allOfThem = severityOf({ heading: "Should we email the maintainers?", body: "- **A.** Yes, all of them today\n- **B.** Work around the bug in our own code\n\nRecommendation: **A**." });
   assert.equal(allOfThem.pick.how, "safe choice"); assert.equal(allOfThem.pick.label, "b");
+  for (const a of ["Go with it", "Enable it", "Use that one for every project"]) {
+    const paid = severityOf({ heading: "Should we upgrade to the paid plan?", body: `- **A.** ${a}\n- **B.** Stay on the free plan\n\nRecommendation: **A**.` });
+    assert.equal(paid.pick.label, "b", `"${a}" points back at the paid plan`);
+  }
 }
 
 testCase("the rule is plain code: severity.mjs and choices.mjs start no program and ask no model");
