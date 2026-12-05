@@ -1,5 +1,5 @@
-// The step runner. A step is one folded helper (driver/steps/<name>.mjs): it exports
-//   STEP     { name, everyMinutes, maxMinutes, inRound }
+// The step runner. A step is one plain job of the driver (driver/steps/<name>.mjs): it exports
+//   STEP     { name, everyMinutes, maxMinutes, inRound, forOwner }
 //   SETTINGS [{ key, required, default, meaning }]   (checked by settings.mjs, which refuses a missing required key by name)
 //   run(ctx) -> { ok, summary, halt?: { key, words, clear }, error? }
 //     ctx = { settings, main, projects, env, settingsDir, now, log, dry, argv, clearHalt, stateDir, godspeed }
@@ -11,14 +11,8 @@
 //   - starts it, when it is due and not running, as a transient unit of the driver itself (systemd-run, no timer of its
 //     own, collected when it ends so a failed step never lingers in `systemctl --failed`);
 //   - or runs it inline in a try/catch when it is inRound.
-// Step health is part of the inventory, so it has an owner (the driver) and a deadline like everything else:
-//   step:<name>          its last 3 runs failed, or no successful run for 3 of its intervals (rung 0: it is started again
-//                        by the next round anyway; rung 1 and up: an acting run with its last error)
-//   halt:<name>:<key>    the step stopped itself and says why ("Mission Control has to look at it"); it starts at rung 1,
-//                        with the halt's words and its `clear` command in the acting run's brief. The step sends nobody
-//                        anything about a halt: the owner hears only through the ladder's rung 3, through the gate.
-// This file sends nothing itself (a step that must tell the owner does it through ctx.godspeed()), and removes nothing a
-// person put there.
+// A step that stops itself (a halt) says why on every run while it holds; the round tells the owner once (driver.mjs).
+// This file sends nothing itself, and removes nothing a person put there.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -171,37 +165,9 @@ export async function stepRound(ctx, deps = {}) {
   return out;
 }
 
-// What an owner reads about a step: its STEP.forOwner ("the watch on your releases"), never its internal name. On a new
-// owner's server (acting runs off: budget.act_runs_per_day 0) a step without one is "one of the Forge's jobs"; on the
-// first owner's server such a step keeps its internal name, as before. -> the phrase, or null
+// What an owner reads about a step: its STEP.forOwner ("the watch on your releases"), never its internal name.
 export const GENERIC_JOB = "one of the Forge's jobs";
-export const newOwnerSettings = settings => !!(settings && settings.budget && settings.budget.act_runs_per_day !== undefined && settings.budget.act_runs_per_day !== "" && Number(settings.budget.act_runs_per_day) === 0);
-export const ownerPhrase = (mod, settings) => (mod.STEP && typeof mod.STEP.forOwner === "string" && mod.STEP.forOwner.trim()) || (newOwnerSettings(settings) ? GENERIC_JOB : null);
-
-// The inventory entries of the steps' health (see the top). `ctx.steps`: the discovered steps. An entry of a step with a
-// phrase for the owner carries it (forOwner) and its title uses it; the internal name stays in the evidence.
-export function stepEntries(state, steps, settings, now) {
-  const out = [];
-  for (const mod of steps || []) {
-    const name = mod.STEP.name, cfg = stepConfig(settings, mod), s = (state.steps || {})[name];
-    const phrase = ownerPhrase(mod, settings);
-    if (!s || !cfg.enabled) continue;
-    const window = 3 * Math.max(cfg.every, cfg.max) * MIN;
-    const base = s.lastSuccessAt || s.firstSeenAt || now;
-    const failing = (s.failuresInRow || 0) >= 3 || now - base > window;
-    if (failing && !(s.lastRunAt === undefined && !s.launchedAt)) {
-      out.push({ id: `step:${name}`, kind: "step", step: name, owner: "the factory driver", title: phrase ? `${phrase} is not working` : `the ${name} step is not working`, ...(phrase ? { forOwner: phrase } : {}), milestoneAt: base, limitH: Math.max(1, Math.ceil((3 * cfg.every) / 60)),
-        evidence: [`the ${name} step has failed ${s.failuresInRow || 0} runs in a row; its last successful run was ${s.lastSuccessAt ? iso(s.lastSuccessAt) : "never"}`,
-          `its last error: ${s.lastError || "none recorded (no run has finished)"}`, `it runs every ${cfg.every} minutes, for at most ${cfg.max}; its state is in ${cfg.stateDir}; its runs are the unit ${stepUnit(name)} (journalctl -u ${stepUnit(name)})`] });
-    }
-    for (const [key, h] of Object.entries(s.halts || {})) {
-      out.push({ id: `halt:${name}:${key}`, kind: "halt", step: name, owner: null, title: phrase ? `${phrase} has stopped` : `the ${name} step stopped itself (${key})`, ...(phrase ? { forOwner: phrase } : {}), milestoneAt: h.since, limitH: 0,
-        evidence: [`the ${name} step stopped itself and reports, on every run while it holds: ${h.words}`, ...(h.clear ? [`when it is put right, the step's own command ends the halt: ${h.clear}`] : []),
-          `a halt is put right by acting on the server, never by waiting; nothing else moves it`] });
-    }
-  }
-  return out;
-}
+export const ownerPhrase = mod => (mod.STEP && typeof mod.STEP.forOwner === "string" && mod.STEP.forOwner.trim()) || GENERIC_JOB;
 
 // For status.json
 export function stepStatus(state, steps, settings, running = {}) {

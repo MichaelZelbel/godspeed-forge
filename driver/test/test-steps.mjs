@@ -1,16 +1,10 @@
-import { TEST_ENV } from "./env.mjs";
 import { test } from "./harness.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { discoverSteps, stepRound, stepEntries, stepStatus, runStep, stepUnit, lastFile, stepConfig } from "../steps.mjs";
-import { advance, buildInventory, movingUntilFor } from "../inventory.mjs";
-import { nextStep } from "../ladder.mjs";
-import { KINDS } from "../obstacles.mjs";
-import { statusOf } from "../driver.mjs";
-import { housekeep } from "../housekeeping.mjs";
-import { defaultsFor, isLegacy } from "../world.mjs";
+import { discoverSteps, stepRound, stepStatus, runStep, stepUnit, lastFile, stepConfig } from "../steps.mjs";
+import { ownerNotes, FAILURES_TO_TELL } from "../driver.mjs";
 
 const MIN = 60000, NOW = Date.parse("2026-11-22T12:00:00Z");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "fd-steps-"));
@@ -61,14 +55,14 @@ test("a step that is due is started as a transient unit of the driver, collected
   assert.equal(w.runs.length, 2, "ended and due again");
 });
 
-test("what the child wrote is collected: a good run, a failed run, three failures make an entry for the driver to own", async () => {
+test("what the child wrote is collected: a good run, a failed run, three failures in a row make one plain note for the owner", async () => {
   const w = world(), d = depsFor(w);
   await stepRound(mk(w), d);
   writeLast(w, "alpha", { name: "alpha", startedAt: new Date(NOW).toISOString(), endedAt: new Date(NOW + MIN).toISOString(), ok: true, summary: "all fine" });
   w.now = NOW + 2 * MIN; let o = await stepRound(mk(w), d);
   assert.deepEqual(o.collected.map(c => [c.name, c.ok]), [["alpha", true]]);
   assert.equal(w.state.steps.alpha.failuresInRow, 0);
-  assert.deepEqual(stepEntries(w.state, mk(w).steps, w.settings, w.now), [], "healthy: no entry");
+  assert.deepEqual(ownerNotes(w.state, mk(w).steps, w.settings), [], "healthy: nothing to tell");
   for (let i = 1; i <= 3; i++) {
     w.now = NOW + (10 + 12 * i) * MIN;
     await stepRound(mk(w), d); // starts it again
@@ -76,11 +70,11 @@ test("what the child wrote is collected: a good run, a failed run, three failure
     w.now += 2 * MIN; await stepRound(mk(w), d);
   }
   assert.equal(w.state.steps.alpha.failuresInRow, 3);
-  const e = stepEntries(w.state, mk(w).steps, w.settings, w.now);
+  assert.equal(FAILURES_TO_TELL, 3);
+  const e = ownerNotes(w.state, mk(w).steps, w.settings);
   assert.equal(e.length, 1);
-  assert.equal(e[0].id, "step:alpha"); assert.equal(e[0].kind, "step"); assert.equal(e[0].owner, "the factory driver");
-  assert.ok(e[0].evidence.join("\n").includes("boom 3"), "the acting run is given the last error");
-  assert.ok(Number.isFinite(e[0].milestoneAt) && e[0].limitH > 0, "an owner and a deadline like everything else");
+  assert.match(e[0].key, /^failing:alpha:/);
+  assert.equal(e[0].text, "One of the Forge's jobs has failed 3 times in a row. The last error: boom 3.", "the last error, in a sentence, and no internal name");
 });
 
 test("a child killed at its time limit writes nothing: launched, not running, no newer last.json counts as a failed run, once", async () => {
@@ -107,25 +101,20 @@ test("a step that cannot be started is a failed run, and the next round tries ag
   assert.match(w.state.steps.alpha.lastError, /could not start: Failed to start transient service/);
 });
 
-test("a halt is an entry that starts at rung 1 with the halt's words and its clear command; it ends when the step runs without it; the owner is told nothing by the runner", async () => {
+test("a halt is kept with its words and its clear command and makes one note for the owner; it ends when the step runs without it; the runner itself sends nothing", async () => {
   const w = world(), d = depsFor(w);
   await stepRound(mk(w), d);
   writeLast(w, "alpha", { name: "alpha", endedAt: new Date(NOW + MIN).toISOString(), ok: true, summary: "stopped itself", halt: { key: "broken", words: "The hidden checks cannot observe anything any more.", clear: "node /opt/driver/driver.mjs --step alpha --clear-halt" } });
   w.now = NOW + 3 * MIN; await stepRound(mk(w), d);
-  const es = stepEntries(w.state, mk(w).steps, w.settings, w.now);
-  const h = es.find(e => e.id === "halt:alpha:broken");
-  assert.ok(h, "the entry halt:<name>:<key>");
-  assert.equal(h.owner, null, "no program owns it: it starts at rung 1");
-  const text = h.evidence.join("\n");
-  assert.ok(text.includes("cannot observe anything") && text.includes("--clear-halt"), "its words and its clear command go into the acting run's brief");
-  const adv = advance(es, {}, w.now);
-  const row = adv.rows.find(r => r.entry.id === h.id);
-  assert.equal(row.rung, 1);
-  assert.equal(adv.actions.launch && adv.actions.launch.entry.id, h.id, "an acting run is launched at once");
-  assert.deepEqual(adv.actions.tell, [], "a halt never sends the owner anything by itself: only rung 3, through the gate");
+  const kept = w.state.steps.alpha.halts.broken;
+  assert.equal(kept.words, "The hidden checks cannot observe anything any more.");
+  assert.match(kept.clear, /--clear-halt/, "its clear command is kept with it");
+  const es = ownerNotes(w.state, mk(w).steps, w.settings);
+  assert.deepEqual(es.map(e => e.text), ["One of the Forge's jobs stopped: The hidden checks cannot observe anything any more."]);
+  assert.match(es[0].key, /^halt:alpha:broken:/);
   writeLast(w, "alpha", { name: "alpha", endedAt: new Date(NOW + 20 * MIN).toISOString(), ok: true, summary: "fine again" });
   w.now = NOW + 22 * MIN; await stepRound(mk(w), d);
-  assert.deepEqual(stepEntries(w.state, mk(w).steps, w.settings, w.now).filter(e => e.kind === "halt"), [], "the condition ended: the entry is gone");
+  assert.deepEqual(ownerNotes(w.state, mk(w).steps, w.settings), [], "the condition ended: nothing to tell");
 });
 
 test("an inline step runs inside the round in a try/catch: a step that throws is a failed run and never stops the round or the other steps", async () => {
@@ -140,11 +129,12 @@ test("an inline step runs inside the round in a try/catch: a step that throws is
   assert.equal(o.errors.length, 0);
 });
 
-test("a disabled step is not started, not collected and not an entry", async () => {
+test("a disabled step is not started, not collected and never told", async () => {
   const w = world({ steps: { alpha: { enabled: false } } });
   await stepRound(mk(w), depsFor(w));
   assert.equal(w.runs.length, 0);
-  assert.deepEqual(stepEntries(w.state, mk(w).steps, w.settings, NOW + 99 * 60 * MIN), []);
+  w.state.steps.alpha = { ...w.state.steps.alpha, failuresInRow: 9, lastError: "x" };
+  assert.deepEqual(ownerNotes(w.state, mk(w).steps, w.settings), []);
   assert.equal(stepConfig(w.settings, fake("alpha")).enabled, false);
   assert.equal(stepConfig({ server: { state_dir: "/s" }, steps: { alpha: { every_minutes: 3, max_minutes: 4 } } }, fake("alpha")).every, 3, "the cadence can be set in the settings");
 });
@@ -173,69 +163,24 @@ test("`driver.mjs --step <name>` runs one step and writes its last.json; a dry r
   assert.deepEqual(seen, [[true, ["--step", "alpha", "--clear-halt"], "/etc/x", false]], "the step is given argv, clearHalt, settingsDir and dry");
 });
 
-test("a running child holds its own entry and the release the stage step works on, until its time limit", () => {
-  const now = NOW;
-  const activity = { runs: [], stepRuns: { stage: { startedAt: now - 10 * MIN, maxMin: 200 }, alpha: { startedAt: now - MIN, maxMin: 30 } }, releaseId: "godspeed-2.0.0-beta.30-x" };
-  const own = movingUntilFor({ id: "step:alpha", kind: "step", step: "alpha" }, activity, { items: {} });
-  assert.equal(own, now - MIN + 30 * MIN);
-  const release = movingUntilFor({ id: "release:r", kind: "release", release: "godspeed-2.0.0-beta.30-x" }, activity, { items: {} });
-  assert.equal(release, now - 10 * MIN + 200 * MIN, "the stage child works on the release");
-  assert.ok(Number.isNaN(movingUntilFor({ id: "step:other", kind: "step", step: "other" }, activity, { items: {} })), "another step's child holds nothing of it");
-});
-
-test("the inventory holds the steps' entries; status.json says what each step did", async () => {
+test("status.json says what each step did", () => {
   const w = world();
   w.state.steps = { alpha: { firstSeenAt: NOW - 3 * 60 * MIN, lastRunAt: NOW - MIN, lastOk: false, failuresInRow: 3, lastError: "boom", halts: { k: { words: "w", clear: "c", since: NOW - 60 * MIN } } } };
-  const steps = [fake("alpha")];
-  const ents = stepEntries(w.state, steps, w.settings, NOW);
-  const inv = buildInventory({ releases: [], items: {}, queue: [], factories: [] }, {}, [], { now: NOW, stepEntries: ents, journalView: { open: [], releases: {} } });
-  assert.deepEqual(inv.filter(e => e.kind === "step" || e.kind === "halt").map(e => e.id).sort(), ["halt:alpha:k", "step:alpha"]);
-  const adv = advance(inv, {}, NOW);
-  const st = statusOf({ inventory: adv.rows, stepStatus: stepStatus(w.state, steps, w.settings, { alpha: {} }) }, new Date(NOW).toISOString(), NOW, {});
-  assert.deepEqual(st.steps.alpha, { enabled: true, lastRun: new Date(NOW - MIN).toISOString(), lastOk: false, running: true, failuresInRow: 3, halt: ["k"] });
-});
-
-test("the ladder never ends in a wait: not for any obstacle kind, the ones a step brings, or one nobody knows", () => {
-  const ob = (kind, sinceH = 1) => ({ id: "abcdef0123", kind, ticketKey: "rel#1", since: new Date(NOW - sinceH * 3600000).toISOString(), evidence: [] });
-  const failed = h => ({ at: new Date(NOW - 1800000).toISOString(), helper: h, provider: "claude", model: "sonnet", outcome: "failed", summary: "it broke" });
-  for (const kind of [...KINDS, "step-failed", "step-halted", "a-kind-nobody-has-seen"]) {
-    for (const history of [[], [failed("diagnose")], [failed("diagnose"), failed("ops"), failed("product")]]) {
-      const s = nextStep(ob(kind), history, { now: NOW });
-      assert.ok(s.do && !/^wait/.test(s.do), `${kind}: ${s.do}`);
-      assert.equal(s.waitUntil, undefined, `${kind} has no wait value`);
-    }
-  }
+  const steps = [fake("alpha"), fake("beta")];
+  const st = stepStatus(w.state, steps, w.settings, { alpha: {} });
+  assert.deepEqual(st.alpha, { enabled: true, lastRun: new Date(NOW - MIN).toISOString(), lastOk: false, running: true, failuresInRow: 3, halt: ["k"] });
+  assert.deepEqual(st.beta, { enabled: true, lastRun: null, lastOk: null, running: false, failuresInRow: 0, halt: [] });
 });
 
 test("steps.mjs can send nobody anything and removes no pause: it imports nothing that delivers, and no runtime file removes a PAUSE", () => {
   const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
   const root = path.join(here, "..");
   const src = fs.readFileSync(path.join(root, "steps.mjs"), "utf8");
-  for (const mod of ["facts", "act", "duties", "ai", "onduty", "causes", "rescues"]) assert.ok(!new RegExp(`from\\s+["']\\./${mod}\\.mjs["']`).test(src), `steps.mjs does not import ${mod}`);
-  for (const f of ["driver.mjs", "housekeeping.mjs", "duties.mjs", "act.mjs", "onduty.mjs", "keeper.mjs", "steps.mjs", "pause.mjs"]) {
+  for (const mod of ["delivery", "facts", "act", "duties", "ai", "onduty", "causes", "rescues"]) assert.ok(!new RegExp(`from\\s+["']\\./${mod}\\.mjs["']`).test(src), `steps.mjs does not import ${mod}`);
+  for (const f of ["driver.mjs", "steps.mjs", "install.mjs", "cli.mjs"]) {
     const t = fs.readFileSync(path.join(root, f), "utf8");
     assert.ok(!/(rmSync|unlinkSync|rmdirSync)\([^)]*PAUSE/.test(t), `${f} never removes a PAUSE file`);
   }
-});
-
-test("units listed as replaced (legacy_units) are never factory timers, never must-run, never an obstacle, never started or restarted", async () => {
-  const e = { FD_LEGACY_UNITS: "auto-stage.timer,auto-stage.service,test-machine", FD_MUST_RUN: "auto-stage.service,web.service,test-machine.service" };
-  assert.deepEqual(defaultsFor(e).MUST_RUN, ["web.service"], "a replaced unit is not a unit that must run");
-  assert.ok(isLegacy({ LEGACY_UNITS: ["test-machine"] }, "test-machine.timer") && isLegacy({ LEGACY_UNITS: ["test-machine"] }, "test-machine.service") && !isLegacy({ LEGACY_UNITS: ["test-machine"] }, "web.service"));
-  const calls = [];
-  const env = { ...defaultsFor(TEST_ENV), LEGACY_UNITS: ["auto-stage.timer", "auto-stage.service", "test-machine"], SYSTEMCTL: "systemctl", FORGE_NETNS: "" };
-  const server = { failedUnits: ["auto-stage.service", "test-machine.service", "web.service"], anonymousFailedUnits: [], logins: {} };
-  await housekeep({ ...env, ALLOWED_RESTART: undefined }, { server, timersToStart: ["auto-stage.timer", "archonfactory-x.timer"], factories: [] }, { run: (argv) => { calls.push(argv.join(" ")); return { status: 0, stdout: "", stderr: "" }; }, sleep: async () => {} });
-  assert.ok(!calls.some(c => /auto-stage|test-machine/.test(c)), `nothing is done to a replaced unit: ${calls.join(" | ")}`);
-});
-
-test("the driver reads the hidden checks' tools in its own process through the test-machine step: its answer reaches the world, and a failure of it is only an unreadable part", async () => {
-  const { readWorld } = await import("../world.mjs");
-  const w = await readWorld(TEST_ENV, { gh: () => { throw new Error("no GitHub in a test"); }, sh: () => "", now: () => NOW, readReleases: () => [], readFile: () => { throw new Error("none"); }, readDir: () => [], toolCoverage: () => ({ ids: ["H-1", "H-2"], missing: [{ id: "H-2", why: "H-2 has no tool" }] }) });
-  assert.deepEqual(w.tools, { scenarios: 2, missing: [{ id: "H-2", why: "H-2 has no tool" }] });
-  const bad = await readWorld(TEST_ENV, { gh: () => { throw new Error("no GitHub in a test"); }, sh: () => "", now: () => NOW, readReleases: () => [], readFile: () => { throw new Error("none"); }, readDir: () => [], toolCoverage: () => { throw new Error("the setting steps.test-machine.holdout is missing"); } });
-  assert.equal(bad.tools, null);
-  assert.ok(bad.unreadable.some(u => u.part === "tools" && /holdout is missing/.test(u.error)));
 });
 
 test("`driver.mjs --step <name> --clear-halt <key> --owner-said ... --owner-ref ...` calls the step's own clearHalt and never run(); a manual run refuses while the step's unit is active, the scheduled child does not", async () => {
@@ -263,21 +208,3 @@ test("`driver.mjs --step <name> --clear-halt <key> --owner-said ... --owner-ref 
   } finally { for (const k of Object.keys(process.env)) if (!(k in envBefore)) delete process.env[k]; Object.assign(process.env, envBefore); }
 });
 
-test("one predicate decides what a replaced unit is: a suffixless entry covers its .service and its .timer wherever a unit is started, restarted, re-enabled or made an obstacle", async () => {
-  const { legacyEntries } = await import("../world.mjs");
-  assert.deepEqual(legacyEntries({ LEGACY_UNITS: " a.timer, b ,," }), ["a.timer", "b"], "a list or the settings' comma form");
-  const L = { LEGACY_UNITS: ["a.timer", "b"] };
-  assert.ok(isLegacy(L, "a.timer") && !isLegacy(L, "a.service") && isLegacy(L, "b.service") && isLegacy(L, "b.timer") && isLegacy(L, "b") && !isLegacy(L, "c.timer"));
-  const calls = [];
-  const env = { ...defaultsFor(TEST_ENV), LEGACY_UNITS: ["archonfactory-old"], SYSTEMCTL: "systemctl", FORGE_NETNS: "" };
-  const server = { failedUnits: ["archonfactory-old.timer", "archonfactory-old.service", "godspeed-forge-web.service"], anonymousFailedUnits: [], logins: {} };
-  const out = await housekeep(env, { server, timersToStart: ["archonfactory-old.timer", "archonfactory-new.timer"], factories: [] }, { run: argv => { calls.push(argv.join(" ")); return { status: 0, stdout: "", stderr: "" }; }, sleep: async () => {} });
-  assert.ok(!calls.some(c => /archonfactory-old/.test(c)), `a replaced unit named without a suffix is never started: ${calls.join(" | ")}`);
-  assert.ok(!out.failed.some(f => /archonfactory-old/.test(f)), "and it is not even mentioned as left alone");
-  assert.ok(calls.some(c => /start archonfactory-new\.timer/.test(c)), "an ordinary factory timer still is started");
-  // the same function everywhere: housekeeping imports it, and no module keeps its own copy of the rule
-  const root = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
-  const hk = fs.readFileSync(path.join(root, "housekeeping.mjs"), "utf8");
-  assert.match(hk, /import \{[^}]*isLegacy[^}]*\} from "\.\/world\.mjs"/);
-  assert.ok(!/LEGACY_UNITS \|\| \[\]\)\.(some|includes)/.test(hk), "no copy of the rule in housekeeping");
-});

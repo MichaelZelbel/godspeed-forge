@@ -3,23 +3,21 @@
 // run as its own timer every two minutes (`release-driver.mjs --trust-only`); now it is a step of the
 // driver. The runner starts it every two minutes at most as often as the round allows (the round is
 // five minutes), so one run repeats the pass every two minutes until nine minutes have passed, and the
-// two-minute cadence survives without a timer of its own. The pass itself is release-driver.mjs's
-// trustPass (trustLook in release-driver-owner-steps.mjs), unchanged; this file only builds its
-// configuration from the settings, one pass for every project the driver looks after.
+// two-minute cadence survives without a timer of its own. The pass itself is trust/pass.mjs (plain code,
+// no AI); this file only builds its configuration from the settings, one pass for every project the
+// driver looks after.
 //
 // Who may decide, per project: the owner (settings owner.github_login) and the project's own two Apps
 // (project apps.builder, apps.release); the pass receives it as env.TRUSTED_LOGINS.
 import fs from "node:fs";
 import path from "node:path";
-import { defaults, trustPass } from "../release-driver/release-driver.mjs";
+import { trustPass } from "./trust/pass.mjs";
 
-export const STEP = { name: "trust", everyMinutes: 2, maxMinutes: 9, inRound: false };
+export const STEP = { name: "trust", everyMinutes: 2, maxMinutes: 9, inRound: false, forOwner: "the guard that ignores decisions from strangers on your project" };
 export const SETTINGS = [
   { key: "projects[].trust", required: false, default: "true", meaning: "per project: whether the pass looks after it (false leaves it alone)" },
   { key: "owner.github_login", required: true, meaning: "the GitHub account whose decisions count; every other account's decision-style comment is neutralised" },
   { key: "server.factory_user", required: true, meaning: "the account whose GitHub login (the builder App) the pass reads and writes with" },
-  { key: "keys.token_script", required: true, meaning: "the script that mints the App's token" },
-  { key: "keys.env_file", required: false, default: "the file keys.env in the settings folder", meaning: "the file holding the App's keys" },
   { key: "steps.trust.state_dir", required: false, default: "<server.state_dir>/steps/trust", meaning: "where the pass keeps its cursor (trust.json) and its log; the first project keeps it here, every other project has a folder of its own below it" },
 ];
 
@@ -33,25 +31,21 @@ const appLogin = a => {
 };
 export const trustedFor = (settings, project) => [...new Set([get(settings, "owner.github_login"), appLogin(get(project, "apps.builder")), appLogin(get(project, "apps.release"))].filter(Boolean))];
 
-// The old configuration of release-driver.mjs for one project, built from the settings (nothing from
-// the process environment, and no default naming anyone).
+// The pass's configuration for one project, built from the settings (nothing from the process environment but a
+// test's stand-in for gh, and no default naming anyone).
 export function envFor(ctx, project, first) { // first: the main project, which keeps the pass's old state folder
   const s = ctx.settings;
   const base = get(s, "steps.trust.state_dir") || path.posix.join(get(s, "server.state_dir") || "", "steps", "trust");
-  const rd = {
-    RD_REPO: project.repository,
-    RD_STATE_DIR: first ? base : path.posix.join(base, slug(project.repository)),
+  return {
+    REPO: project.repository,
+    STATE_DIR: first ? base : path.posix.join(base, slug(project.repository)),
     FORGE_USER: get(s, "server.factory_user"),
-    RD_TOKEN_SCRIPT: get(s, "keys.token_script"),
-    RD_KEYS_FILE: get(s, "keys.env_file") || (ctx.settingsDir ? path.join(ctx.settingsDir, "keys.env") : undefined),
-    FORGE_NETNS: get(s, "server.netns"),
+    FORGE_NETNS: get(s, "server.netns") || "",
     OWNER_LOGIN: get(s, "owner.github_login"),
+    TRUSTED_LOGINS: trustedFor(s, project), // who may decide travels with the call (trustLook reads env.TRUSTED_LOGINS)
+    DRY: !!ctx.dry,
+    ...((ctx.env || {}).RD_GH_CMD ? { RD_GH_CMD: ctx.env.RD_GH_CMD } : {}),
   };
-  const env = defaults(["--trust-only"], { ...(ctx.env || {}), ...Object.fromEntries(Object.entries(rd).filter(([, v]) => v !== undefined && v !== null && v !== "")) });
-  env.OWNER_LOGIN = rd.OWNER_LOGIN;
-  env.TRUSTED_LOGINS = trustedFor(s, project); // who may decide travels with the call (trustLook reads env.TRUSTED_LOGINS)
-  env.DRY = !!ctx.dry;
-  return env;
 }
 
 const realSleep = ms => new Promise(r => setTimeout(r, ms));

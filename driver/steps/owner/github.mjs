@@ -24,7 +24,7 @@ export const repoPath = repository => {
   return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
 };
 
-// -> { request, get, post, patch, list }
+// -> { request, get, post, patch, del, list }
 //   request(method, path, body) -> { status, ok, json }   (throws GithubError only when GitHub cannot be reached)
 //   get(path)                   -> json, or null for 404; throws GithubError otherwise
 //   post/patch(path, body)      -> json; throws GithubError for any answer but 2xx
@@ -64,6 +64,13 @@ export function githubClient({ token, api, fetch: fetchImpl = globalThis.fetch }
       const r = await request("PATCH", path, body);
       if (!r.ok) throw fail("PATCH", path, r);
       return r.json;
+    },
+    // -> true when it was there and is gone, false when GitHub says it was not there (404)
+    async del(path) {
+      const r = await request("DELETE", path);
+      if (r.status === 404) return false;
+      if (!r.ok) throw fail("DELETE", path, r);
+      return true;
     },
     async list(path, pages = 3) {
       const rows = [];

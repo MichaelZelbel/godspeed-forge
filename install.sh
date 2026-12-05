@@ -107,14 +107,82 @@ download() {
   find "$temporary/source" -mindepth 1 -maxdepth 1 -type d | head -n 1
 }
 
+# After a failed step: the older driver's timer runs again as it did, unless that driver is an older Forge's that can
+# start AI runs (0.3 and before), which stays off.
+restart_older() {
+  [ -n "$driver_was_on" ] || return 0
+  if [ -n "$older_has_ai" ]; then
+    say "The older driver stays off: it can start AI runs this Forge removed. Run this line again."
+  elif ! systemctl start factory-driver.timer >/dev/null 2>&1; then
+    say "The older driver's timer could not be started again, so the factory driver is off: start it with systemctl start factory-driver.timer." >&2
+  fi
+}
+
+# The settings folder of this server's Forge: FORGE_SETTINGS_DIR, else the folder the installed driver's unit names
+# (a driver installed with `driver install --settings-dir <folder>`), else the default.
+settings_folder() {
+  local unit="${1:-/etc/systemd/system/factory-driver.service}" named=""
+  if [ -n "${FORGE_SETTINGS_DIR:-}" ]; then printf '%s\n' "$FORGE_SETTINGS_DIR"; return 0; fi
+  if [ -f "$unit" ]; then
+    named="$(sed -n 's/^ExecStart=.*[[:space:]]--settings-dir[[:space:]][[:space:]]*\([^[:space:]][^[:space:]]*\).*$/\1/p' "$unit" | head -n 1)"
+  fi
+  printf '%s\n' "${named:-/etc/godspeed-forge}"
+}
+
+# Before anything is replaced, every project's schedule stops idle laps (an older project's own copy of the factory's
+# consumer still starts one after an idle hour), with this release's own rule. `driver install` does it again at its
+# end and fails naming a schedule it could not change, so a failure here is left to it.
+stop_idle_laps() {
+  FORGE_FROM="$1" FORGE_SETTINGS="$2" "$node" --input-type=module -e '
+    const { pathToFileURL } = await import("node:url");
+    const from = file => pathToFileURL(`${process.env.FORGE_FROM}/driver/${file}`).href;
+    const { loadSettings } = await import(from("settings.mjs"));
+    const { noIdleLaps } = await import(from("install.mjs"));
+    for (const line of noIdleLaps(loadSettings(process.env.FORGE_SETTINGS, { steps: [] }))) console.log(line);
+  ' 2>/dev/null || true
+}
+
 install_from() {
-  local source_directory="$1" settings_dir addon driver_node
+  local source_directory="$1" settings_dir addon driver_node code driver_dir part
+  driver_was_on="" older_has_ai=""
+  settings_dir="$(settings_folder)"
+  # An upgrade over an older Forge stops its driver first (the timer, a round under way, the dead-man's and the
+  # watching page's keep timers, and the AI runs it started), so nothing of it starts an AI while the add-on is
+  # replaced. `driver install` below takes the rest away and turns the new driver's timer on; when a step fails, the
+  # older driver comes back as restart_older says.
+  if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ] && [ -f "$settings_dir/driver.json" ] && command -v systemctl >/dev/null 2>&1; then
+    driver_dir="$("$node" -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=d&&d.server&&d.server.driver_dir;console.log(typeof v==="string"&&v?v:"/usr/local/lib/godspeed/forge/driver")}catch{console.log("/usr/local/lib/godspeed/forge/driver")}' "$settings_dir/driver.json" 2>/dev/null || true)"
+    for part in ai.mjs onduty.mjs act.mjs release-driver/release-driver.mjs; do
+      if [ -n "$driver_dir" ] && [ -e "$driver_dir/$part" ]; then older_has_ai=1; fi
+    done
+    local old_parts=(factory-driver.timer factory-deadman.timer godspeed-forge-watch-keep.timer factory-driver.service
+      factory-deadman.service factory-driver-keeper.service factory-driver-rollback.service factory-driver-repair.service
+      godspeed-forge-watch-keep.service 'factory-helper-*' 'factory-act-*' 'factory-repair-*'
+      forge-step-owner-questions.service forge-step-plan.service forge-step-questions.service
+      forge-step-question-check.service forge-step-test-machine.service) still
+    if systemctl is-active --quiet factory-driver.timer 2>/dev/null; then driver_was_on=1; fi
+    # a part that is not on this server makes stop say so; what counts is that none of them runs afterwards
+    systemctl stop "${old_parts[@]}" >/dev/null 2>&1 || true
+    if ! still="$(systemctl list-units --all --plain --no-legend --no-pager --state=active,activating,deactivating,reloading "${old_parts[@]}" 2>&1)"; then
+      restart_older
+      stop "The Forge could not check that its older driver stopped, so nothing was replaced: ${still##*$'\n'}. Run this line again."
+    fi
+    still="$(printf '%s\n' "$still" | awk 'NF { print $1 }' | tr '\n' ' ')"
+    if [ -n "${still// /}" ]; then
+      restart_older
+      stop "These parts of the older Forge did not stop, so nothing was replaced: ${still% }. Stop them with systemctl stop, then run this line again."
+    fi
+    stop_idle_laps "$source_directory" "$settings_dir"
+  fi
   FORGE_SOURCE="$source_directory" FORGE_MINIMUM_GODSPEED="$MINIMUM_GODSPEED" FORGE_TEMPORARY_NODE="$temporary_node" \
-    "$node" "$source_directory/lib/install/run.mjs"
+    FORGE_SETTINGS_DIR="$settings_dir" "$node" "$source_directory/lib/install/run.mjs" || {
+    code=$?
+    restart_older
+    exit "$code"
+  }
 
   # An upgrade keeps the factory driver current: as root where this server has the driver's settings, the install ends
   # with `godspeed-forge driver install`.
-  settings_dir="${FORGE_SETTINGS_DIR:-/etc/godspeed-forge}"
   if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ] && [ -f "$settings_dir/driver.json" ]; then
     if [ -n "${FORGE_INSTALL_ROOT:-}" ]; then
       addon="$FORGE_INSTALL_ROOT/addon"
@@ -123,7 +191,11 @@ install_from() {
     fi
     driver_node="$(host_node || true)"
     [ -n "$driver_node" ] || driver_node="$node"
-    "$driver_node" "$addon/bin/godspeed-forge.mjs" driver install --settings-dir "$settings_dir"
+    FORGE_DRIVER_TIMER_WAS_ON="$driver_was_on" "$driver_node" "$addon/bin/godspeed-forge.mjs" driver install --settings-dir "$settings_dir" || {
+      code=$?
+      restart_older
+      exit "$code"
+    }
   fi
   say "The Forge is installed."
   say "$NEXT_STEP"

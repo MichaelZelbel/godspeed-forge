@@ -31,7 +31,7 @@ const github = (repo, calls) => (args, input) => {
 };
 
 testCase("the step declares its cadence and its settings, and none names anyone");
-assert.deepEqual(STEP, { name: "trust", everyMinutes: 2, maxMinutes: 9, inRound: false });
+assert.deepEqual(STEP, { name: "trust", everyMinutes: 2, maxMinutes: 9, inRound: false, forOwner: "the guard that ignores decisions from strangers on your project" });
 assert.ok(SETTINGS.every(s => s.key && s.meaning && ("required" in s)));
 assert.ok(!/MichaelZelbel|\/home\/godspeed|godspeed-archon|\/usr\/local\/lib|\/var\/lib\/godspeed|\/etc\/godspeed/.test(fs.readFileSync(path.join(here, "../../steps/trust.mjs"), "utf8")), "no value of the first owner in the step");
 
@@ -111,10 +111,12 @@ testCase("who may decide travels with each pass: the owner and that project's Ap
   void gh; void seen;
 }
 
-testCase("without keys.env_file the keys file is keys.env in the settings folder");
+testCase("the pass needs no keys and no AI: its environment names no keys file and no token script, and its code starts no assistant");
 {
-  const e = envFor({ settings, env: {}, settingsDir: path.join(tmp, "cfg") }, main, true);
-  assert.equal(e.KEYS_FILE, path.join(tmp, "cfg", "keys.env"));
-  const e2 = envFor({ settings: { ...settings, keys: { ...settings.keys, env_file: "/k/own.env" } }, env: {}, settingsDir: "/cfg" }, main, true);
-  assert.equal(e2.KEYS_FILE, "/k/own.env");
+  const e = envFor({ settings: { ...settings, keys: { ...settings.keys, env_file: "/k/own.env" } }, env: {}, settingsDir: path.join(tmp, "cfg") }, main, true);
+  assert.equal(e.KEYS_FILE, undefined); assert.equal(e.TOKEN_SCRIPT, undefined);
+  assert.deepEqual(Object.keys(e).sort(), ["DRY", "FORGE_NETNS", "FORGE_USER", "OWNER_LOGIN", "REPO", "STATE_DIR", "TRUSTED_LOGINS"]);
+  for (const f of ["../../steps/trust.mjs", "../../steps/trust/pass.mjs"]) {
+    assert.ok(!/\b(?:codex|claude)\b/i.test(fs.readFileSync(path.join(here, f), "utf8")), `${f} names no coding assistant`);
+  }
 }

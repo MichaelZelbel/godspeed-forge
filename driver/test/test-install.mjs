@@ -8,7 +8,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ENTRY = ["driver.mjs", "deadman/deadman.mjs", "keeper.mjs", "watcher/factory-watch.mjs", "pause.mjs"];
+// the steps are found by reading their folder (steps.mjs discoverSteps), so each is an entry point of its own
+const ENTRY = ["driver.mjs", "install.mjs", "cli.mjs", ...fs.readdirSync(path.join(root, "steps")).filter(n => n.endsWith(".mjs")).map(n => `steps/${n}`)];
 const IMPORT = /(?:import|from|import\()\s*(?:[^"'`;]*?\s)?["'](\.{1,2}\/[^"']+)["']/g;
 
 test("every relative import of an installed entry point resolves inside the installed set", () => {
@@ -27,5 +28,5 @@ test("every relative import of an installed entry point resolves inside the inst
     }
   }
   assert.deepEqual(missing, []);
-  assert.ok(seen.size > 15, `walked ${seen.size} files`);
+  assert.ok(seen.size > 10, `walked ${seen.size} files`);
 });

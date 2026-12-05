@@ -13,10 +13,8 @@ export const TEST_RELEASE_SETTINGS = {
   ownerName: "Michael",
   gitEmail: "godspeed@zelbel.de",
   deliveryAuthors: ["godspeed-dev-builder", "godspeed-dev-release"],
-  ownerLogin: "MichaelZelbel",
   trustedBots: ["godspeed-dev-builder[bot]", "godspeed-dev-release[bot]"],
   releaseApp: "godspeed-dev-release[bot]",
-  standingDecision: 'Michael, 2026-11-17: "Yes, build those three And roll them out."; bug-fix-only releases start without his yes',
   notifyCommand: "/usr/local/bin/mc-notify --lane bot --profile godspeed --source release-staging",
 };
 

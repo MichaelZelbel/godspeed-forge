@@ -20,15 +20,12 @@ export const cfg = {
   timezone: "UTC", // the day boundary of the records
   recordsRoot: "", // the checkout of the records repository: releases/<id>/plan.md, staging.json, go.json
   tokenScript: "", // the script that mints an App token: node <script> <role> <owner/repo> --permissions <p>
-  builderHomeDefault: "", // the builder's home on the server, where its AI sessions are measured; "" when not used
   deliveryAuthors: [], // the logins whose "delivered by" comments count (the builder and release Apps)
   stagingOnServerItself: false, // true when this machine IS the server: run its commands locally, not over ssh
   ownerName: "the owner", // how a message names the owner; also the name a person's scope amendment is approved by
   gitEmail: "release-step@users.noreply.github.com", // the e-mail the records commits carry
-  ownerLogin: "", // the owner's GitHub login: whose issues the planner trusts
   trustedBots: [], // the logins of the builder and release Apps that may also decide, "name[bot]"
   releaseApp: "", // the release App's login "name[bot]": whose merges are the release step's
-  standingDecision: "", // the owner's recorded words that start a bug-fix-only release without his yes
   notifyCommand: "", // optional: a program and its fixed arguments that takes --summary --status --act; "" uses the notice queue
   noticesFile: "", // Godspeed's notice queue (notices.json) on the server
 };

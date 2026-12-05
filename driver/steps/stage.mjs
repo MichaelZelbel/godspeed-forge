@@ -10,7 +10,7 @@ import * as S from "./release/auto-stage.mjs";
 import { prepare, settingsFor, stepValue, stepStateDir, refuseMissing, read } from "./release/from-settings.mjs";
 import { clearCommandFor } from "./release/halts.mjs";
 
-export const STEP = { name: "stage", everyMinutes: 15, maxMinutes: 200, inRound: false };
+export const STEP = { name: "stage", everyMinutes: 15, maxMinutes: 200, inRound: false, forOwner: "the part that freezes, checks and stages a finished release" };
 
 const NEEDS = ["repository", "checkout", "recordsCheckout", "kitBootstrap", "server", "tokenScript", "builderApp", "releaseApp"];
 export const SETTINGS = [

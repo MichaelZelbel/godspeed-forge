@@ -800,7 +800,7 @@ async function lookStage(ctx) {
     return true;
   };
   // A halt is kept in the state until it is cleared and handed to the driver, which owns it. Nobody is told
-  // from here: the words go into the driver's inventory and climb its ladder.
+  // from here: the driver tells the owner once, in its own round.
   const haltWith = (key, words, why) => {
     if (!dry) {
       rs.halted = { at: new Date(now()).toISOString(), why, key, words };

@@ -91,6 +91,10 @@ testCase('the inbox units start godspeed-forge inbox as root when a request land
   assert.ok(!/^User=/m.test(u['godspeed-forge-inbox.service']), 'it runs as root');
   assert.ok(u['godspeed-forge-inbox.path'].includes('PathChanged=/srv/data/workspace/.godspeed/forge/inbox\nUnit=godspeed-forge-inbox.service\n'));
   assert.ok(u['godspeed-forge-inbox.timer'].includes('OnUnitActiveSec=1min\n'));
+  assert.ok(!u['godspeed-forge-inbox.service'].includes('SETTINGS_DIR'), 'no settings folder named: the requests use the default');
+  const own = inboxUnits({ node: '/usr/bin/node', forge: '/f.mjs', inbox: '/i', settingsDir: '/srv/forge settings' })['godspeed-forge-inbox.service'];
+  assert.ok(own.includes('Environment="FORGE_SETTINGS_DIR=/srv/forge settings"\n'), 'the settings folder of this install reaches the requests');
+  assert.ok(own.includes('Environment="FD_SETTINGS_DIR=/srv/forge settings"\n'), 'under the name the profile and the older stage check read');
 }
 
 testCase('installing the units writes them, reloads systemd and starts the path unit and the timer');
@@ -250,7 +254,7 @@ testCase('the forge skill is found by the chat for every request the plan names'
 {
   const front = /^---\nname: forge\ndescription: (.+)\n---\n/.exec(skill);
   assert.ok(front, 'frontmatter with name forge and a one-line description');
-  for (const phrase of ['plan release', 'plan the next', 'what should go into the next version', '"go"', 'make it public', 'take it back', 'release status', 'where is the release', 'turn on automatic work', 'pause the factory', 'run one lap', 'where can I watch the factory', 'F7', 'waiting.json', 'set up the Forge']) assert.ok(front[1].includes(phrase), phrase);
+  for (const phrase of ['plan release', 'plan the next', 'what should go into the next version', '"go"', 'make it public', 'take it back', 'release status', 'where is the release', 'turn on automatic work', 'pause the factory', 'run one lap', 'where can I watch the factory', 'waiting.json', 'set up the Forge']) assert.ok(front[1].includes(phrase), phrase);
   assert.ok(!fs.existsSync(path.join(repo, 'skills', 'forge-setup')), 'the old setup skill is gone, so two skills never answer the same request');
 }
 
@@ -258,8 +262,9 @@ testCase('the forge skill tells the chat how to ask the Forge, and carries the p
 {
   for (const must of ['.godspeed/forge/waiting.json', '.godspeed/forge/projects/*.json', '.godspeed/forge/inbox/<id>.json', '.godspeed/forge/outbox/<id>.json', 'two minutes', 'exactly as they wrote it',
     'Tell the owner its `say`, and nothing more', 'godspeed-forge setup owner/repository', 'Shall I start it?', 'what is wrong for the', 'what the owner found', 'features', 'Decide every question of how yourself',
-    'Nothing is sent to the Forge before the yes', '"kind": "plan"', '"version"', '"summary"', '"items"', '"outcome"', '"size"', '"why"', '"later"', '"handle": "F7"']) assert.ok(skill.includes(must), must);
-  for (const kind of ['go', 'take-back', 'status', 'work-on', 'work-off', 'lap', 'answer', 'watch']) assert.ok(skill.includes(`kind \`${kind}\``), kind);
+    'Nothing is sent to the Forge before the yes', '"kind": "plan"', '"version"', '"summary"', '"items"', '"outcome"', '"size"', '"why"', '"later"', 'Owner decisions needed']) assert.ok(skill.includes(must), must);
+  for (const kind of ['go', 'take-back', 'status', 'work-on', 'work-off', 'lap', 'watch']) assert.ok(skill.includes(`kind \`${kind}\``), kind);
+  assert.ok(!skill.includes('kind `answer`') && !/\bF7\b/.test(skill), 'the factory answers its own questions: no answer request and no question handles');
 }
 
 testCase('everything the owner reads from the install, the skill and the inbox is plain: no long dashes, at most one link');

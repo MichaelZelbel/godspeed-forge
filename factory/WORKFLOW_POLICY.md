@@ -45,9 +45,15 @@ Hidden scenarios run once per release candidate, never per lap and never twice o
   `python factory/consumer.py holdouts status` shows what the next pass would run and the ledger.
   A manager is launched with `consumer.py run archon-manager` (the host timer's command), which decides
   `holdout_run` itself; a scheduled `archon-manager` trigger is decided at each `schedule fire` (not on
-  macOS, where Archon's own scheduler fires it). A commit is recorded when it is handed out, so a launch
-  that then fails does not get it again: ask for it with `holdouts request <ref>` after removing its
-  ledger line by hand.
+  macOS, where Archon's own scheduler fires it). A scheduled manager starts on a tick only when a
+  candidate waits, and never while its last pass still runs; while such a pass has not ended, no
+  manager is started by hand either (Archon's run list cannot tell the two apart). A commit goes into the ledger when it is handed
+  to a pass (a scheduled one right before its dispatch, which takes it back out if it fails, and is not
+  dispatched when a run by hand took the commit in the meantime, before or after the trigger was written); a run by
+  hand that fails gives it back, and so does a scheduled pass that fails, is cancelled
+  or never shows up in Archon's run list, up to three scheduled passes per commit. After that the
+  commit is left to the owner: removing its lines from the ledger lets the next pass try again. A
+  verify that already ran on a commit refuses a repeat by itself.
 
 ## Runtime and review evidence
 

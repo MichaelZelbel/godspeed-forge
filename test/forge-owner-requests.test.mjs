@@ -1,8 +1,8 @@
-// The owner's requests the chat hands to the Forge (lib/owner/releases.mjs, lib/owner/questions.mjs) and the App
-// tokens they use (lib/app-token.mjs), against a stand-in GitHub on 127.0.0.1 and a stand-in bridge to Godspeed.
-// The acceptance of tickets 02 (filing) and 05 (go, take it back, release status) of the Forge 0.1.0 plan, and the
-// answer half of ticket 03. No network, no AI.
-// test cases: 16
+// The owner's requests the chat hands to the Forge (lib/owner/releases.mjs) and the App tokens they use
+// (lib/app-token.mjs), against a stand-in GitHub on 127.0.0.1 and a stand-in bridge to Godspeed. The acceptance of
+// tickets 02 (filing) and 05 (go, take it back, release status) of the Forge 0.1.0 plan. Since 0.4.0 the factory answers
+// its own questions (driver/steps/owner-questions.mjs), so there is no answer request. No network, no AI.
+// test cases: 15
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,10 +10,8 @@ import { testCase } from './cases.mjs';
 import { fakeGithub, standInBridge, setUpProject, standInGh, tmpDir, assertPlain } from './forge-owner-fakes.mjs';
 import { appToken, AppTokenError, forgetAppTokens } from '../lib/app-token.mjs';
 import { plan, go, takeBack, status } from '../lib/owner/releases.mjs';
-import { answer } from '../lib/owner/questions.mjs';
-import { releaseRecord, saveRelease, saveQuestions, readQuestions, emptyQuestions, factsFile, WAITING_FILE } from '../driver/steps/owner/records.mjs';
-import { idOf, keyOf } from '../driver/steps/owner/questions.mjs';
-import { projectWords, planWords, goWords, takeBackWords, statusWords, answerWords, questionMessage, questionsGone, stageWords, notPlain } from '../driver/steps/owner/words.mjs';
+import { releaseRecord, saveRelease, factsFile, WAITING_FILE } from '../driver/steps/owner/records.mjs';
+import { projectWords, planWords, goWords, takeBackWords, statusWords, stageWords, notPlain } from '../driver/steps/owner/words.mjs';
 
 const gh = await fakeGithub();
 const REPO = 'acme/my-app', SIDE = 'acme/side', EMPTY = 'acme/empty';
@@ -88,6 +86,26 @@ testCase('a plan that breaks a rule is refused in one plain sentence, and nothin
   assert.equal(await say({}, 'yes', ''), 'Which project do you mean: empty, my-app or side?');
   assert.deepEqual(writesSince(before), [], 'nothing was written to GitHub');
   assert.equal(fs.existsSync(path.join(state, 'projects/acme/my-app/releases')), false, 'and nothing into the Forge\'s state');
+}
+
+testCase('a plan for a project whose releases the older stage step stages from its own records is refused, since it would never be put up to try; with that step off it is not');
+{
+  const settingsDir = tmpDir('forge-settings-');
+  fs.mkdirSync(path.join(settingsDir, 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(settingsDir, 'projects', 'acme--my-app.json'), JSON.stringify({ repository: REPO, releases: { records: '/somewhere' } }));
+  fs.writeFileSync(path.join(settingsDir, 'driver.json'), JSON.stringify({ steps: { stage: { enabled: true } } }));
+  const before = gh.S.calls.length;
+  const r = await plan({ id: 'req-older', kind: 'plan', project: 'my-app', words: 'yes', ...goodPlan }, ctx({ settingsDir }));
+  assert.deepEqual(r, { ok: false, say: planWords.refused(REPO, '1.3.0', planWords.reasons.olderStage) });
+  assertPlain(assert, r.say);
+  assert.deepEqual(writesSince(before), [], 'nothing was written to GitHub');
+  assert.equal(releaseRecord(state, REPO, '1.3.0'), null, 'and nothing kept');
+  const { olderStageDrives } = await import('../driver/steps/owner/profile.mjs');
+  assert.equal(olderStageDrives(REPO, { dir: settingsDir }), true);
+  assert.equal(olderStageDrives(SIDE, { dir: settingsDir }), false, 'a project without a releases block');
+  fs.writeFileSync(path.join(settingsDir, 'driver.json'), JSON.stringify({ steps: { stage: { enabled: false } } }));
+  assert.equal(olderStageDrives(REPO, { dir: settingsDir }), false, 'the stage step turned off: the Forge stages it');
+  assert.equal(olderStageDrives(REPO, { dir: path.join(settingsDir, 'none') }), false, 'no settings folder');
 }
 
 testCase('on the yes, each item becomes one issue with the ticket headings, filed through the builder App, and the record says which is which');
@@ -241,60 +259,15 @@ testCase('release status answers in at most two plain sentences');
   delete side.candidate;
   side.items[0].done = { pr: 3, commit: C1, mergedAt: '2026-11-22T08:00:00Z' };
   await saveRelease(state, side);
-  const q = emptyQuestions();
-  q.next = 2;
-  q.questions.push({ repository: SIDE, key: keyOf('Colour'), qid: idOf(SIDE, keyOf('Colour')), handle: 'F1', status: 'told', issue: 7, number: 1, heading: 'Colour', text: 'side: Which colour?' });
-  await saveQuestions(state, q);
   const said = {
     side: (await status({ id: 's1', kind: 'status', project: 'side' }, ctx())).say,
     app: (await status({ id: 's2', kind: 'status', project: 'my-app' }, ctx())).say,
     empty: (await status({ id: 's3', kind: 'status', project: 'empty' }, ctx())).say
   };
-  assert.equal(said.side, 'side 0.2.0 is being built: 1 of 2 changes are done. Nothing is public yet, and 1 question waits for your answer.');
+  assert.equal(said.side, 'side 0.2.0 is being built: 1 of 2 changes are done. Nothing is public yet.');
   assert.equal(said.app, 'Nothing new of my-app is being built. 1.2.0 is public.');
   assert.equal(said.empty, 'Nothing new of empty is being built. Nothing is public yet.');
   for (const text of Object.values(said)) { assert.ok(sentences(text).length <= 2, text); assertPlain(assert, text); }
-}
-
-testCase('an answer is posted once as an Owner decision with the owner\'s words verbatim; a repeat, an unknown and a withdrawn handle get one plain sentence');
-{
-  const appIssue = { number: 40, title: 'Owner decisions needed', body: '### 1. Should the welcome screen greet people by name?\nx\n- (a) Greet them by name.\n- (b) Greet them with a plain hello.\n', state: 'open', labels: [], user: { login: `${appApps.builder.slug}[bot]`, type: 'Bot' } };
-  const bot = `${appApps.builder.slug}[bot]`.toLowerCase();
-  // a stranger's issue with the same title, which a record must never lead an answer to
-  app.issues.push({ number: 41, title: 'Owner decisions needed', body: '### 1. Anything?\nx\n', state: 'open', labels: [], user: { login: 'a-stranger', type: 'User' } });
-  app.issues.push(appIssue);
-  const heading = 'Should the welcome screen greet people by name?';
-  const q = emptyQuestions();
-  q.next = 3;
-  q.questions.push({ repository: REPO, key: keyOf(heading), qid: idOf(REPO, keyOf(heading)), handle: 'F1', status: 'told', issue: 40, openedBy: bot, number: 1, heading, options: [{ label: '(a)', text: 'Greet them by name.' }, { label: '(b)', text: 'Greet them with a plain hello.' }], text: `my-app: ${heading}` });
-  q.questions.push({ repository: REPO, key: 'gone', qid: 'gone', handle: 'F2', status: 'withdrawn', issue: 40, openedBy: bot, number: 2, heading: 'Gone' });
-  await saveQuestions(state, q);
-  const r = await answer({ id: 'a1', kind: 'answer', handle: 'F1', words: 'F1 2', at: '2026-11-22T10:05:00Z' }, ctx());
-  assert.deepEqual(r, { ok: true, say: 'Your answer to F1 is passed on to the my-app factory.' });
-  const comments = app.comments['40'];
-  assert.equal(comments.length, 1);
-  assert.equal(comments[0].body, [
-    'Owner decision (question 1: Should the welcome screen greet people by name?)',
-    '',
-    '> F1 2',
-    '',
-    'The owner picked option (b): Greet them with a plain hello.',
-    'The owner\'s own words, sent in their chat on 2026-11-22T10:05:00Z, relayed verbatim by the Forge.',
-    `<!-- godspeed-forge owner-decision F1 ${idOf(REPO, keyOf(heading))} -->`
-  ].join('\n'));
-  assert.equal(gh.S.calls.filter(c => c.method === 'POST' && c.path.endsWith('/comments')).at(-1).role, 'builder');
-  assert.deepEqual(bridge.json(WAITING_FILE).items, [], 'the answered question no longer waits');
-  assert.deepEqual(await answer({ id: 'a2', kind: 'answer', handle: 'F1', words: 'F1 1' }, ctx()), { ok: false, say: 'You already answered F1, so I did not pass this on again.' });
-  assert.equal(app.comments['40'].length, 1, 'posted once');
-  assert.deepEqual(await answer({ id: 'a3', kind: 'answer', handle: 'F9', words: 'yes' }, ctx()), { ok: false, say: 'I have no question F9 for you. No question is waiting for your answer.' });
-  assert.deepEqual(await answer({ id: 'a4', kind: 'answer', words: 'F2: keep it' }, ctx()), { ok: false, say: 'Question F2 was taken back by the my-app factory, so your answer was not passed on.' });
-  assert.deepEqual(await answer({ id: 'a5', kind: 'answer', words: 'yes please' }, ctx()), { ok: false, say: 'Tell me which question you are answering, like F1, and your answer.' });
-  assert.equal(app.comments['40'].length, 1, 'nothing more was posted');
-  const later = readQuestions(state);
-  later.questions.push({ repository: REPO, key: 'swapped', qid: 'swapped', handle: 'F3', status: 'told', issue: 41, openedBy: 'a-stranger', number: 1, heading: 'Anything?' });
-  await saveQuestions(state, later);
-  assert.deepEqual(await answer({ id: 'a6', kind: 'answer', handle: 'F3', words: 'F3 yes' }, ctx()), { ok: false, say: 'I did not pass your answer to F3 on, because that question on GitHub is no longer the factory\'s own.' });
-  assert.equal(app.comments['41'], undefined, 'never posted on an issue the factory did not open');
 }
 
 testCase('a move of live GitHub refuses the release App because it brings in a workflow change is made once with the owner\'s own sign-in; any other refusal is a plain failure without it');
@@ -386,14 +359,10 @@ testCase('every sentence the owner can get from these requests and steps is plai
     projectWords.noneSetUp(), projectWords.unknown('x', [R, 'acme/side']), projectWords.several([R, 'acme/side']),
     planWords.started(R, '1.3.0', 1), planWords.startedOff(R, '1.3.0', 1), planWords.already(R, '1.3.0', T), planWords.noAccess(R, '1.3.0'), planWords.githubFailed(R, '1.3.0'),
     ...['building', 'checking', 'staged'].map(s => planWords.busy(R, '1.3.0', s)),
-    ...[planWords.reasons.noYes, planWords.reasons.version('x'), planWords.reasons.notNewer('1.0.0', '1.2.0'), planWords.reasons.noItems, planWords.reasons.tooMany(8), planWords.reasons.item(1), planWords.reasons.notPlain(2), planWords.reasons.summaryNotPlain].map(reason => planWords.refused(R, '1.3.0', reason)),
+    ...[planWords.reasons.noYes, planWords.reasons.version('x'), planWords.reasons.notNewer('1.0.0', '1.2.0'), planWords.reasons.noItems, planWords.reasons.tooMany(8), planWords.reasons.item(1), planWords.reasons.notPlain(2), planWords.reasons.summaryNotPlain, planWords.reasons.olderStage].map(reason => planWords.refused(R, '1.3.0', reason)),
     ...Object.values(goWords).map(f => f(R, '1.3.0', U)), ...Object.values(takeBackWords).map(f => f(R, '1.3.0', '1.2.0')),
     statusWords.building(R, '1.3.0', 1, 1), statusWords.stuck(R, '1.3.0'), statusWords.checking(R, '1.3.0'), statusWords.staged(R, '1.3.0', U), statusWords.failed(R, '1.3.0'), statusWords.stagingFailed(R, '1.3.0'), statusWords.idle(R),
-    statusWords.publicAnd('1.2.0', 2), statusWords.publicAnd(null, 0),
-    answerWords.passed(R, 'F1'), answerWords.unknown('F9', ['F1', 'F2']), answerWords.already('F1'), answerWords.withdrawn(R, 'F1'), answerWords.missing, answerWords.failed('F1'), answerWords.untrusted('F1'),
-    questionMessage(R, 'F1', { question: 'Should it greet people?', example: 'When you open it, it says Welcome.', choices: ['Greet them.', 'Do not.', 'Ask them.'] }, { deadline: T, fallback: 'keep the plain welcome' }),
-    questionMessage(R, 'F1', { question: '', example: '', choices: [] }, { link: 'https://github.example/acme/my-app/issues/3' }),
-    questionsGone(R),
+    statusWords.publicAnd('1.2.0'), statusWords.publicAnd(null),
     stageWords.ready(R, '1.3.0', U), stageWords.stagingFailed(R, '1.3.0'), stageWords.closedUndone(R, '1.3.0', 'Sort a list'),
     stageWords.failedChecks(R, '1.3.0', [stageWords.check.static, stageWords.check.unit({ passed: 1, total: 2 }), stageWords.check.unit(null), stageWords.check.timeout('unit', 25), stageWords.check.start('static'), stageWords.check.unfinished, stageWords.check.setup])
   ];
@@ -401,33 +370,6 @@ testCase('every sentence the owner can get from these requests and steps is plai
     assertPlain(assert, text);
     assert.equal(notPlain(text), '', text);
   }
-  assert.equal(
-    questionMessage(R, 'F4', { question: 'Should it greet people?', example: '', choices: [] }),
-    'my-app: Should it greet people?\nIt waits for your answer.\nReply "F4" and your answer in your own words.'
-  );
-  assert.equal(
-    questionMessage(R, 'F4', { question: '', example: 'When you open it, the first screen is empty.', choices: [] }),
-    'my-app: When you open it, the first screen is empty.\nIt waits for your answer.\nReply "F4" and your answer in your own words.'
-  );
-}
-
-testCase('one message answering two questions is two answers, neither lost nor merged into the other');
-{
-  const heading = h => ({ key: keyOf(h), qid: idOf(REPO, keyOf(h)), heading: h });
-  const bot = `${appApps.builder.slug}[bot]`.toLowerCase();
-  app.issues.push({ number: 50, title: 'Owner decisions needed', body: 'x', state: 'open', labels: [], user: { login: `${appApps.builder.slug}[bot]`, type: 'Bot' } });
-  const q = emptyQuestions();
-  q.next = 12;
-  q.questions.push({ repository: REPO, ...heading('Should it say hello?'), handle: 'F10', status: 'told', issue: 50, openedBy: bot, number: 1, options: [] });
-  q.questions.push({ repository: REPO, ...heading('Should it say goodbye?'), handle: 'F11', status: 'told', issue: 50, openedBy: bot, number: 2, options: [] });
-  await saveQuestions(state, q);
-  const r = await answer({ id: 'm1', kind: 'answer', words: 'F10: only on Mondays\nF11: yes', at: '2026-11-22T11:00:00Z' }, ctx());
-  assert.deepEqual(r, { ok: true, say: 'Your answer to F10 is passed on to the my-app factory. Your answer to F11 is passed on to the my-app factory.' });
-  const comments = app.comments['50'];
-  assert.equal(comments.length, 2);
-  assert.ok(comments[0].body.includes('> F10: only on Mondays') && !comments[0].body.includes('yes'));
-  assert.ok(comments[1].body.includes('> F11: yes') && !comments[1].body.includes('Mondays'));
-  assert.deepEqual(readQuestions(state).questions.filter(x => ['F10', 'F11'].includes(x.handle)).map(x => x.status), ['answered', 'answered']);
 }
 
 await gh.close();

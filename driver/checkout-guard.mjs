@@ -1,6 +1,6 @@
 // Root never writes in the factory user's folders (issue #157, the Forge 0.3.1 ticket 08).
 //
-// On 2026-11-22 at 01:16 an acting run (onduty.mjs: Codex, running as root on the first owner's server) checked out a lap's
+// On 2026-11-22 at 01:16 an AI run with a root shell (Codex, started by the Forge 0.3's driver on the first owner's server; that run is gone since 0.4.0) checked out a lap's
 // branch in the main project's factory checkout and committed a merge there for a pull request. Root's own git config listed
 // that checkout as a safe directory, so git let it. From then on HEAD, the index, the logs, 1,298 git files and about 40,000
 // working-tree files were root's: the factory user's `git fetch` failed ("unable to append to
@@ -14,9 +14,7 @@
 //     run git there as the factory user;
 //   - in the same processes, a file root makes in the factory user's home (a step's file in a checkout's folder)
 //     is given at once to the owner of the folder it is in, so nothing the driver writes there stays root's;
-//   - an acting run and a dead-man's repair run (an AI with a root shell) have the factory's checkouts read-only in their unit
-//     (onduty.mjs controlPlane, deadman.mjs launchRepair), and their briefs say where they work instead;
-//   - housekeeping gives every checkout back to the factory user each round and proves its `git fetch` works (housekeeping.mjs).
+//   - since 0.4.0 the driver starts no AI at all, so no AI run with a root shell is there to make that mistake again.
 // A guard that only applies to root: anything else cannot make a file root's.
 import fs from "node:fs";
 import path from "node:path";
@@ -242,7 +240,7 @@ export function enforceCheckoutGuard(account = factoryAccount(), { root = isRoot
 // symlinkSync, openSync that creates, mkdirSync) is given at once to the owner of the folder it is in, when it came out root's:
 // a step's file in a checkout's folder (also when it is written again through a renamed temporary file), a
 // helper's file in its work folder. A folder of root's keeps root's files (someone made it so on purpose). Never through a link:
-// lchown changes a link itself. If giving it back fails, the file stays as it is and housekeeping gives it back in its round.
+// lchown changes a link itself. If giving it back fails, the file stays as it is (the step's next write tries again).
 const MAKERS = [["writeFileSync", 0], ["appendFileSync", 0], ["copyFileSync", 1], ["renameSync", 1], ["symlinkSync", 1], ["openSync", 0], ["mkdirSync", 0]];
 function givesFilesBack(account, saved, fsOps) {
   const real = { lstat: fs.lstatSync, stat: fs.statSync, lchown: fs.lchownSync };
@@ -270,7 +268,7 @@ function givesFilesBack(account, saved, fsOps) {
         const first = typeof r === "string" ? r.replace(/^\\\\\?\\/, "") : ""; // (Windows answers with a \\?\ prefix)
         const made = name === "mkdirSync" && first ? (() => { const chain = []; for (let p = t; p.length >= first.length; p = path.dirname(p)) { chain.unshift(p); if (p === first || path.dirname(p) === p) break; } return chain; })() : [t];
         for (const p of made) giveBack(p);
-      } catch { /* left as it is: housekeeping gives it back */ }
+      } catch { /* left as it is: the next write tries again */ }
       return r;
     };
   }

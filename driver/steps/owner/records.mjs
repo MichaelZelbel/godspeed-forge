@@ -194,8 +194,8 @@ export function activeRelease(records) {
 export const publicRelease = records => [...records].reverse().find(r => r.state === "public") || null;
 
 // ---------------------------------------------------------------- the factory's questions
-// next: the next handle's number; gone: the repositories whose questions issue is gone right now; goneCount: how
-// often each one's issue went away, so each time it goes is said once, with its own message id.
+// What the owner-questions step decided, one record per question ({ repository, key, status, items, decided }); older
+// releases also kept next, gone and goneCount here, which are kept as they are.
 export const emptyQuestions = () => ({ next: 1, questions: [], gone: {}, goneCount: {} });
 export function readQuestions(state) {
   const q = readJson(forgePaths(state).questionsFile, null);
@@ -203,7 +203,6 @@ export function readQuestions(state) {
   return q && Array.isArray(q.questions) ? { ...q, next: Number(q.next) || 1, questions: q.questions, gone: q.gone || {}, goneCount: q.goneCount || {} } : emptyQuestions();
 }
 export const saveQuestions = (state, q) => writePrivate(forgePaths(state).questionsFile, q);
-export const openQuestions = q => q.questions.filter(x => x.status === "told");
 
 // ---------------------------------------------------------------- the files in Godspeed's workspace
 export async function readWorkspaceJson(gs, rel) {
@@ -217,11 +216,10 @@ export async function readWorkspaceJson(gs, rel) {
 }
 export const writeWorkspaceJson = (gs, rel, value) => gs.writeWorkspaceFile(rel, `${JSON.stringify(value, null, 2)}\n`);
 
-// waiting.json, written whole from the records each time: the questions told and not yet answered, and the
-// releases put up to try that wait for the owner's go. The chat matches a bare "go" or answer to it.
+// waiting.json, written whole from the records each time: the releases put up to try that wait for the owner's go. The
+// chat matches a bare "go" to it. (The factory's questions are decided by the factory and never wait for the owner.)
 export async function writeWaiting(gs, state, now = Date.now()) {
-  const q = readQuestions(state);
-  const items = openQuestions(q).map(x => ({ handle: x.handle, kind: "question", project: x.repository, text: x.text || "" }));
+  const items = [];
   for (const { repository } of setUpProjects(state)) {
     const staged = releaseRecords(state, repository).filter(r => r.state === "staged");
     const r = staged.at(-1);
