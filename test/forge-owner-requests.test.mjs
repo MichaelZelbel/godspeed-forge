@@ -2,7 +2,7 @@
 // (lib/app-token.mjs), against a stand-in GitHub on 127.0.0.1 and a stand-in bridge to Godspeed. The acceptance of
 // tickets 02 (filing) and 05 (go, take it back, release status) of the Forge 0.1.0 plan. Since 0.4.0 the factory answers
 // its own questions (driver/steps/owner-questions.mjs), so there is no answer request. No network, no AI.
-// test cases: 14
+// test cases: 15
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -86,6 +86,26 @@ testCase('a plan that breaks a rule is refused in one plain sentence, and nothin
   assert.equal(await say({}, 'yes', ''), 'Which project do you mean: empty, my-app or side?');
   assert.deepEqual(writesSince(before), [], 'nothing was written to GitHub');
   assert.equal(fs.existsSync(path.join(state, 'projects/acme/my-app/releases')), false, 'and nothing into the Forge\'s state');
+}
+
+testCase('a plan for a project whose releases the older stage step stages from its own records is refused, since it would never be put up to try; with that step off it is not');
+{
+  const settingsDir = tmpDir('forge-settings-');
+  fs.mkdirSync(path.join(settingsDir, 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(settingsDir, 'projects', 'acme--my-app.json'), JSON.stringify({ repository: REPO, releases: { records: '/somewhere' } }));
+  fs.writeFileSync(path.join(settingsDir, 'driver.json'), JSON.stringify({ steps: { stage: { enabled: true } } }));
+  const before = gh.S.calls.length;
+  const r = await plan({ id: 'req-older', kind: 'plan', project: 'my-app', words: 'yes', ...goodPlan }, ctx({ settingsDir }));
+  assert.deepEqual(r, { ok: false, say: planWords.refused(REPO, '1.3.0', planWords.reasons.olderStage) });
+  assertPlain(assert, r.say);
+  assert.deepEqual(writesSince(before), [], 'nothing was written to GitHub');
+  assert.equal(releaseRecord(state, REPO, '1.3.0'), null, 'and nothing kept');
+  const { olderStageDrives } = await import('../driver/steps/owner/profile.mjs');
+  assert.equal(olderStageDrives(REPO, { dir: settingsDir }), true);
+  assert.equal(olderStageDrives(SIDE, { dir: settingsDir }), false, 'a project without a releases block');
+  fs.writeFileSync(path.join(settingsDir, 'driver.json'), JSON.stringify({ steps: { stage: { enabled: false } } }));
+  assert.equal(olderStageDrives(REPO, { dir: settingsDir }), false, 'the stage step turned off: the Forge stages it');
+  assert.equal(olderStageDrives(REPO, { dir: path.join(settingsDir, 'none') }), false, 'no settings folder');
 }
 
 testCase('on the yes, each item becomes one issue with the ticket headings, filed through the builder App, and the record says which is which');
@@ -339,7 +359,7 @@ testCase('every sentence the owner can get from these requests and steps is plai
     projectWords.noneSetUp(), projectWords.unknown('x', [R, 'acme/side']), projectWords.several([R, 'acme/side']),
     planWords.started(R, '1.3.0', 1), planWords.startedOff(R, '1.3.0', 1), planWords.already(R, '1.3.0', T), planWords.noAccess(R, '1.3.0'), planWords.githubFailed(R, '1.3.0'),
     ...['building', 'checking', 'staged'].map(s => planWords.busy(R, '1.3.0', s)),
-    ...[planWords.reasons.noYes, planWords.reasons.version('x'), planWords.reasons.notNewer('1.0.0', '1.2.0'), planWords.reasons.noItems, planWords.reasons.tooMany(8), planWords.reasons.item(1), planWords.reasons.notPlain(2), planWords.reasons.summaryNotPlain].map(reason => planWords.refused(R, '1.3.0', reason)),
+    ...[planWords.reasons.noYes, planWords.reasons.version('x'), planWords.reasons.notNewer('1.0.0', '1.2.0'), planWords.reasons.noItems, planWords.reasons.tooMany(8), planWords.reasons.item(1), planWords.reasons.notPlain(2), planWords.reasons.summaryNotPlain, planWords.reasons.olderStage].map(reason => planWords.refused(R, '1.3.0', reason)),
     ...Object.values(goWords).map(f => f(R, '1.3.0', U)), ...Object.values(takeBackWords).map(f => f(R, '1.3.0', '1.2.0')),
     statusWords.building(R, '1.3.0', 1, 1), statusWords.stuck(R, '1.3.0'), statusWords.checking(R, '1.3.0'), statusWords.staged(R, '1.3.0', U), statusWords.failed(R, '1.3.0'), statusWords.stagingFailed(R, '1.3.0'), statusWords.idle(R),
     statusWords.publicAnd('1.2.0'), statusWords.publicAnd(null),

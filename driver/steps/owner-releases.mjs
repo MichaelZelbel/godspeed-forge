@@ -196,6 +196,8 @@ async function lookAt(ctx, gs, state, project, now) {
   const fresh = version => releaseRecord(state, repository, version);
 
   let record = activeRelease(releaseRecords(state, repository));
+  // a release planned here before the older stage step drove this project: said in the status, never staged twice
+  if (record && olderStepStages(settings, project)) said.push(`${record.version}: not put up to try here, because the older stage step stages this project from its release records`);
   if (record && !olderStepStages(settings, project)) {
     if (record.state === "checking") {
       // a run that was stopped in the middle of the checks: the release did not pass

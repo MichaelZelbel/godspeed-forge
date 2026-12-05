@@ -98,3 +98,18 @@ export function profileFromSettingsFolder(repository, { dir } = {}) {
   }
   return { profile: {} };
 }
+
+// Whether the older one-owner stage step drives a project's releases, read from the same settings folder: its project
+// file has a releases block and driver.json does not turn the stage step off. Then the Forge's own release watch never
+// stages it (owner-releases.mjs, olderStepStages), so the chat refuses to plan it rather than start a release that
+// would wait for ever. A folder or file that cannot be read counts as no.
+export function olderStageDrives(repository, { dir } = {}) {
+  const base = dir || process.env.FD_SETTINGS_DIR || defaultSettingsDir();
+  const json = file => { try { return JSON.parse(fs.readFileSync(path.join(base, file), "utf8")); } catch { return null; } };
+  let names;
+  try { names = fs.readdirSync(path.join(base, "projects")).filter(n => n.endsWith(".json")).sort(); } catch { return false; }
+  const project = names.map(n => [n, json(path.join("projects", n))]).find(([n, p]) => p && (p.repository === repository || n === `${String(repository).replace("/", "--")}.json`));
+  if (!project || !project[1].releases) return false;
+  const driver = json("driver.json") || {};
+  return !(driver.steps && driver.steps.stage && driver.steps.stage.enabled === false);
+}

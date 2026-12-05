@@ -20,7 +20,7 @@ The Forge gives anyone who has Godspeed and a GitHub project a whole development
 - [Cole Medin's AI software factory](https://github.com/coleam00/ai-software-factory) builds it,
   one ticket at a time,
 - the factory decides its own questions and never stops to ask you, and it takes no choice that
-  spends money, publishes or deletes anything,
+  spends money, publishes, sends something to other people or deletes anything,
 - a finished release lands on your staging copy by itself,
 - and your "go" makes it public, while "take it back" returns the version before.
 
@@ -135,8 +135,8 @@ workflow.
 Setup installs it when it finishes as root on a Linux server with systemd. You can also install or upgrade it any
 time with `godspeed-forge driver install`. Installing over an older Forge takes away what that Forge ran beside the
 driver: the dead-man, the keeper with its repair and rollback units, its hook on the driver, its folder and its HOLD
-note, any AI run the old driver had started, the steps that are gone (plan, questions, test-machine) and the outside
-watcher's workflows in its GitHub repository. It also sets every project's schedule so that the factory starts no lap
+note, the hourly timer that set the watching page up again and restarted it, any AI run the old driver had started,
+the steps that are gone (plan, questions, test-machine) and the outside watcher's workflows in its GitHub repository. It also sets every project's schedule so that the factory starts no lap
 on its own when there is nothing to build. Your own units and the old state folders stay as they are.
 `godspeed-forge driver round --dry-run` shows what one round would do and changes nothing,
 `godspeed-forge driver status` says how each step is, and `godspeed-forge driver status --decisions` lists what the
@@ -198,12 +198,14 @@ If the page does not open, your hosting company's firewall may be blocking it: l
   neither GitHub nor an AI. Before each start, a small preparation (`lib/watch-prepare.mjs`) makes what Archon's
   server would otherwise write first, only when it is missing and with Archon's own code, as the factory's account:
   the database on a server whose factory has not run yet, Archon's local key and the two side files.
-- **It keeps running.** The service `godspeed-forge-watch` starts with the server and again when it stops, as the
-  account the factory runs as (`server.factory_user` in `driver.json`, root on a server the Forge set up). An hourly
-  check (`godspeed-forge-watch-keep.timer`) puts back a site, container or service that went missing. When the factory
-  moves to another Archon, the next install, setup or hourly check builds the page from it beside the old one, which
-  goes once the new one answers; a new one that does not answer gives way to the old one, which runs again, and only
-  the install line, setup or `godspeed-forge watch` try the new one again. The page's copy of Archon lives in
+- **It keeps running.** The service `godspeed-forge-watch` starts with the server and again after a crash, as the
+  account the factory runs as (`server.factory_user` in `driver.json`, root on a server the Forge set up). Nothing
+  looks after it on a timer: the install line, setup and `godspeed-forge watch` set it up and bring it up to date, and
+  a page you stopped stays stopped. (Before 0.4.0 an hourly timer, `godspeed-forge-watch-keep`, set it up again and
+  restarted what it found stopped; an update switches it off and removes it.) When the factory moves to another
+  Archon, the next install, setup or `godspeed-forge watch` builds the page from it beside the old one, which goes
+  once the new one answers; a new one that does not answer gives way to the old one, which runs again, and the next of
+  those tries the new one again. The page's copy of Archon lives in
   `/opt/godspeed-forge/watch/` (about 2 GB per version).
 - **When it cannot be set up** (no web address from Godspeed, tailnet or DNS name for the server, a Godspeed too old to give add-ons one,
   a download that failed, or a factory whose Archon keeps its records in a database server through `DATABASE_URL`

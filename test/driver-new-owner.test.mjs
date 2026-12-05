@@ -92,12 +92,18 @@ testCase('setup writes these settings once, with the notice file the bridge to G
   assert.equal(JSON.parse(await readFile(join(root, 'etc', 'driver.json'), 'utf8')).owner.name, 'Kept');
 }
 
-testCase('each step the settings turn off refuses a new owner\'s settings when turned on');
+testCase('each step the settings turn off refuses a new owner\'s settings when turned on; trust lacks nothing and is off by choice');
 {
   for (const name of NEW_OWNER_OFF) {
     const { dir } = await settingsFolder(driver => { driver.steps[name] = { enabled: true }; });
     const step = found.steps.find(s => s.name === name);
     assert(step, `the step ${name} is in the driver`);
+    if (name === 'trust') {
+      // since 0.4.0 the guard reads and writes with the factory account's gh sign-in, which a new owner's settings name;
+      // on a new owner's server that is the owner's own account, so it stays off (driver/cli.mjs)
+      assert.equal(refusal(() => loadSettings(dir, { steps: found.steps })), null, 'trust lacks no setting');
+      continue;
+    }
     const refused = refusal(() => loadSettings(dir, { steps: found.steps }));
     if (refused) {
       assert.match(refused, /lack: /, `${name}: ${refused}`);

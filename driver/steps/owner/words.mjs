@@ -41,6 +41,7 @@ export const planWords = {
     item: i => `change ${i} is missing what it is, what it changes for the people using it, its size (light, full or large) or why.`,
     notPlain: i => `change ${i} is not in everyday words yet: it names a number, a file or the factory's own terms.`,
     summaryNotPlain: "the one line about the release is not in everyday words yet: it names a number, a file or the factory's own terms.",
+    olderStage: "this server still puts its releases up to try the older way, from release records of its own, so a plan made here would never be put up to try. Plan it in those records, or turn off the older stage step in the driver's settings so the Forge puts it up to try.",
   },
 };
 
