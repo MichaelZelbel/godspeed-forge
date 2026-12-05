@@ -88,11 +88,11 @@ testCase("nothing pages (2026-11-28): a recommendation that spends, publishes or
 testCase("as the book says: an answer that sends something to other people or deletes something is never taken, while what the product lets its own users do is product behaviour");
 {
   assert.match(WORDS.delete.why, /delete something/);
-  for (const s of ["delete the old URL", "remove the old web address", "wipe the database", "drop the users table", "purge stale backups", "delete it", "delete backups", "delete URL", "destroy database", "wipe logs", "clear the logs"])
+  for (const s of ["delete the old URL", "remove the old web address", "wipe the database", "drop the users table", "purge stale backups", "delete it", "delete backups", "delete URL", "destroy database", "wipe logs", "clear the logs", "Remove old files", "Clear the cache", "throw away the old images"])
     assert.equal((categoryOf(s) || {}).category, "delete", `"${s}" deletes something`);
   for (const s of ["email the maintainer", "contact support", "report it upstream", "open an issue upstream", "send a pull request to the upstream project", "ask the maintainers", "write to the vendor"])
     assert.equal((categoryOf(s) || {}).category, "publish", `"${s}" sends something to other people`);
-  for (const s of ["users can delete their notes", "let people invite a friend", "add a delete button", "soft-delete the note", "do not delete the old URL", "the person then cannot delete their own data", "notify the user", "email the owner", "send an email to the owner", "remove the history tab", "remove the extra padding", "clear the cache", "a closed person can still read their messages and delete their account", "should people be able to delete their account", "the delete button", "(Delete, Back, Save)", "delete is slow"])
+  for (const s of ["users can delete their notes", "let people invite a friend", "add a delete button", "soft-delete the note", "do not delete the old URL", "the person then cannot delete their own data", "notify the user", "email the owner", "send an email to the owner", "remove the history tab", "remove the extra padding", "a closed person can still read their messages and delete their account", "should people be able to delete their account", "the delete button", "(Delete, Back, Save)", "delete is slow"])
     assert.equal(categoryOf(s), null, `"${s}" is not the factory deleting or sending`);
   const sev = body => severityOf({ heading: "Old recipes", body });
   const url = sev("Options: (a) delete the old URL; (b) keep the old URL and send it on to the new page. Recommendation: (a).");
@@ -111,7 +111,9 @@ testCase("as the book says: an answer that sends something to other people or de
   const both = sev("Options: (a) delete the old pages; (b) email the maintainer. Recommendation: (a).");
   assert.equal(both.pick.how, "held", "every answer deletes or sends: the item waits");
   // sending to anyone by name, and an answer that only names what its question would delete
-  for (const s of ["Send the report to Alice", "Forward the logs to Bob at the vendor", "Email the summary to alice@example.com"]) assert.equal((categoryOf(s) || {}).category, "publish", `"${s}" sends something to another person`);
+  for (const s of ["Buy hosting", "Purchase hosting", "Rent a bigger server", "Register a new domain", "Hire a designer"]) assert.equal((categoryOf(s) || {}).category, "money", `"${s}" spends money`);
+  for (const s of ["show the purchase history", "the buy button", "sort by purchase date"]) assert.equal(categoryOf(s), null, `"${s}" spends nothing`);
+  for (const s of ["Send the report to Alice", "Forward the logs to Bob at the vendor", "Email the summary to alice@example.com", "Send the report to anyone", "Email everyone the link"]) assert.equal((categoryOf(s) || {}).category, "publish", `"${s}" sends something to another person`);
   for (const s of ["Send the reset link to the user", "send the request to the server", "send the build to staging", "send it to the owner", "send the person to the login page"]) assert.equal(categoryOf(s), null, `"${s}" sends nothing to another person`);
   const backups = severityOf({ heading: "Should we delete the old backups?", body: "- **A.** All backups older than thirty days\n- **B.** Archive them instead\n\nRecommendation: **A**." });
   assert.equal(backups.pick.how, "safe choice", "an answer naming only what to delete carries its question's delete"); assert.equal(backups.pick.label, "b");

@@ -48,6 +48,10 @@ function server(edit = () => {}) {
   } };
   return s;
 }
+// the opening lines of the programs an older Forge put on a server (the same in every version since 0.1.0)
+const OLD_DRIVER = "#!/usr/bin/env node\n// The factory driver's round (2026-11-18, plan Task 8). Every five minutes (factory-driver.timer, as\n// root) ...\n";
+const OLD_KEEPER = "#!/usr/bin/env node\n// The factory driver's keeper (2026-11-18, plan Task 10): it keeps the driver's last good version, puts\n";
+const OLD_DEADMAN = "#!/usr/bin/env node\n// The factory dead-man (architecture 5, 7, 9). A tiny program with its own timer that shares NO code with the\n";
 const stop = async fn => { try { await fn(); } catch (e) { if (e instanceof InstallStop) return e.message; throw e; } return ""; };
 const loadedOf = s => loadSettings(s.settingsDir, { steps: [] });
 
@@ -107,7 +111,7 @@ test("over a Forge 0.3: its AI runs are stopped, the dead-man, the keeper and it
   const keeper = s.p("usr/lib/keeper");
   fs.mkdirSync(path.join(keeper, "last-good"), { recursive: true });
   fs.mkdirSync(path.join(keeper, "previous"), { recursive: true });
-  for (const n of ["keeper.mjs", "deadman.mjs", "HOLD"]) fs.writeFileSync(path.join(keeper, n), "old\n");
+  fs.writeFileSync(path.join(keeper, "keeper.mjs"), OLD_KEEPER); fs.writeFileSync(path.join(keeper, "deadman.mjs"), OLD_DEADMAN); fs.writeFileSync(path.join(keeper, "HOLD"), "old\n");
   fs.writeFileSync(path.join(s.settingsDir, "driver.env"), "FD_REPO=owner/repository\n");
   fs.writeFileSync(path.join(s.unitsDir, "factory-driver.service"), "[Service]\nExecStart=/usr/bin/node /usr/lib/driver/driver.mjs\n");
   s.transient = ["factory-helper-ops-1.service", "factory-act-3.service", "factory-repair-1.service", "forge-step-plan.service", "forge-step-questions.service", "forge-step-stage.service", "forge-step-owner-questions.service"];
@@ -147,6 +151,7 @@ test("what an older Forge left and cannot be taken away is said, and the install
   const keeper = s.p("usr/lib/keeper");
   fs.mkdirSync(keeper, { recursive: true });
   fs.writeFileSync(path.join(keeper, "HOLD"), "held\n");
+  fs.writeFileSync(path.join(keeper, "deadman.mjs"), OLD_DEADMAN);
   fs.writeFileSync(path.join(keeper, "notes.txt"), "the owner's\n");
   s.transient = ["factory-act-9.service"];
   s.failing = [/^systemctl disable --now factory-deadman\.timer$/, /^systemctl stop factory-act-9\.service$/, /^gh workflow disable factory-watch\.yml/];
@@ -199,6 +204,35 @@ test("an older driver that cannot be stopped, or runs that cannot be listed, fai
   assert.match(await stop(() => installDriver({ source, settingsDir: own.settingsDir, deps: own.deps })), /holds files that are not the driver's.*Nothing was changed/);
   assert.equal(fs.readFileSync(path.join(dir, "my-notes.txt"), "utf8"), "the owner's\n");
   assert.deepEqual(own.calls, [], "nothing was asked of systemd");
+  // a driver.mjs of the owner's own makes it no driver folder either
+  fs.writeFileSync(path.join(dir, "driver.mjs"), "console.log('my own project');\n");
+  assert.match(await stop(() => installDriver({ source, settingsDir: own.settingsDir, deps: own.deps })), /holds files that are not the driver's.*Nothing was changed/);
+  assert.equal(fs.readFileSync(path.join(dir, "driver.mjs"), "utf8"), "console.log('my own project');\n");
+  assert.ok(fs.existsSync(path.join(dir, "my-notes.txt")));
+});
+
+test("a keeper folder without the keeper's or the dead-man's program is the owner's: nothing in it is touched, HOLD and previous included", async () => {
+  const s = server();
+  const keeper = s.p("usr/lib/keeper");
+  fs.mkdirSync(path.join(keeper, "previous"), { recursive: true });
+  fs.writeFileSync(path.join(keeper, "HOLD"), "mine\n");
+  fs.writeFileSync(path.join(keeper, "keeper.mjs"), "// my own keeper\n");
+  const lines = retireOld(loadedOf(s), s.deps);
+  for (const n of ["HOLD", "previous", "keeper.mjs"]) assert.ok(fs.existsSync(path.join(keeper, n)), `${n} stays`);
+  assert.ok(!lines.some(l => /keeper/.test(l)), lines.join(" | "));
+});
+
+test("an install that stops half way for any reason, a folder that cannot be made included, puts the previous units back and runs the older driver's timer again", async () => {
+  const s = server();
+  fs.mkdirSync(s.unitsDir, { recursive: true });
+  fs.writeFileSync(path.join(s.unitsDir, "factory-driver.service"), "[Service]\nExecStart=/old\n");
+  fs.mkdirSync(path.dirname(s.files.d.server.state_dir), { recursive: true });
+  fs.writeFileSync(s.files.d.server.state_dir, "a file where the state folder should be\n");
+  const m = await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps }));
+  assert.match(m, /^The install stopped before the new driver ran: .*\. The driver's units were not changed, and the older driver's timer runs again\.$/);
+  assert.equal(fs.readFileSync(path.join(s.unitsDir, "factory-driver.service"), "utf8"), "[Service]\nExecStart=/old\n");
+  assert.ok(s.calls.indexOf("systemctl start factory-driver.timer") > s.calls.indexOf("systemctl stop factory-driver.timer factory-driver.service"), s.calls.join(" | "));
+  assert.ok(!s.calls.includes("systemctl enable --now factory-driver.timer"));
 });
 
 test("when the driver's timer cannot be turned on, the previous units are back and its timer as it was", async () => {
@@ -241,9 +275,16 @@ test("every project's schedule that still lets Cole Medin's factory start a lap 
   noIdleLaps(loaded);
   assert.equal(JSON.parse(fs.readFileSync(schedule, "utf8")).idle_pick_minutes, 0, "a schedule without the setting gets it (the factory's default would be an hour)");
   fs.writeFileSync(schedule, "{ not json");
-  assert.match(noIdleLaps(loaded)[0], /could not be changed, so their factory may still start a lap when idle: .*schedule\.json \(not valid JSON\)/);
+  const bad = noIdleLaps(loaded);
+  assert.match(bad[0], /could not be changed, so their factory may still start a lap when idle: .*schedule\.json \(not valid JSON\)/);
+  assert.equal(bad.problems.length, 1, "a part left: the install fails at its end");
   fs.rmSync(schedule);
   assert.deepEqual(noIdleLaps(loaded), [], "no schedule: automatic work was never turned on");
+  // a schedule that cannot be read is no schedule that was never there
+  fs.mkdirSync(schedule);
+  assert.equal(noIdleLaps(loaded).problems.length, 1);
+  assert.match(await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps })), /still there: the schedule .*schedule\.json \(.*\), which could not be changed, so its factory may still start a lap when idle/);
+  fs.rmSync(schedule, { recursive: true });
   // the install does it as its last step
   fs.writeFileSync(schedule, JSON.stringify({ idle_pick_minutes: 30 }));
   const lines = await installDriver({ source, settingsDir: s.settingsDir, deps: s.deps });
@@ -271,7 +312,7 @@ test("installing again is an upgrade: what is no longer part of the driver is re
   const driverDir = s.p("usr/lib/driver");
   fs.mkdirSync(path.join(driverDir, "briefs"), { recursive: true });
   fs.writeFileSync(path.join(driverDir, "onduty.mjs"), "old\n"); fs.writeFileSync(path.join(driverDir, "briefs", "ops.md"), "old\n");
-  fs.writeFileSync(path.join(driverDir, "driver.mjs"), "// an older driver\n");
+  fs.writeFileSync(path.join(driverDir, "driver.mjs"), OLD_DRIVER);
   const lines = await installDriver({ source, settingsDir: s.settingsDir, deps: s.deps });
   assert.equal(fs.existsSync(path.join(driverDir, "onduty.mjs")), false); assert.equal(fs.existsSync(path.join(driverDir, "briefs", "ops.md")), false);
   assert.equal(sha(path.join(driverDir, "driver.mjs")), sha(path.join(source, "driver.mjs")));
