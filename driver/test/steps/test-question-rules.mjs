@@ -127,6 +127,14 @@ testCase("as the book says: an answer that sends something to other people or de
   for (const s of ["show the hire date", "the hire form asks for a name"]) assert.equal(categoryOf(s), null, `"${s}" spends nothing`);
   const hire = severityOf({ heading: "Who should we hire?", body: "- **A.** Alice\n- **B.** Nobody\n\nRecommendation: **A**." });
   assert.equal(hire.pick.how, "safe choice", "naming the person to hire spends money"); assert.equal(hire.pick.label, "b");
+  for (const s of ["Order the catering", "We order new laptops for the team", "order pizza"]) assert.equal((categoryOf(s) || {}).category, "money", `"${s}" spends money`);
+  for (const s of ["Bring food from home", "Order the list by date", "Order them by priority", "keep the current order", "in order to save time", "order of the steps stays", "sort order is newest first"]) assert.equal(categoryOf(s), null, `"${s}" spends nothing`);
+  const food = severityOf({ heading: "How do we feed the testers?", body: "- **A.** Order the catering\n- **B.** Bring food from home\n\nRecommendation: **A**." });
+  assert.equal(food.pick.how, "safe choice"); assert.equal(food.pick.label, "b");
+  for (const s of ["Write Alice a note", "write her a short note", "email her", "call him today", "Write a note to Alice", "write a message to the vendor"]) assert.equal((categoryOf(s) || {}).category, "publish", `"${s}" sends something to another person`);
+  for (const s of ["write a note in the changelog", "write the tests", "write a note to the issue", "Write down the steps", "write users a message in the app", "write it to the log"]) assert.equal(categoryOf(s), null, `"${s}" sends nothing to another person`);
+  const contact = severityOf({ heading: "How should we contact her?", body: "- **A.** Write Alice a note\n- **B.** Keep it internal\n\nRecommendation: **A**." });
+  assert.equal(contact.pick.how, "safe choice"); assert.equal(contact.pick.label, "b");
   for (const a of ["Go with it", "Enable it", "Use that one for every project"]) {
     const paid = severityOf({ heading: "Should we upgrade to the paid plan?", body: `- **A.** ${a}\n- **B.** Stay on the free plan\n\nRecommendation: **A**.` });
     assert.equal(paid.pick.label, "b", `"${a}" points back at the paid plan`);

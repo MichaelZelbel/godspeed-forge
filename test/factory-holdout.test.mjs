@@ -60,6 +60,7 @@ testCase('a scheduled manager pass that fails gives its commit back, at most thr
   assert.deepEqual(out.pass_completed, { settled: true, said: '', next: 'none' });
   assert.deepEqual(out.eighth_ledger, ['run by the manager'], 'a used commit is not recorded again');
   assert.equal(out.pass_not_listed_yet.settled, false, 'a pass dispatched a moment ago that Archon does not list yet still counts as running');
+  assert.deepEqual(out.outcomes, ['failed', 'completed', 'running', 'running'], 'a manager run by hand at the same time never makes a failed pass look completed');
   // the schedule's own fire, end to end
   assert.deepEqual(out.fire_failed.seen, ['handed to a manager'], 'the commit is in the ledger before the pass is dispatched');
   assert.deepEqual(out.fire_failed.after, [], 'a dispatch that failed takes it back out');

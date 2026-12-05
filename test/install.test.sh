@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 . test/cases.sh
-# test cases: 14
+# test cases: 15
 
 # No case asks a real Godspeed: its health answer is asked where nothing listens.
 export GODSPEED_HEALTH_URL="http://127.0.0.1:9/health"
@@ -119,6 +119,21 @@ test "$(FORGE_SETTINGS_DIR=/etc/elsewhere settings_folder "$temporary/factory-dr
 test "$(FORGE_SETTINGS_DIR= settings_folder "$temporary/no-such.service")" = "/etc/godspeed-forge"
 printf '[Service]\nExecStart=/usr/bin/node /x/driver.mjs\n' > "$temporary/plain.service"
 test "$(FORGE_SETTINGS_DIR= settings_folder "$temporary/plain.service")" = "/etc/godspeed-forge"
+test_case "before anything is replaced, an upgrade stops every project's idle laps with the new release's rule"
+eval "$(sed -n '/^stop_idle_laps() {$/,/^}$/p' install.sh)"
+node -e '
+const fs = require("fs"), path = require("path"), [dir, checkout] = process.argv.slice(1);
+const example = JSON.parse(fs.readFileSync("driver/settings.example.json", "utf8"));
+fs.mkdirSync(path.join(dir, "projects"), { recursive: true });
+fs.writeFileSync(path.join(dir, "driver.json"), JSON.stringify(example["driver.json"]));
+fs.writeFileSync(path.join(dir, "projects", "owner--repository.json"), JSON.stringify({ ...example["projects/owner--repository.json"], checkout }));
+fs.mkdirSync(path.join(checkout, ".factory"), { recursive: true });
+fs.writeFileSync(path.join(checkout, ".factory", "schedule.json"), JSON.stringify({ workflow: "archon-loop", idle_pick_minutes: 60 }));
+' "$temporary/settings" "$temporary/checkout"
+said="$(node=node stop_idle_laps "$PWD" "$temporary/settings")"
+case "$said" in "The factory no longer starts laps on its own when there is nothing to build: "*) ;; *) echo "said: $said" >&2; exit 1 ;; esac
+node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (s.idle_pick_minutes !== 0 || s.workflow !== "archon-loop") process.exit(1)' "$temporary/checkout/.factory/schedule.json"
+test -z "$(node=node stop_idle_laps "$PWD" "$temporary/no-such-settings")"
 test_case "Godspeed is also found in ~/.local/bin when it is not on PATH"
 mkdir -p "$temporary/home/.local/bin"
 printf '#!/usr/bin/env bash

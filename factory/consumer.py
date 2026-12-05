@@ -464,16 +464,18 @@ def record_handed(root: Path, sha: str, since: float) -> None:
 
 
 def pass_outcome(entry: dict, runs: list[dict]) -> str:
-    """What became of one scheduled manager pass, from Archon's run list: the first manager run
-    started at or after its dispatch is that pass. running, completed, or failed (it failed, was
-    cancelled, or never showed up within ten minutes of its dispatch)."""
+    """What became of one scheduled manager pass, from Archon's run list, which does not say which
+    run a trigger started: so every manager run started at or after the dispatch counts. running
+    while any of them runs; completed only when all of them completed; failed when one failed or
+    was cancelled (a verify that already ran refuses a repeat), or when none showed up within half an
+    hour of the dispatch."""
     since = entry["since"]
-    mine = sorted((run for run in runs if (_when(run.get("started_at")) or 0) >= since - 5),
-                  key=lambda run: _when(run.get("started_at")) or 0)
-    if not mine:
-        return "running" if time.time() - since < 600 else "failed"
-    status = mine[0].get("status")
-    return "running" if status in ACTIVE else "completed" if status == "completed" else "failed"
+    statuses = {run.get("status") for run in runs if (_when(run.get("started_at")) or 0) >= since - 5}
+    if not statuses:
+        return "running" if time.time() - since < 1800 else "failed"
+    if statuses & ACTIVE:
+        return "running"
+    return "completed" if statuses == {"completed"} else "failed"
 
 
 def settle_scheduled_passes(root: Path, settings: dict, source: Path, write) -> bool:

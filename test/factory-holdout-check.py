@@ -194,6 +194,14 @@ git("tag", "-a", "v1.6.0", "-m", "nine")
 git("push", "-q", "origin", "HEAD", "--tags")
 consumer.record_handed(root, ninth, time.time())
 out["pass_not_listed_yet"] = settle(None, time.time())
+# Archon's list does not say which run the trigger started, so a manager run by hand at the same time counts too: the
+# pass completed only when every manager run since the dispatch completed.
+t = time.time() - 100
+manager_run = lambda status, at: {"workflow_name": "archon-manager", "status": status, "started_at": stamp(at)}  # noqa: E731
+out["outcomes"] = [consumer.pass_outcome({"since": t}, [manager_run("completed", t + 1), manager_run("failed", t + 3)]),
+                   consumer.pass_outcome({"since": t}, [manager_run("completed", t + 1), manager_run("completed", t + 3)]),
+                   consumer.pass_outcome({"since": t}, [manager_run("completed", t + 1), manager_run("running", t + 3)]),
+                   consumer.pass_outcome({"since": t}, [manager_run("completed", t - 60)])]
 # The schedule's own fire, end to end: the commit is in the ledger before the pass is dispatched, so a tick that dies
 # in between never hands it out twice; a dispatch that fails takes it back out, and the next tick dispatches it.
 settle("completed", time.time())

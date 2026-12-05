@@ -347,10 +347,16 @@ test("every project's schedule that still lets Cole Medin's factory start a lap 
   assert.equal(noIdleLaps(loaded).problems.length, 1);
   assert.match(await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps })), /still there: the schedule .*schedule\.json \(.*\), which could not be changed, so its factory may still start a lap when idle/);
   fs.rmSync(schedule, { recursive: true });
-  // the install does it as its last step
+  // the install does it before it changes anything else, so an older project's own consumer starts no idle lap meanwhile
   fs.writeFileSync(schedule, JSON.stringify({ idle_pick_minutes: 30 }));
   const lines = await installDriver({ source, settingsDir: s.settingsDir, deps: s.deps });
-  assert.match(lines.at(-1), /no longer starts laps on its own/);
+  const idleLine = lines.findIndex(l => /no longer starts laps on its own/.test(l));
+  assert.ok(idleLine >= 0 && idleLine < lines.findIndex(l => /^Copied the driver/.test(l)), lines.join(" | "));
+  // and a stop half way leaves the schedules without idle laps all the same
+  fs.writeFileSync(schedule, JSON.stringify({ idle_pick_minutes: 30 }));
+  fs.writeFileSync(path.join(s.settingsDir, "driver.json"), JSON.stringify({ ...s.files.d, server: { ...s.files.d.server, state_dir: schedule } }));
+  await stop(() => installDriver({ source, settingsDir: s.settingsDir, deps: s.deps }));
+  assert.equal(JSON.parse(fs.readFileSync(schedule, "utf8")).idle_pick_minutes, 0);
 });
 
 test("a missing setting is named and nothing is changed; so is a server without systemd, a driver folder inside the add-on's own, or a keeper folder that holds the driver", async () => {

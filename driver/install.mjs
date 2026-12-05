@@ -262,6 +262,10 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
     const halted = D.run("systemctl", ["stop", "factory-driver.timer", "factory-driver.service"]);
     if (halted.status !== 0 && !gone(halted)) { say.push(`The older driver could not be stopped before its parts were taken away (${firstError(halted)}).`); left.push(`the older driver's round (${firstError(halted)})`); }
   }
+  // no idle laps, before anything else changes: an older project's own copy of the factory's consumer still starts one
+  // after an idle hour (install.sh has already done this before it replaced the add-on; here it is said or named)
+  const idle = noIdleLaps(loaded);
+  say.push(...idle);
   // Whatever stops the install from here on (a refusal below, or a folder or file that cannot be written), the previous
   // driver comes back whole: its files, its settings file and its units, never a mix of old and new. Its timer runs
   // again as it did, unless it is an older Forge's driver that can start AI runs (0.3 and before): that one stays off.
@@ -325,9 +329,6 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   } finally {
     if (backup) fs.rmSync(backup, { recursive: true, force: true });
   }
-  // 5. no idle laps
-  const idle = noIdleLaps(loaded);
-  say.push(...idle);
   // what an older Forge left and could not be taken away fails the install, after the driver runs: said, never hidden
   left.push(...retired.problems, ...idle.problems);
   if (left.length) throw new InstallStop(`${say.join(String.fromCharCode(10))}${String.fromCharCode(10)}The driver is installed and runs, but these parts of an older Forge are still there: ${left.join("; ")}. Run this install again, or turn them off by hand.`);

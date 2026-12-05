@@ -129,6 +129,19 @@ settings_folder() {
   printf '%s\n' "${named:-/etc/godspeed-forge}"
 }
 
+# Before anything is replaced, every project's schedule stops idle laps (an older project's own copy of the factory's
+# consumer still starts one after an idle hour), with this release's own rule. `driver install` does it again at its
+# end and fails naming a schedule it could not change, so a failure here is left to it.
+stop_idle_laps() {
+  FORGE_FROM="$1" FORGE_SETTINGS="$2" "$node" --input-type=module -e '
+    const { pathToFileURL } = await import("node:url");
+    const from = file => pathToFileURL(`${process.env.FORGE_FROM}/driver/${file}`).href;
+    const { loadSettings } = await import(from("settings.mjs"));
+    const { noIdleLaps } = await import(from("install.mjs"));
+    for (const line of noIdleLaps(loadSettings(process.env.FORGE_SETTINGS, { steps: [] }))) console.log(line);
+  ' 2>/dev/null || true
+}
+
 install_from() {
   local source_directory="$1" settings_dir addon driver_node code driver_dir part
   driver_was_on="" older_has_ai=""
@@ -159,6 +172,7 @@ install_from() {
       restart_older
       stop "These parts of the older Forge did not stop, so nothing was replaced: ${still% }. Stop them with systemctl stop, then run this line again."
     fi
+    stop_idle_laps "$source_directory" "$settings_dir"
   fi
   FORGE_SOURCE="$source_directory" FORGE_MINIMUM_GODSPEED="$MINIMUM_GODSPEED" FORGE_TEMPORARY_NODE="$temporary_node" \
     FORGE_SETTINGS_DIR="$settings_dir" "$node" "$source_directory/lib/install/run.mjs" || {
