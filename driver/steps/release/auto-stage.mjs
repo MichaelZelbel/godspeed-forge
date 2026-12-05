@@ -1401,11 +1401,14 @@ async function failedOf(ctx, staged) {
 
 // A candidate's failed scenario is filed exactly as a failed everyday scenario is filed from main's nightly run (the
 // product's scenarios/report-night.mjs): one issue per scenario, titled "Nightly scenario failed: <job>" and labelled bug,
-// scenario-failure and archon-triage, which the factory takes first. With that title and label the nightly finds it as
+// scenario-failure and archon-triage. With that title and label the nightly finds it as
 // its own: it adds a failing night to it and closes it the first night the scenario passes. Never a second one while an
 // open issue names the job already: the nightly's own, or one filed by hand (on 2026-11-24 the main project's issue for
 // beta.31's failed scenario was filed by hand, because the step could not read the run's jobs and filed nothing).
+// A candidate's failure also carries `priority`, the approved mark: it holds back the release the owner approved, and
+// the factory works only marked items (driver/factory-gate.py). One after the go waits for the next release instead.
 export const FAILURE_LABELS = Object.freeze(["bug", "scenario-failure", "archon-triage"]);
+export const APPROVED_LABEL = "priority";
 export const failureTitle = (job) => `Nightly scenario failed: ${job}`;
 // The job's whole name in the title or the body ("stage" is not named by "stage-server").
 export const namesJob = (issue, job) => {
@@ -1428,7 +1431,7 @@ export function failureIssue({ version, job, cause = null, run = null, url = nul
     `Filed by the release step on ${new Date(now).toISOString().slice(0, 10)}.`,
     `<!-- auto-stage:failed ${version} -->`,
   ].filter(Boolean).join("\n\n");
-  return { title: failureTitle(job), body, labels: [...FAILURE_LABELS] };
+  return { title: failureTitle(job), body, labels: afterGo ? [...FAILURE_LABELS] : [...FAILURE_LABELS, APPROVED_LABEL] };
 }
 
 // failures: [{job, cause}]. Each is filed once per candidate (rs.filed, saved after each), or noted as open already.

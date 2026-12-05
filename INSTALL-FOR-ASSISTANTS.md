@@ -19,7 +19,7 @@ The Forge installs Cole Medin's AI software factory with his installer. The Arch
 version `1cfb8fc5` plus five changes. Building runs on the medium tier. A comment headed `Manager decision
 (Mission Control, not Michael)` carries the owner's authority for technical matters only, and one headed `Manager
 decision (Mission Control, on Michael's standing instruction` settles product, scope, look and feel and behaviour too. What the loop finds
-beyond its own job goes as one `Found:` comment onto a `found-list` issue instead of a new issue each. The tickets of an approved release (labelled `priority`) are worked first, and the next item is chosen in code, not by an AI reading a prompt. See the
+beyond its own job goes as one `Found:` comment onto a `found-list` issue instead of a new issue each. Only the tickets of an approved release (labelled `priority`) start work; anything else waits for you, so on a public repository a stranger's issue never starts an AI. The next item is chosen in code, not by an AI reading a prompt. See the
 [difference](https://github.com/MichaelZelbel/Archon/compare/1cfb8fc541580fe5edf15e9a504b572bc9bb45bb...ddc9835236f9aa1b04daa45ac3ea812d63484723).
 
 # Set up a repository
