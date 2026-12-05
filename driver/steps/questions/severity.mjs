@@ -54,11 +54,12 @@ export function categoryOf(text) {
 
 // The text that says what would be done: the option the factory would take and the manager's recommendation.
 // A recommendation naming an option the text does not list is read together with the heading and every option,
-// so an unreadable list never hides a dangerous action.
+// so an unreadable list never hides a dangerous action. Each part ends with a full stop, so a word that closes an option
+// ("Archive and remove", "Brief Alice") still closes it with the recommendation after it.
 export function actionText(q, pick = pickOption(q)) {
   if (!pick) return String(q.heading || "");
-  if (pick.labelUnresolved) return [q.heading, pick.recommendation, ...parseOptions(q.body).map(o => o.text)].join(" \n ");
-  return [pick.text, pick.how === "recommended" ? pick.recommendation : ""].filter(Boolean).join(" \n ");
+  if (pick.labelUnresolved) return [q.heading, pick.recommendation, ...parseOptions(q.body).map(o => o.text)].join(" .\n ");
+  return [pick.text, pick.how === "recommended" ? pick.recommendation : ""].filter(Boolean).join(" .\n ");
 }
 
 // -> {page: false, pick}, always. pick is null only when the question offers nothing to pick from and asks for none
