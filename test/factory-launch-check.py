@@ -108,6 +108,15 @@ world["runs"] = [{"id": "busy", "workflow_name": "archon-loop", "status": "runni
 world["board"] = board(9, claims=("busy",))
 out["slot_busy"] = tick()
 
+# 9 (before 8 changes the record). A record written by the release before, whose board carried `updated` as a third
+# part: an empty lap on it, then an unchanged board, starts no lap after the update.
+world["runs"] = []
+(root / ".factory/gate.json").write_text(json.dumps(
+    {"last_launch": time.time(), "last_launch_board": json.dumps([["issue:5"], [], "2026-12-04T10:00:00Z"])}))
+lap_ended_quickly()
+world["board"] = board(5, updated="2026-12-05T11:00:00Z")
+out["old_record"] = tick()
+
 # 8. The unreadable board after all this still launches nothing and keeps the last launch's record.
 before = gate_state()
 world["runs"] = []

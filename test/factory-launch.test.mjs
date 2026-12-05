@@ -39,6 +39,8 @@ testCase('after a lap that picked nothing, a comment starts no lap; a new workab
   assert.equal(out.new_item.said, 'Launch: workable #7, #8; no lap still choosing.');
   assert.equal(out.parked.launched, false);
   assert.equal(out.unparked.launched, true, 'items that were parked and came back did not start a lap');
+  assert.equal(out.old_record.launched, false, 'a launch record from before the update (with the board\'s updated time) read as a changed board');
+  assert.equal(out.old_record.said, 'No launch: the last lap found nothing to start on this same board (workable #5).');
 }
 
 testCase('a workable item still starts a lap on the first tick that sees it, and the parallel limit still holds');

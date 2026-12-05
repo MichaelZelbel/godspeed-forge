@@ -874,6 +874,17 @@ def empty_lap_since(runs: list[dict], since: float) -> bool:
     return False
 
 
+def launch_board(recorded) -> str | None:
+    """The board recorded at the last launch, as workable items and claims. A record written
+    before this release also carried the board's `updated` time as a third part, which no
+    longer counts, so an update alone never reads as a changed board."""
+    try:
+        parts = json.loads(recorded)
+    except (TypeError, ValueError):
+        return recorded
+    return json.dumps(parts[:2]) if isinstance(parts, list) and len(parts) == 3 else recorded
+
+
 def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
     """Whether this tick should start a lap. A workflow without a launch gate always
     launches. With one, the tick first clears runs that never started and claims of runs
@@ -939,7 +950,7 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
     # different board since the launch lets the next workable board launch again.
     signature = json.dumps([sorted(f"{item.get('kind')}:{item.get('number')}" for item in workable),
                             sorted(claim["run"] for claim in board.get("claims", []))])
-    moved = bool(state.get("board_moved")) or signature != state.get("last_launch_board")
+    moved = bool(state.get("board_moved")) or signature != launch_board(state.get("last_launch_board"))
     if moved and not state.get("board_moved"):
         tick_state(root, board_moved=True)
     # Archon skips a start when every slot is busy; say so instead of recording a launch.
