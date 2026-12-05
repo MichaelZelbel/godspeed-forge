@@ -16,6 +16,7 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const ALLOWED = {
   'factory/consumer.py': 'Cole Medin\'s factory: its five-minute look starts a lap only for an approved item that is ready to build (the launch gate), and starts the workflow the owner names',
   'lib/factory-control.mjs': 'the owner\'s "run one lap" from the chat, through the same launch gate',
+  'driver/factory-gate.py': "the Forge's plain check before Cole Medin's five-minute look: it starts nothing itself and stops a lap when GitHub cannot be read, after a mere comment, or with the hidden tests",
   'lib/factory-setup.mjs': 'setup, started by the owner from the chat: one run of the owner\'s coding assistant that writes the factory\'s files',
   'lib/holdout.mjs': 'the hidden tests: one Codex run per frozen release candidate, never per lap and never twice on one commit',
   'driver/steps/release/staging.mjs': 'the stage step\'s check of a staged release: one one-word request through Godspeed\'s own model connection, to prove the add-ons still reach their AI (off for a new owner)',

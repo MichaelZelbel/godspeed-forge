@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { discoverSteps } from "./steps.mjs";
 import { loadSettings, defaultSettingsDir } from "./settings.mjs";
 import { factoryAccount, inside } from "./checkout-guard.mjs";
+import { gateTriggers } from "./factory-gate.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export class InstallStop extends Error {}
@@ -251,6 +252,30 @@ export function noIdleLaps(loaded) {
   return say;
 }
 
+// Step 6: every project's factory timer runs the Forge's plain check first (factory-gate.py in the driver's folder), with
+// Cole Medin's unit and consumer.py untouched. -> lines said, with .problems: what could not be done (the install fails at its end)
+export function gateFactoryTimers(loaded, driverDir, D) {
+  const say = [], failed = [];
+  let user = "";
+  try { user = String(loaded.get("server.factory_user") || "").trim(); } catch { /* none */ }
+  const entry = user ? D.run("getent", ["passwd", user]) : null;
+  const home = entry && entry.status === 0 ? String(entry.stdout || "").trim().split(":")[5] || "" : "";
+  const units = home ? path.join(home, ".config", "systemd", "user") : "";
+  let written = [];
+  try { written = units ? gateTriggers(units, path.join(driverDir, "factory-gate.py")) : []; }
+  catch (e) { failed.push(`the factory's timers in ${units} (${String(e.message).slice(0, 120)})`); }
+  if (written.length) {
+    let uid = 0;
+    try { uid = fs.statSync(units).uid; } catch { /* root's */ }
+    const reload = uid === 0 ? D.run("systemctl", ["--user", "daemon-reload"])
+      : D.run("runuser", ["-u", user, "--", "env", `XDG_RUNTIME_DIR=/run/user/${uid}`, "systemctl", "--user", "daemon-reload"]);
+    if (reload.status !== 0) failed.push(`the reload of the factory account's timers (${firstError(reload)})`);
+    say.push(`Every project's factory timer now checks GitHub with the Forge's plain script before Cole Medin's factory may start a lap (${written.length}).`);
+  }
+  Object.defineProperty(say, "problems", { value: failed.map(f => `${f}, so a factory timer may still start a lap without the Forge's check`) });
+  return say;
+}
+
 // -> the lines to print. Throws InstallStop (a plain sentence) when something stops it.
 export async function installDriver({ source = HERE, settingsDir = defaultSettingsDir(), deps = {} } = {}) {
   const D = { ...realDeps, ...deps };
@@ -358,7 +383,9 @@ export async function installDriver({ source = HERE, settingsDir = defaultSettin
   }
   // what an older Forge left and could not be taken away, and a settings file that could not be written, fail the install,
   // after the driver runs: said, never hidden
-  left.push(...retired.problems, ...idle.problems);
+  const gated = gateFactoryTimers(loaded, driverDir, D);
+  say.push(...gated);
+  left.push(...retired.problems, ...idle.problems, ...gated.problems);
   const undone = [...moved.problems];
   if (left.length || undone.length) {
     const parts = [left.length ? `these parts of an older Forge are still there: ${left.join("; ")}` : "", undone.length ? `this could not be done: ${undone.join("; ")}` : ""].filter(Boolean).join(", and ");
