@@ -27,8 +27,9 @@ const compiled = Object.fromEntries(CATEGORIES.map(c => [c, WORDS[c].patterns.ma
 const NEGATED = /\b(?:not|never|don'?t|doesn'?t|won'?t|cannot|can'?t|no longer|without|instead of|rather than|avoid|avoids|avoiding|refuse to|stop)\s+(?!(?:hesitate|forget|fail|neglect|delay|wait|miss|hold off)\b)(?:(?!(?:and|or|then|but|so|also)\b)\w+\s+){0,2}$/i;
 // something the product lets its own users do is how the product behaves, not an act of the factory ("users can delete
 // their notes", "a closed person can still read their messages and delete their account", "let people invite a friend"):
-// only the words right before the action count
-const WHO = "(?:users?|people|persons?|members?|customers?|visitors?|clients?|accounts?|they|you|everyone|anyone)";
+// only the words right before the action count. "you" is not one of them: in a manager's question it can be the factory
+// or the owner ("You can pay the invoice")
+const WHO = "(?:users?|people|persons?|members?|customers?|visitors?|clients?|accounts?|they|everyone|anyone)";
 const MAY = "(?:can|could|may|might|be able to|will be able to|are able to|is able to)(?:\\s+(?:still|also|now|then|only|always))?";
 const PRODUCT = new RegExp(`\\b(?:${WHO}\\s+(?:\\w+\\s+)?${MAY}(?:\\s+(?:[\\w']+\\s+){1,4}(?:and|or))?|(?:lets?|letting|allows?|allowing|enables?|enabling)\\s+(?:the\\s+|a\\s+|each\\s+|every\\s+|its\\s+|their\\s+)?(?:${WHO.slice(3, -1)}|person|owners?|them)(?:\\s+to)?)\\s+$`, "i");
 // an answer that declines: it never takes on the action its question asks about
