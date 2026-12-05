@@ -8,7 +8,7 @@
 //   Proved by:  <the hidden check or scenario that proves it: existing, by name; or to be written, with the
 //                tool it is written with>
 //
-// Bug tickets are exempt (header line "Type: bug.", or a release on the standing decision, which auto-plan writes and which holds only bug tickets).
+// Bug tickets are exempt (header line "Type: bug.", or a release on the standing decision, which holds only bug tickets).
 // The gate applies to a plan approved on or after FEASIBILITY_FROM; earlier plans and plans with no approval date are left alone.
 //
 //   node scripts/release/feasibility.mjs [releases-dir]      checks every approved plan; exit 1 with the reasons
@@ -37,8 +37,8 @@ const namesTool = (v) => /\bwith\b[^.;]*(`[^`]+`|[\w-]+\/[\w./-]+)|\btool\b[^.;]
 // plan: the plan.md text; tickets: [{name, text}] -> {ok, problems, skipped}
 export function checkFeasibility(plan, tickets) {
   if (!approved(plan)) return { ok: true, problems: [], skipped: "the plan is not approved" };
-  // a release that only fixes bugs starts on the standing decision of 17 November 2026 (auto-plan): bug tickets only.
-  // Known limit: this trusts the status line; auto-plan's own check (every item comes from a bug source) is what keeps
+  // a release that only fixes bugs starts on the standing decision of 17 November 2026: bug tickets only.
+  // Known limit: this trusts the status line; the plan's own check (every item comes from a bug source) is what keeps
   // a feature out of such a release.
   if (/^\s*status:\s*approved by standing decision\b/im.test(String(plan))) return { ok: true, problems: [], skipped: "a bug-fix release on the standing decision" };
   const on = approvedOn(plan);

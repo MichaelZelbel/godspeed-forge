@@ -6,7 +6,7 @@
 import * as K from "./release/keep-main-green.mjs";
 import { prepare, settingsFor, stepValue, stepStateDir, refuseMissing } from "./release/from-settings.mjs";
 
-export const STEP = { name: "keep-main-green", everyMinutes: 10, maxMinutes: 15, inRound: false };
+export const STEP = { name: "keep-main-green", everyMinutes: 10, maxMinutes: 15, inRound: false, forOwner: "the part that takes a change that broke your project's main back out" };
 
 const NEEDS = ["repository", "tokenScript", "builderApp", "releaseApp"];
 export const SETTINGS = [

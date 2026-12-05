@@ -1,7 +1,7 @@
 // A halt is what a step returns when a person's help used to be asked for: a plain reason (what
-// happened, no instruction to anyone) and the exact command an acting AI run with root uses to clear
+// happened, no instruction to anyone) and the exact command that clears
 // the halt after it has fixed the cause. The step sends nobody anything about it; the driver turns
-// the halt into an inventory entry that climbs its ladder.
+// the halt into one message to the owner.
 export function clearCommandFor(ctx, step, key) {
   if (ctx && typeof ctx.clearHaltCommand === "function") return ctx.clearHaltCommand(step, key);
   const dir = (ctx && ctx.settings && ctx.settings.server && ctx.settings.server.driver_dir) || "<driver_dir>";

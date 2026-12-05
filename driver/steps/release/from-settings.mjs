@@ -1,6 +1,6 @@
 // Turns the driver's settings into what the moved release helpers read (config.mjs and the AUTO_STAGE_* /
-// AUTO_PLAN_* / KEEP_MAIN_GREEN_* names their loadConfig already understands). One place, so the three step
-// modules only say which of these they need.
+// KEEP_MAIN_GREEN_* names their loadConfig already understands). One place, so the two step modules (stage,
+// keep-main-green) only say which of these they need.
 //
 // Where a value lives (the same key names settings.mjs uses):
 //   main.*       the main project's file (ctx.main): its repository, its checkout, its apps
@@ -20,12 +20,12 @@ const empty = (v) => v === undefined || v === null || v === "" || (Array.isArray
 // does), a static default, an alternative key to fall back to, and what it means.
 export const KEYS = {
   repository: { key: "main.repository", env: "FD_REPO", meaning: "owner/repository of the product the factory builds and the driver releases" },
-  checkout: { key: "main.checkout", env: "FD_SOURCE_CHECKOUT", meaning: "the product's checkout on this server: the planner may read it, and the factory's STOP file lives under it" },
+  checkout: { key: "main.checkout", env: "FD_SOURCE_CHECKOUT", meaning: "the product's checkout on this server: the factory's STOP file lives under it" },
   recordsCheckout: { key: "releases.records_checkout", env: "FD_DEV_CHECKOUT", meaning: "this server's checkout of the records repository (release plans, tickets, staging records)" },
   kitBootstrap: { key: "releases.kit_bootstrap_repo", meaning: "owner/repository of the bootstrap installer the product's stage file names" },
   server: { key: "releases.server", meaning: "the ssh name of the machine the product is installed on first (or the name of this machine when it is that one)" },
   routeSuffix: { key: "releases.server_route_suffix", dflt: "", meaning: "appended to the server's name for a second route to it, for example -ts; empty tries one route" },
-  godspeedDir: { key: "releases.godspeed_dir", alt: "ai.act_brain_dir", env: "FD_ACT_BRAIN", meaning: "the product's folder on that machine; default: the folder the acting runs work in (ai.act_brain_dir)" },
+  godspeedDir: { key: "releases.godspeed_dir", alt: "ai.act_brain_dir", env: "FD_ACT_BRAIN", meaning: "the product's folder on that machine; default: ai.act_brain_dir, the key an older Forge (0.3 and before) kept it under" },
   stagingDir: { key: "releases.staging_dir", dflt: "", meaning: "where candidates and the pin live on that machine; default <godspeed_dir>-staging" },
   healthUrl: { key: "releases.health_url", env: "FD_HEALTH_URL", dflt: "http://127.0.0.1:47831/health", meaning: "the product's health address as that machine reads it" },
   scenariosWorkflow: { key: "releases.scenarios_workflow", env: "FD_SCENARIOS_WORKFLOW", dflt: "scenarios.yml", meaning: "the product's proving workflow file" },
@@ -37,13 +37,9 @@ export const KEYS = {
   builderApp: { key: "main.apps.builder", env: "FD_BUILDER_APP", meaning: "the builder App's login" },
   releaseApp: { key: "main.apps.release", env: "FD_RELEASE_APP", meaning: "the release App's login" },
   ownerName: { key: "server.name_in_messages", env: "FD_OWNER_NAME", dflt: "the owner", meaning: "how messages name the owner; also the name a person's scope amendment is approved by" },
-  ownerLogin: { key: "owner.github_login", env: "FD_OWNER_LOGIN", meaning: "the owner's GitHub login: whose issues the planner trusts" },
   tokenScript: { key: "keys.token_script", env: "FD_TOKEN_SCRIPT", meaning: "the script that mints a GitHub App token: node <script> <role> <owner/repo> --permissions <p>" },
   keysEnv: { key: "keys.env_file", env: "FD_KEYS_FILE", dflt: "", meaning: "the file of KEY=value lines with the Apps' keys; read into the helpers' environment, never printed" },
   noticesFile: { key: "notices.godspeed_notices_file", env: "FD_NOTICES_FILE", dflt: "", meaning: "Godspeed's notice queue (notices.json); default <godspeed_dir>/.godspeed/notices.json" },
-  factoryUser: { key: "server.factory_user", env: "FORGE_USER", meaning: "the factory's account, as which the planning AI and the issue writes run" },
-  factoryHome: { key: "server.factory_home", env: "FD_FORGE_HOME", dflt: "", meaning: "that account's home folder (default /home/<factory_user>)" },
-  archonConfig: { key: "server.archon_config", env: "FD_ARCHON_CONFIG", dflt: "", meaning: "the factory's model settings file, which names the strongest tier the planner uses (default <factory_home>/.archon/config.yaml)" },
   stateRoot: { key: "server.state_dir", env: "FD_STATE_DIR", dflt: "/var/lib/godspeed/forge/driver", meaning: "the driver's state folder; each step's own folder is under it by default" },
 };
 
@@ -141,12 +137,10 @@ export function prepare(ctx, { need = [], stepName, withKeysEnv = false } = {}) 
     notifyCommand: v("notifyCommand"),
     noticesFile: v("noticesFile") || (godspeedDir ? `${godspeedDir}/.godspeed/notices.json` : undefined),
     ownerName: v("ownerName"),
-    ownerLogin: v("ownerLogin"),
     tokenScript: v("tokenScript"),
     deliveryAuthors: apps,
     trustedBots: apps.map((a) => `${a}[bot]`),
     releaseApp: release ? `${release}[bot]` : undefined,
-    standingDecision: stepName ? dig(ctx.settings, `steps.${stepName}.standing_decision`) || undefined : undefined,
   });
   const keys = withKeysEnv ? readEnvFile(v("keysEnv")) : {};
   const env = { HOME: os.homedir(), LANG: "C.UTF-8", ...process.env, ...(ctx.env && typeof ctx.env === "object" ? ctx.env : {}), ...keys };
