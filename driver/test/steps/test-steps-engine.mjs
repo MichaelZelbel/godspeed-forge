@@ -10,11 +10,11 @@ import { discoverSteps } from "../../steps.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stepsDir = path.join(here, "..", "..", "steps");
 
-testCase("the steps folder holds exactly the five plain steps: trust, owner-questions, owner-releases, stage and keep-main-green");
+testCase("the steps folder holds exactly the six plain steps: trust, owner-questions, owner-releases, stage, keep-main-green and workspace-cleanup");
 const found = await discoverSteps(stepsDir);
 assert.deepEqual(found.errors, []);
-assert.deepEqual(found.steps.map(s => s.name).sort(), ["keep-main-green", "owner-questions", "owner-releases", "stage", "trust"]);
-assert.deepEqual(fs.readdirSync(stepsDir).filter(n => n.endsWith(".mjs")).sort(), ["keep-main-green.mjs", "owner-questions.mjs", "owner-releases.mjs", "stage.mjs", "trust.mjs"], "no questions, test-machine or plan step is left");
+assert.deepEqual(found.steps.map(s => s.name).sort(), ["keep-main-green", "owner-questions", "owner-releases", "stage", "trust", "workspace-cleanup"]);
+assert.deepEqual(fs.readdirSync(stepsDir).filter(n => n.endsWith(".mjs")).sort(), ["keep-main-green.mjs", "owner-questions.mjs", "owner-releases.mjs", "stage.mjs", "trust.mjs", "workspace-cleanup.mjs"], "no questions, test-machine or plan step is left");
 
 testCase("every step exports its cadence, a phrase for the owner, its settings and run");
 for (const s of found.steps) {

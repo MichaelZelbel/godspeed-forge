@@ -9,6 +9,7 @@
 # <n> counts only cases that passed, and exits 1, naming the file and the case, when any case fails, a
 # file fails outside a case, a file reports no cases, a file runs a different number of cases than it
 # says it has, or a file reaches for the network.
+# Every temporary folder a node test makes is removed when its process ends (test/offline/temp-cleanup.mjs).
 # No test reaches the network: every file runs with test/offline first on PATH (a git that reaches only
 # repositories on this machine) and test/offline/no-network.mjs loaded into node, and each attempt they
 # refuse fails the file that made it, naming what it tried to reach.
@@ -28,7 +29,7 @@ export FORGE_TEST_NETWORK_LOG="$network"
 export FORGE_TEST_REAL_GIT="${FORGE_TEST_REAL_GIT:-$(command -v git || true)}"
 export PATH="$offline:$PATH"
 export GIT_ALLOW_PROTOCOL=file
-export NODE_OPTIONS="--import \"$offline/no-network.mjs\"${NODE_OPTIONS:+ $NODE_OPTIONS}"
+export NODE_OPTIONS="--import \"$offline/no-network.mjs\" --import \"$offline/temp-cleanup.mjs\"${NODE_OPTIONS:+ $NODE_OPTIONS}"
 shopt -s nullglob
 for t in test/*.test.sh test/*.test.mjs; do
   echo "== $t"

@@ -80,7 +80,7 @@ async function decisions(settingsDir, days, say, now) {
 // owner-releases instead.
 export const NEW_OWNER_OFF = ['stage', 'trust', 'keep-main-green'];
 // The general steps for any owner (part of the same release): on from the start.
-export const NEW_OWNER_ON = ['owner-releases', 'owner-questions'];
+export const NEW_OWNER_ON = ['owner-releases', 'owner-questions', 'workspace-cleanup'];
 
 // driver.json for a new owner, from what setup knows: only the steps that work with it, and, when the bridge to Godspeed
 // found it (godspeed: its notice file, noticesFile(), or its workspace on this server), Godspeed's own notice file, which

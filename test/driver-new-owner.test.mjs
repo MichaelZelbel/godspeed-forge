@@ -51,11 +51,11 @@ testCase('a new owner\'s driver settings: only the general steps on, nothing of 
   const settings = newOwnerSettings('acme/app', { user: USER, godspeed: { workspace: WORKSPACE }, env: {} });
   assert.deepEqual(settings, {
     owner: { github_login: 'acme' },
-    steps: { stage: { enabled: false }, trust: { enabled: false }, 'keep-main-green': { enabled: false }, 'owner-releases': { enabled: true }, 'owner-questions': { enabled: true } },
+    steps: { stage: { enabled: false }, trust: { enabled: false }, 'keep-main-green': { enabled: false }, 'owner-releases': { enabled: true }, 'owner-questions': { enabled: true }, 'workspace-cleanup': { enabled: true } },
     server: { factory_user: 'root', factory_uid: 0, factory_gid: 0, factory_home: '/root' },
     notices: { godspeed_notices_file: `${WORKSPACE}/.godspeed/notices.json` }
   });
-  assert.deepEqual([NEW_OWNER_OFF, NEW_OWNER_ON], [['stage', 'trust', 'keep-main-green'], ['owner-releases', 'owner-questions']]);
+  assert.deepEqual([NEW_OWNER_OFF, NEW_OWNER_ON], [['stage', 'trust', 'keep-main-green'], ['owner-releases', 'owner-questions', 'workspace-cleanup']]);
   assert.deepEqual([...NEW_OWNER_OFF, ...NEW_OWNER_ON].sort(), found.steps.map(s => s.name).sort(), 'every step of the driver is named, on or off');
   const bridged = newOwnerSettings('acme/app', { user: USER, godspeed: { workspace: WORKSPACE, noticesFile: () => '/srv/godspeed/notices.json' }, env: {} });
   assert.equal(bridged.notices.godspeed_notices_file, '/srv/godspeed/notices.json', 'the bridge names the notice file');
@@ -164,7 +164,7 @@ testCase('a new owner\'s dry round and a real round open no issue and post no co
   try { logged = (await readFile(ghLog, 'utf8')).trim().split('\n').filter(Boolean); } catch { logged = []; }
   assert.deepEqual([...calls, ...logged].map(asText).filter(s => WRITE.test(s)), [], 'nothing was written to GitHub');
   assert.deepEqual(sent, [], 'one failed start of each step is not yet something to tell');
-  assert.deepEqual(calls.map(c => c.find(a => /^--unit=/.test(a))).sort(), ['--unit=forge-step-owner-questions', '--unit=forge-step-owner-releases'], 'the real round tried to start the two general steps, and nothing else');
+  assert.deepEqual(calls.map(c => c.find(a => /^--unit=/.test(a))).sort(), ['--unit=forge-step-owner-questions', '--unit=forge-step-owner-releases', '--unit=forge-step-workspace-cleanup'], 'the real round tried to start the three general steps, and nothing else');
   const state = JSON.parse(await readFile(join(root, 'state', 'state.json'), 'utf8'));
   assert.ok(state && state.steps && state.steps['owner-releases'], 'the real round ran and kept its state');
 }

@@ -75,10 +75,10 @@ CURL
 chmod +x "$temporary/fake/curl"
 # The Forge without its own installer, as a release archive; and one whose installer only says it ran.
 mkdir "$temporary/pack/godspeed-forge-x"
-cp -R bin lib skills driver README.md INSTALL-FOR-ASSISTANTS.md LICENSE VERSION "$temporary/pack/godspeed-forge-x/"
+cp -R bin lib skills driver README.md INSTALL-FOR-ASSISTANTS.md LICENSE VERSION disk-keeper.json "$temporary/pack/godspeed-forge-x/"
 tar -czf "$temporary/forge.tar.gz" -C "$temporary/pack" godspeed-forge-x
 mkdir "$temporary/pack-self/godspeed-forge-y"
-cp -R bin lib skills driver README.md INSTALL-FOR-ASSISTANTS.md LICENSE VERSION "$temporary/pack-self/godspeed-forge-y/"
+cp -R bin lib skills driver README.md INSTALL-FOR-ASSISTANTS.md LICENSE VERSION disk-keeper.json "$temporary/pack-self/godspeed-forge-y/"
 printf '#!/usr/bin/env bash\necho "the release installer ran with ${FORGE_NODE:+a Node and }the source in ${FORGE_SOURCE##*/}"\n' > "$temporary/pack-self/godspeed-forge-y/install.sh"
 tar -czf "$temporary/forge-self.tar.gz" -C "$temporary/pack-self" godspeed-forge-y
 export FAKE_ARCHIVE="$temporary/forge.tar.gz" FAKE_LOG="$temporary/curl.log"

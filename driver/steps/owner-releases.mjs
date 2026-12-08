@@ -158,7 +158,11 @@ export async function runChecks(ctx, project, record) {
     if (ctx.log) ctx.log(`the checks of ${project.repository} ${record.version} stopped: ${e && e.message}`);
     return [...results, { name: "unfinished", ok: false, sentence: stageWords.check.unfinished }];
   } finally {
-    try { runAs(settings, "git", ["-C", checkout, "worktree", "remove", "--force", tree], { timeoutMs: 120000 }); } catch { /* the folder goes with the next prune */ }
+    // The candidate's copy goes whatever the checks said. When git will not remove it (a failed check can leave files it
+    // does not own), the factory's account deletes the folder itself, and git forgets it.
+    try { runAs(settings, "git", ["-C", checkout, "worktree", "remove", "--force", tree], { timeoutMs: 120000 }); } catch { /* the next lines see to it */ }
+    try { if (fs.existsSync(tree)) runAs(settings, "rm", ["-rf", "--one-file-system", "--", tree], { timeoutMs: 300000 }); } catch { /* the folder is told below */ }
+    try { runAs(settings, "git", ["-C", checkout, "worktree", "prune"], { timeoutMs: 120000 }); } catch { /* the next prune does it */ }
   }
 }
 

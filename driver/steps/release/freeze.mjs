@@ -130,7 +130,10 @@ export async function windowsFromGitHub({ ownerRepo, commit, env, log }) {
   const artifact = live[0];
   const run = artifact.workflow_run.id;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "freeze-windows-"));
-  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  // The folder goes when this process ends, also when a stop signal ends it (a step killed at its time limit gets SIGTERM, which "exit" alone does not see).
+  const removeDir = () => fs.rmSync(dir, { recursive: true, force: true });
+  process.on("exit", removeDir);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(signal, () => { removeDir(); process.exit(128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 })[signal]); });
   const [cmd, pre] = env.RELEASE_GH_SCRIPT ? [process.execPath, [env.RELEASE_GH_SCRIPT]] : ["gh", []];
   // gh reads GH_TOKEN before its own login, so the download carries the release token and nothing else.
   const ghEnv = { ...env, GH_TOKEN: token, GH_ENTERPRISE_TOKEN: "", GITHUB_TOKEN: "", GH_HOST: "github.com" };
