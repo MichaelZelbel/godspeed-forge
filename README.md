@@ -188,6 +188,11 @@ A path that starts with `~/` is in the home folder of the account the factory ru
 `driver.json`); `*` stands for one folder name. The file is only a list: the Forge does not read it back, and the keeper
 decides what it does with it.
 
+`account` tells the keeper, which runs as root, whose home `~/` means: it reads `server.factory_user` from the Forge's
+`driver.json` on each run and removes entries in that account's home as that account. The Forge's own sweep sees a
+paused or waiting run of the factory and keeps its copy; the keeper cannot, so a run paused for longer than
+`older_than_days` (3) is protected from the keeper only by age.
+
 ## Watching the factory
 
 Every server with the Forge gets a page where you watch the factory at work: every project set up with the Forge,

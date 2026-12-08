@@ -1,6 +1,7 @@
 {
   "format": 1,
   "addon": "godspeed-forge",
+  "account": { "settings": "/etc/godspeed-forge/driver.json", "key": "server.factory_user" },
   "about": "The folders the Forge can make again, so Godspeed's disk keeper may empty them when the disk runs short. A path starting with ~/ is in the home folder of the account the factory runs as (server.factory_user in the Forge's driver.json). The Forge also clears these itself every three hours (the workspace-cleanup step), so the keeper only has to act when something went wrong.",
   "rebuildable": [
     {
