@@ -121,6 +121,8 @@ It starts no AI, repairs nothing and restarts nothing. The steps are:
 - watching your releases (`owner-releases`): it keeps the project's facts up to date for "plan release", and when
   every item of a release you approved is merged it freezes a candidate, runs the project's checks, makes a
   pre-release to try and asks you once whether to make it public;
+- cleaning up after the factory (`workspace-cleanup`): every three hours it removes the factory's finished work copies, so
+  the server's disk does not fill with them (see "Disk space" below);
 - for the first owner's own release path, off for every new owner: ignoring decisions from strangers (`trust`),
   freezing, checking and staging a finished release (`stage`) and taking a change that broke main back out
   (`keep-main-green`).
@@ -150,6 +152,46 @@ placeholders. The install checks them and names anything missing before it chang
 go to the owner's Godspeed. A `driver.json` that is already there is never written over; settings an older Forge kept
 there (its AI models, its budget of AI runs, the keeper's and the watcher's) are read without complaint and used by
 nothing.
+
+## Disk space
+
+Archon, which Cole Medin's factory runs on, makes a copy of the project for every lap of the factory (in
+`~/.archon/workspaces/<owner>/<repository>/worktrees/` of the account the factory runs as) and does not remove them on
+its own. A busy factory fills a server's disk with them. The Forge removes them in the driver's `workspace-cleanup` step,
+every three hours, with no AI and nobody to ask:
+
+1. Archon's own cleanup does the first part, through its own commands: `isolation cleanup --merged --include-closed`
+   removes the copies whose pull request is merged or closed, and `isolation cleanup 3` those nothing touched for three
+   days. Archon leaves alone a copy that a run can still claim.
+2. The Forge then sweeps what Archon's records no longer list or keep. A copy goes when its pull request is merged or
+   closed and nothing touched it for six hours, or when nothing touched it for `steps.workspace-cleanup.idle_days` days
+   (3 unless set). It stays while a process has it as its folder, an argument or an open file, while a run of the
+   factory that has not ended names it, for an hour after the last change, when a copy is too big to look at whole, and
+   whenever the factory's runs or the running programs cannot be read (the step then reports a failure instead of
+   guessing). Only copies are looked at: the
+   project's own clone (`source`), its logs, its artifacts and its state are never touched, and a link is never followed.
+3. Archon is then asked to forget the copies that are gone.
+
+`godspeed-forge driver round --dry-run` lists what the next run would remove and removes nothing. Every temporary
+folder the Forge's own code makes (the candidate's copy in a release check, the hidden tests' folder, the Windows setup
+download, the install's copy of the older driver) is removed when its job ends, also when the job fails or is stopped,
+and every temporary folder a test makes is removed when its process ends (`test/offline/temp-cleanup.mjs`).
+
+`disk-keeper.json`, in the add-on's folder, lists the folders the Forge can make again, each with an age in days, for
+Godspeed's disk keeper to empty if the disk still runs short:
+
+```json
+{ "format": 1, "addon": "godspeed-forge", "rebuildable": [ { "path": "~/.archon/workspaces/*/*/worktrees/*", "older_than_days": 3, "what": "factory work copies" } ] }
+```
+
+A path that starts with `~/` is in the home folder of the account the factory runs as (`server.factory_user` in
+`driver.json`); `*` stands for one folder name. The file is only a list: the Forge does not read it back, and the keeper
+decides what it does with it.
+
+`account` tells the keeper, which runs as root, whose home `~/` means: it reads `server.factory_user` from the Forge's
+`driver.json` on each run and removes entries in that account's home as that account. The Forge's own sweep sees a
+paused or waiting run of the factory and keeps its copy; the keeper cannot, so a run paused for longer than
+`older_than_days` (3) is protected from the keeper only by age.
 
 ## Watching the factory
 

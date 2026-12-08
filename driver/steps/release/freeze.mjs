@@ -109,6 +109,23 @@ export async function stageAfterFreeze({ ownerRepo, version, release = null, noS
   }
 }
 
+// Folders to remove when this process ends. A stop signal (a step killed at its time limit gets SIGTERM, which "exit"
+// alone does not see) removes them too and then lets the signal do what it would have done: one registration for the
+// process, however many folders.
+const toRemove = new Set();
+let watching = false;
+function removeOnExit(dir) {
+  toRemove.add(dir);
+  if (watching) return;
+  watching = true;
+  const removeAll = () => { for (const d of toRemove) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* it is gone, or not ours */ } } toRemove.clear(); };
+  process.on("exit", removeAll);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    const handler = () => { removeAll(); process.removeListener(signal, handler); process.kill(process.pid, signal); };
+    process.on(signal, handler);
+  }
+}
+
 // The Windows setup GitHub built for <commit>: the newest artifact windows-setup-<commit> that has
 // not expired, from a run on that very commit, downloaded with gh (RELEASE_GH_SCRIPT, a Node script,
 // stands in for it in the self-test) into a new folder. Returns that folder.
@@ -130,7 +147,7 @@ export async function windowsFromGitHub({ ownerRepo, commit, env, log }) {
   const artifact = live[0];
   const run = artifact.workflow_run.id;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "freeze-windows-"));
-  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  removeOnExit(dir);
   const [cmd, pre] = env.RELEASE_GH_SCRIPT ? [process.execPath, [env.RELEASE_GH_SCRIPT]] : ["gh", []];
   // gh reads GH_TOKEN before its own login, so the download carries the release token and nothing else.
   const ghEnv = { ...env, GH_TOKEN: token, GH_ENTERPRISE_TOKEN: "", GITHUB_TOKEN: "", GH_HOST: "github.com" };

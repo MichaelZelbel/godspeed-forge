@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "addon": "godspeed-forge",
+  "account": { "settings": "/etc/godspeed-forge/driver.json", "key": "server.factory_user" },
+  "about": "The folders the Forge can make again, so Godspeed's disk keeper may empty them when the disk runs short. A path starting with ~/ is in the home folder of the account the factory runs as (server.factory_user in the Forge's driver.json). The Forge also clears these itself every three hours (the workspace-cleanup step), so the keeper only has to act when something went wrong.",
+  "rebuildable": [
+    {
+      "path": "~/.archon/workspaces/*/*/worktrees/*",
+      "older_than_days": 3,
+      "what": "factory work copies: one folder per lap of the factory; the project's own clone (source), its logs and its state are not in this list",
+      "never_while": "a process has it as its working folder or has a file open in it, or a run of the factory is running, waiting or paused on it"
+    },
+    {
+      "path": "~/.archon/temp/*",
+      "older_than_days": 3,
+      "what": "scratch folders the factory's tools make while they work"
+    },
+    {
+      "path": "~/factory-driver/candidates/*",
+      "older_than_days": 1,
+      "what": "the temporary copy of a release candidate that the checks run in; the step removes it itself when the checks end"
+    }
+  ]
+}

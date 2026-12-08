@@ -158,7 +158,17 @@ export async function runChecks(ctx, project, record) {
     if (ctx.log) ctx.log(`the checks of ${project.repository} ${record.version} stopped: ${e && e.message}`);
     return [...results, { name: "unfinished", ok: false, sentence: stageWords.check.unfinished }];
   } finally {
-    try { runAs(settings, "git", ["-C", checkout, "worktree", "remove", "--force", tree], { timeoutMs: 120000 }); } catch { /* the folder goes with the next prune */ }
+    // The candidate's copy goes whatever the checks said. When git will not remove it (a failed check can leave files it
+    // does not own), the factory's account deletes the folder itself, and git forgets it.
+    try { runAs(settings, "git", ["-C", checkout, "worktree", "remove", "--force", tree], { timeoutMs: 120000 }); } catch { /* the next lines see to it */ }
+    // git refuses a worktree that is locked, which means something claimed it: that one is left alone.
+    try {
+      const listed = runAs(settings, "git", ["-C", checkout, "worktree", "list", "--porcelain"], { timeoutMs: 60000 });
+      const block = String(listed.stdout || "").split(/\r?\n\r?\n/).find(b => b.split(/\r?\n/).includes(`worktree ${tree}`));
+      const locked = !!block && /^locked/m.test(block);
+      if (!locked && fs.existsSync(tree) && tree.startsWith(workRoot + path.sep)) runAs(settings, "rm", ["-rf", "--one-file-system", "--", tree], { timeoutMs: 300000 });
+    } catch { /* nothing more to do for it */ }
+    try { runAs(settings, "git", ["-C", checkout, "worktree", "prune"], { timeoutMs: 120000 }); } catch { /* the next prune does it */ }
   }
 }
 
