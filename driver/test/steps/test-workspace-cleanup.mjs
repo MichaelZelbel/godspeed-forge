@@ -1,11 +1,11 @@
 // node driver/test/steps/test-workspace-cleanup.mjs   (no network, no AI, no real git or gh)
-// test cases: 8
+// test cases: 10
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { testCase } from "../../../test/cases.mjs";
-import { STEP, SETTINGS, run } from "../../steps/workspace-cleanup.mjs";
-import { decide, findCopies, newestTouch, isUsed, namedByActiveRun, parseRuns, DAY } from "../../steps/workspaces/sweep.mjs";
+import { STEP, SETTINGS, run, pullRequestState, removeCopy } from "../../steps/workspace-cleanup.mjs";
+import { decide, findCopies, newestTouch, isUsed, namedByActiveRun, parseRuns, processPaths, DAY } from "../../steps/workspaces/sweep.mjs";
 import { runCodex } from "../../../lib/holdout.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -44,6 +44,8 @@ testCase("the decision: a merged or closed pull request, or three idle days, rem
   assert.equal(d({ pr: "CLOSED", activeRun: true }).remove, false, "closed but a run still names it");
   assert.equal(d({ inUse: true }).remove, false, "idle but in use");
   assert.equal(decide({ idleMs: 10 * 60000, pr: "MERGED" }, rules).remove, false, "merged but touched ten minutes ago");
+  assert.equal(decide({ idleMs: 2 * 3600000, pr: "MERGED" }, rules).remove, false, "merged, but a follow-up may still come in the first hours");
+  assert.equal(decide({ idleMs: 7 * 3600000, pr: "CLOSED" }, rules).remove, true, "closed and quiet for seven hours");
   assert.equal(decide({ idleMs: NaN, pr: "MERGED" }, rules).remove, false, "when it was touched is not known");
 }
 
@@ -56,6 +58,8 @@ testCase("use is found by a process's folder or open file inside the copy, and a
   assert.equal(isUsed(c, [c + "-other", path.join(tmp, "x")]), false, "a neighbour and a parent are not the copy");
   const runs = [{ id: "1", status: "paused", working_path: c }, { id: "2", status: "completed", working_path: path.join(tmp, "y") }];
   assert.equal(namedByActiveRun(runs, c), true, "a paused run names it");
+  assert.equal(namedByActiveRun([{ id: "3", state: "in_progress", working_path: c }], c), true, "a run whose status is not where or what was expected counts as going");
+  assert.equal(namedByActiveRun([{ id: "4", status: "queued", working_path: c }], c), true, "a status that is new counts as going");
   assert.equal(namedByActiveRun(runs, path.join(tmp, "y")), false, "a finished run does not count");
   assert.deepEqual(parseRuns('log line\n{"runs":[{"id":"1"}]}\n'), [{ id: "1" }], "log lines before the JSON are skipped");
   assert.equal(parseRuns("not json"), null);
@@ -80,8 +84,9 @@ function system(h, { runs = [], used = [], pr = {}, commands = [] } = {}) {
   const real = (cmd, args) => {
     commands.push([cmd, ...args].join(" "));
     if (cmd === "rm") { fs.rmSync(args[args.length - 1], { recursive: true, force: true }); return { status: 0, stdout: "", stderr: "" }; }
-    if (cmd === "git" && args.includes("rev-parse")) return { status: 0, stdout: `${path.basename(args[1])}\n`, stderr: "" };
-    if (cmd === "gh") { const branch = args[args.indexOf("--head") + 1]; return pr[branch] ? { status: 0, stdout: JSON.stringify([{ state: pr[branch] }]), stderr: "" } : { status: 0, stdout: "[]", stderr: "" }; }
+    if (cmd === "git" && args.includes("--abbrev-ref")) return { status: 0, stdout: `${path.basename(args[1])}\n`, stderr: "" };
+    if (cmd === "git" && args.includes("rev-parse")) return { status: 0, stdout: "abc123\n", stderr: "" };
+    if (cmd === "gh") { const branch = args[args.indexOf("--head") + 1]; return pr[branch] ? { status: 0, stdout: JSON.stringify([{ state: pr[branch], headRefOid: "abc123" }]), stderr: "" } : { status: 0, stdout: "[]", stderr: "" }; }
     return { status: 0, stdout: "", stderr: "" };
   };
   return {
@@ -174,4 +179,39 @@ testCase("a temporary folder is removed when its process fails or is killed, and
   const failing = await runCodex({ bin: "x", cwd: tmp, prompt: "p", timeoutMs: 1000, spawnFn: () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.stdin = { end() { setImmediate(() => c.emit("error", new Error("spawn x ENOENT"))); } }; c.kill = () => {}; return c; } });
   assert.equal(failing.code, 127);
   assert.deepEqual(folders(), before, "no forge-holdout folder is left");
+}
+
+testCase("the sweep refuses where it cannot see: unreadable running programs, a copy too big to look at whole, a pull request that is not the copy's");
+{
+  const h = home("fail-closed"), old = copy(h, "acme/app", "old", 20);
+  const blind = system(h, {}); blind.procPaths = () => { throw new Error("the list of running programs (/proc) cannot be read here"); };
+  const r = await run({ settings: settingsFor(h), deps: blind });
+  assert.equal(r.ok, false); assert.ok(fs.existsSync(old), "nothing is removed when the running programs cannot be looked at");
+  assert.throws(() => processPaths(path.join(tmp, "no-proc")), /cannot be read/, "no /proc at all is a refusal, not an empty list");
+  // a copy with more entries than may be looked at is "not known", which is always kept
+  const big = copy(h, "acme/app", "big", 20);
+  for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(big, `f${i}`), "x");
+  const unknown = newestTouch(big, fs, { limit: 3 });
+  assert.ok(Number.isNaN(unknown), "a truncated look says nothing is known");
+  assert.equal(decide({ idleMs: NOW - unknown }, {}).remove, false);
+  // a pull request counts only when it is the copy's own, and an open one beats a merged one of the same branch name
+  const D = list => ({ run: (cmd, args) => cmd === "gh" ? { status: 0, stdout: JSON.stringify(list), stderr: "" } : { status: 0, stdout: args.includes("--abbrev-ref") ? "feature\n" : "abc123\n", stderr: "" } });
+  const c = { kind: "worktree", project: "acme/app", path: big };
+  assert.equal(pullRequestState(D([{ state: "MERGED", headRefOid: "abc123" }, { state: "OPEN", headRefOid: "zzz" }]), c), "OPEN");
+  assert.equal(pullRequestState(D([{ state: "MERGED", headRefOid: "older" }]), c), null, "a merged pull request of another commit says nothing about this copy");
+  assert.equal(pullRequestState(D([{ state: "CLOSED", headRefOid: "abc123" }]), c), "CLOSED");
+  // removal refuses what is not a work copy of Archon's, whatever it is called
+  const stray = path.join(h, "workspaces", "acme", "app", "source");
+  assert.equal(removeCopy({ fs, run: () => ({ status: 0 }) }, h, { kind: "worktree", path: stray, source: "" }).ok, false);
+  assert.ok(fs.existsSync(stray), "the project's own clone is still there");
+}
+
+testCase("the factory's work copies are there but Archon's command is not: said, never a quiet success; and a relative folder is never swept");
+{
+  const h = home("no-cli");
+  copy(h, "acme/app", "old", 20);
+  const r = await run({ settings: { server: { factory_user: "factory", factory_home: path.dirname(h) }, steps: { "workspace-cleanup": { archon_home: h } } }, deps: system(h, {}) });
+  assert.equal(r.ok, false); assert.match(r.summary, /Archon's command was not found/);
+  const relative = await run({ settings: { steps: { "workspace-cleanup": { archon_home: "relative/.archon" } } }, deps: {} });
+  assert.equal(relative.ok, false, "a relative folder is never swept");
 }

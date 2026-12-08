@@ -164,9 +164,11 @@ every three hours, with no AI and nobody to ask:
    removes the copies whose pull request is merged or closed, and `isolation cleanup 3` those nothing touched for three
    days. Archon leaves alone a copy that a run can still claim.
 2. The Forge then sweeps what Archon's records no longer list or keep. A copy goes when its pull request is merged or
-   closed, or when nothing touched it for `steps.workspace-cleanup.idle_days` days (3 unless set). It stays while a
-   process has it as its folder or has a file open in it, while a run of the factory is running, waiting or paused on it,
-   for an hour after the last change, and whenever the factory's runs cannot be read. Only copies are looked at: the
+   closed and nothing touched it for six hours, or when nothing touched it for `steps.workspace-cleanup.idle_days` days
+   (3 unless set). It stays while a process has it as its folder, an argument or an open file, while a run of the
+   factory that has not ended names it, for an hour after the last change, when a copy is too big to look at whole, and
+   whenever the factory's runs or the running programs cannot be read (the step then reports a failure instead of
+   guessing). Only copies are looked at: the
    project's own clone (`source`), its logs, its artifacts and its state are never touched, and a link is never followed.
 3. Archon is then asked to forget the copies that are gone.
 

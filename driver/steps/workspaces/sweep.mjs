@@ -13,7 +13,9 @@ import path from "node:path";
 
 export const DAY = 86400000;
 export const MINUTE = 60000;
-export const DEFAULTS = { idleDays: 3, graceMinutes: 60 };
+// graceMinutes: nothing is removed within this time of its last change. prQuietMinutes: a merged or closed pull request
+// removes a copy only after this much quiet (a follow-up commit or a revert may still come in the hour after a merge).
+export const DEFAULTS = { idleDays: 3, graceMinutes: 60, prQuietMinutes: 360 };
 
 // The decision for one copy. copy: { inUse, activeRun, idleMs, pr }, pr: "MERGED" | "CLOSED" | "OPEN" | null (unknown).
 // -> { remove: boolean, why: string }
@@ -24,8 +26,9 @@ export function decide(copy, rules = {}) {
   if (copy.activeRun) return { remove: false, why: "a run of the factory still names it" };
   if (!(Number.isFinite(copy.idleMs))) return { remove: false, why: "when it was last touched is not known" };
   if (copy.idleMs < grace) return { remove: false, why: "touched within the last hour" };
-  if (copy.pr === "MERGED") return { remove: true, why: "its pull request is merged" };
-  if (copy.pr === "CLOSED") return { remove: true, why: "its pull request is closed" };
+  const quiet = Number(rules.prQuietMinutes ?? DEFAULTS.prQuietMinutes) * MINUTE;
+  if (copy.pr === "MERGED" && copy.idleMs >= quiet) return { remove: true, why: "its pull request is merged" };
+  if (copy.pr === "CLOSED" && copy.idleMs >= quiet) return { remove: true, why: "its pull request is closed" };
   if (copy.idleMs >= idleDays * DAY) return { remove: true, why: `nothing touched it for ${idleDays} days` };
   return { remove: false, why: "touched recently and its pull request is open or unknown" };
 }
@@ -60,22 +63,26 @@ export function findCopies(archonHome, fsx = fs) {
 }
 
 // When anything in a copy was last changed, in ms. A bounded look (a copy holds a whole repository): the copy's own
-// folder and what is in it to four levels, skipping node_modules and .git (git's own files are read separately), plus
-// the files git changes when someone commits or switches branch there. -> ms, or NaN when nothing could be read.
-export function newestTouch(dir, fsx = fs, { depth = 4, limit = 20000 } = {}) {
-  let newest = NaN, seen = 0;
+// folder and everything in it, skipping node_modules and .git (git's own files are read separately), plus the files git
+// changes when someone commits or switches branch there. A copy too big to look at whole (more than `limit` entries or
+// deeper than `depth`) is "not known" (NaN), which decide() always keeps. -> ms, or NaN when it could not be told.
+export function newestTouch(dir, fsx = fs, { depth = 12, limit = 60000 } = {}) {
+  let newest = NaN, seen = 0, whole = true;
   const note = t => { if (Number.isFinite(t) && !(t <= newest)) newest = t; };
   const walk = (p, d) => {
+    if (!whole) return;
     let st; try { st = fsx.lstatSync(p); } catch { return; }
     note(st.mtimeMs);
-    if (!st.isDirectory() || st.isSymbolicLink() || d >= depth) return;
+    if (!st.isDirectory() || st.isSymbolicLink()) return;
+    if (d >= depth) { whole = false; return; }
     for (const n of names(p, fsx)) {
       if (n === "node_modules" || n === ".git") continue;
-      if (++seen > limit) return;
+      if (++seen > limit) { whole = false; return; }
       walk(path.join(p, n), d + 1);
     }
   };
   walk(dir, 0);
+  if (!whole) return NaN;
   // a worktree's .git is a file naming its git folder: that folder's HEAD and index change with every commit and checkout
   try {
     const dot = path.join(dir, ".git");
@@ -83,21 +90,30 @@ export function newestTouch(dir, fsx = fs, { depth = 4, limit = 20000 } = {}) {
     note(st.mtimeMs);
     if (st.isFile()) {
       const m = /^gitdir:\s*(.+)$/m.exec(fsx.readFileSync(dot, "utf8"));
-      if (m) for (const f of ["HEAD", "index", "logs/HEAD"]) { try { note(fsx.statSync(path.join(m[1].trim(), f)).mtimeMs); } catch { /* not there */ } }
+      if (m) for (const f of ["HEAD", "index", "logs/HEAD"]) { try { note(fsx.statSync(path.resolve(dir, m[1].trim(), f)).mtimeMs); } catch { /* not there */ } }
     }
   } catch { /* no .git */ }
   return newest;
 }
 
-// Every path some process on this machine has as its working folder, its root, or an open file. Read from /proc, which
-// a process of the same account can read for its own processes and root for all. -> string[] (empty where /proc is not)
-export function processPaths(proc = "/proc", fsx = fs) {
+// Every path some process on this machine has as its working folder, its root, an open file, or an argument of its command
+// (a `git -C <copy> ...` has its folder elsewhere). Read from /proc. It refuses (throws) when it cannot see the processes
+// it is meant to see: no /proc at all, or a process of this very account that cannot be read. A process that is gone is
+// no reason to refuse; one of another account is unreadable for a non-root driver by design, and that driver only ever
+// has its own account's copies. -> string[]
+export function processPaths(proc = "/proc", fsx = fs, uid = typeof process.getuid === "function" ? process.getuid() : null) {
   const out = [];
-  for (const pid of names(proc, fsx)) {
-    if (!/^\d+$/.test(pid)) continue;
+  const pids = names(proc, fsx).filter(n => /^\d+$/.test(n));
+  if (!pids.length) throw new Error("the list of running programs (/proc) cannot be read here");
+  for (const pid of pids) {
     const base = path.join(proc, pid);
-    for (const link of ["cwd", "root"]) { try { out.push(fsx.readlinkSync(path.join(base, link))); } catch { /* gone or not ours */ } }
-    for (const fd of names(path.join(base, "fd"), fsx)) { try { out.push(fsx.readlinkSync(path.join(base, "fd", fd))); } catch { /* closed */ } }
+    let mine = true;
+    try { mine = uid === null || uid === 0 || fsx.statSync(base).uid === uid; } catch { continue; } // gone
+    const read = fn => { try { return fn(); } catch (e) { if (e && (e.code === "EACCES" || e.code === "EPERM") && mine) throw new Error(`a running program of this account (${pid}) cannot be looked at`); return null; } };
+    for (const link of ["cwd", "root"]) { const v = read(() => fsx.readlinkSync(path.join(base, link))); if (v) out.push(v); }
+    for (const fd of read(() => fsx.readdirSync(path.join(base, "fd"))) || []) { const v = read(() => fsx.readlinkSync(path.join(base, "fd", fd))); if (v) out.push(v); }
+    const cmd = read(() => fsx.readFileSync(path.join(base, "cmdline"), "utf8"));
+    if (cmd) out.push(...cmd.split("\0").filter(Boolean));
   }
   return out;
 }
@@ -106,12 +122,14 @@ export const inside = (parent, p) => p === parent || p.startsWith(parent.endsWit
 // Whether any of `used` is the copy or in it.
 export const isUsed = (copyPath, used) => used.some(u => typeof u === "string" && inside(copyPath, u.replace(/ \(deleted\)$/, "")));
 
-// Whether a run listing names the copy: every run that is pending, running or paused, searched as text, so a field
-// name the listing uses today or later does not matter. -> boolean
-export const ACTIVE_STATUS = new Set(["pending", "running", "paused", "waiting", "awaiting_input", "awaiting_approval"]);
+// Whether a run listing names the copy: every run that has not ended, searched as text, so a field name the listing uses
+// today or later does not matter. Only a status known to be final lets a run go; a status that is new, nested or missing
+// counts as a run that is still going. -> boolean
+export const FINAL_STATUS = new Set(["completed", "failed", "cancelled", "canceled", "abandoned"]);
+const stillGoing = r => !FINAL_STATUS.has(String(r && r.status).toLowerCase());
 export function namedByActiveRun(runs, copyPath) {
   const escaped = JSON.stringify(copyPath).slice(1, -1); // how a path with backslashes reads inside JSON
-  return (runs || []).some(r => { if (!r || !ACTIVE_STATUS.has(String(r.status || "").toLowerCase())) return false; const t = JSON.stringify(r); return t.includes(copyPath) || t.includes(escaped); });
+  return (runs || []).some(r => { if (!stillGoing(r)) return false; const t = JSON.stringify(r); return t.includes(copyPath) || t.includes(escaped); });
 }
 
 // Archon's listing of runs may be preceded by log lines: the JSON is the last line that starts a document, or the whole text.
