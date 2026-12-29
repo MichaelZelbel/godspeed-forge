@@ -9,7 +9,8 @@
 // or _cwd/x) and at <archon home>/temp/<name>. A work copy there is a folder that holds a `.git`, directly in
 // worktrees/ or a few folders deeper (Archon names a copy after its branch, so `archon/task-x` is two folders). A
 // folder without `.git` is only looked into. Never at <project>/source, which may be a link to a person's own
-// folder, never at artifacts, logs or state, and it never follows a link.
+// folder, never at logs or state, and it never follows a link. The records of finished runs (artifacts/runs/<id>) are the
+// one thing of artifacts it looks at, and only to thin them: records.mjs.
 //   - a copy with changes that are in no commit, or whose git state cannot be read, is kept by the idle rule until it
 //     has been idle for `unsavedDays` (commits are safe: a worktree's branch stays in the project's clone).
 import fs from "node:fs";
@@ -20,8 +21,10 @@ export const MINUTE = 60000;
 // graceMinutes: nothing is removed within this time of its last change. prQuietMinutes: a merged or closed pull request
 // removes a copy only after this much quiet (a follow-up commit or a revert may still come in the hour after a merge).
 // unsavedDays: a copy with changes in no commit (or an unreadable git state) is not removed for being idle before this.
+// recordsDays: a record of a finished run (artifacts/runs/<id>) nothing changed in for this long is thinned to its written
+// reports (see records.mjs).
 // maxDepth: how many folders below worktrees/ a copy may be.
-export const DEFAULTS = { idleDays: 3, graceMinutes: 60, prQuietMinutes: 360, unsavedDays: 30 };
+export const DEFAULTS = { idleDays: 3, graceMinutes: 60, prQuietMinutes: 360, unsavedDays: 30, recordsDays: 14 };
 export const MAX_DEPTH = 4;
 
 // The decision for one copy. copy: { inUse, activeRun, idleMs, pr, unsaved }, pr: "MERGED" | "CLOSED" | "OPEN" | null (unknown),
@@ -145,7 +148,7 @@ export const isUsed = (copyPath, used) => used.some(u => typeof u === "string" &
 // today or later does not matter. Only a status known to be final lets a run go; a status that is new, nested or missing
 // counts as a run that is still going. -> boolean
 export const FINAL_STATUS = new Set(["completed", "failed", "cancelled", "canceled", "abandoned"]);
-const stillGoing = r => !FINAL_STATUS.has(String(r && r.status).toLowerCase());
+export const stillGoing = r => !FINAL_STATUS.has(String(r && r.status).toLowerCase());
 export function namedByActiveRun(runs, copyPath) {
   const escaped = JSON.stringify(copyPath).slice(1, -1); // how a path with backslashes reads inside JSON
   return (runs || []).some(r => { if (!stillGoing(r)) return false; const t = JSON.stringify(r); return t.includes(copyPath) || t.includes(escaped); });

@@ -1,10 +1,11 @@
 // node driver/test/steps/test-workspace-cleanup.mjs   (no network, no AI, no real git or gh)
-// test cases: 18
+// test cases: 26
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { testCase } from "../../../test/cases.mjs";
 import { STEP, SETTINGS, run, pullRequestState, removeCopy } from "../../steps/workspace-cleanup.mjs";
+import { findRecords } from "../../steps/workspaces/records.mjs";
 import { decide, findCopies, hasGit, newestTouch, isUsed, namedByActiveRun, parseRuns, processPaths, DAY } from "../../steps/workspaces/sweep.mjs";
 import { runCodex } from "../../../lib/holdout.mjs";
 
@@ -86,7 +87,7 @@ testCase("the sweep looks only at work copies: never the project's clone, its lo
 function system(h, { runs = [], used = [], pr = {}, commands = [] } = {}) {
   const real = (cmd, args) => {
     commands.push([cmd, ...args].join(" "));
-    if (cmd === "rm") { fs.rmSync(args[args.length - 1], { recursive: true, force: true }); return { status: 0, stdout: "", stderr: "" }; }
+    if (cmd === "rm") { for (const t of args.slice(args.indexOf("--") + 1)) fs.rmSync(t, { recursive: true, force: true }); return { status: 0, stdout: "", stderr: "" }; }
     if (cmd === "git" && args.includes("--abbrev-ref")) return { status: 0, stdout: `${path.basename(args[1])}\n`, stderr: "" };
     if (cmd === "git" && args.includes("rev-parse")) return { status: 0, stdout: "abc123\n", stderr: "" };
     if (cmd === "gh") { const branch = args[args.indexOf("--head") + 1]; return pr[branch] ? { status: 0, stdout: JSON.stringify([{ state: pr[branch], headRefOid: "abc123" }]), stderr: "" } : { status: 0, stdout: "[]", stderr: "" }; }
@@ -401,4 +402,174 @@ testCase("an idle clean copy with a commit that was never pushed goes, and its b
   assert.equal(gitIn(source, "log", "-1", "--format=%s", "archon/unpushed"), "work");
   assert.ok(!commands.some(c => / branch /.test(c)), "no command deleted a branch");
   assert.ok(!commands.some(c => /isolation cleanup \d/.test(c)), "and the step no longer calls Archon's idle cleanup");
+}
+
+// ---- the records of finished runs: workspaces/<a>/<b>/artifacts/runs/<run id> ----
+const runsDir = h => path.join(h, "workspaces", "acme", "app", "artifacts", "runs");
+// A record last touched `days` ago, holding the files named (a path inside it -> its text).
+function record(h, id, days, files) {
+  const dir = path.join(runsDir(h), id);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [rel, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); }
+  ageAll(dir, new Date(NOW - days * DAY));
+  return dir;
+}
+const filesOf = dir => { const out = []; const walk = (d, rel) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n), s = fs.lstatSync(p); if (s.isDirectory() && !s.isSymbolicLink()) { out.push(`${rel}${n}/`); walk(p, `${rel}${n}/`); } else out.push(`${rel}${n}`); } }; walk(dir, ""); return out.sort(); };
+const treeSize = p => { let s; try { s = fs.lstatSync(p); } catch { return 0; } return s.isDirectory() && !s.isSymbolicLink() ? fs.readdirSync(p).reduce((a, n) => a + treeSize(path.join(p, n)), 0) : s.size; };
+const recSystem = (h, o = {}) => { const sys = system(h, o); sys.size = treeSize; return sys; };
+const bulky = { "report.md": "# what the run found\n", "notes/summary.txt": "short", "shot1.png": "x".repeat(5000), "shots/deep/shot2.png": "y".repeat(5000), "node_modules/pkg/README.md": "not a report", ".git/COMMIT_EDITMSG.txt": "not a report", "empty/inner/": null };
+const make = (h, id, days, files = bulky) => { const f = { ...files }; const dirs = Object.keys(f).filter(k => f[k] === null); for (const d of dirs) delete f[d]; const dir = record(h, id, days, f); for (const d of dirs) { fs.mkdirSync(path.join(dir, d), { recursive: true }); ageAll(dir, new Date(NOW - days * DAY)); } return dir; };
+
+testCase("an old finished record keeps only its reports; a .md in node_modules or .git, other files and empty folders go; the rest of artifacts, source and logs stay");
+{
+  const h = home("rec-thin"), commands = [];
+  const old = make(h, "11111111-aaaa", 20);
+  const other = path.join(h, "workspaces", "acme", "app", "artifacts", "keep-me.png"); fs.writeFileSync(other, "not a run record"); ageAll(path.dirname(other), new Date(NOW - 99 * DAY));
+  const logs = path.join(h, "workspaces", "acme", "app", "logs"); fs.mkdirSync(logs, { recursive: true }); fs.writeFileSync(path.join(logs, "a.log"), "log");
+  const sizeBefore = treeSize(old);
+  const r = await run({ settings: settingsFor(h), deps: recSystem(h, { runs: [{ id: "11111111-aaaa", status: "completed" }], commands }) });
+  assert.equal(r.ok, true, r.summary + " / " + r.error);
+  assert.deepEqual(filesOf(old), ["notes/", "notes/summary.txt", "report.md"], "the reports stay with the folders leading to them, nothing else");
+  assert.equal(fs.readFileSync(path.join(old, "report.md"), "utf8"), "# what the run found\n");
+  assert.match(r.summary, /thinned 1 old run record \(0\.0 GB\)/);
+  assert.ok(sizeBefore > 10000 && treeSize(old) < 100);
+  assert.ok(fs.existsSync(other) && fs.existsSync(path.join(logs, "a.log")) && fs.existsSync(path.join(h, "workspaces", "acme", "app", "source", "README.md")), "nothing outside the record is touched");
+  assert.ok(commands.filter(c => c.startsWith("rm ")).every(c => c.includes("--one-file-system")), "deletes never leave the file system");
+  // a record without any report goes empty and its folder with it
+  const bare = make(h, "22222222-bbbb", 20, { "a.png": "x", "b/c.log": "y" });
+  const r2 = await run({ settings: settingsFor(h), deps: recSystem(h, { runs: [{ id: "22222222-bbbb", status: "failed" }, { id: "11111111-aaaa", status: "completed" }] }) });
+  assert.equal(r2.ok, true, r2.summary + " | " + r2.error);
+  assert.ok(!fs.existsSync(bare), "no report: the whole folder went");
+  assert.match(r2.summary, /thinned 1 old run record/);
+}
+
+testCase("a thinned record is skipped cheaply and not reported again");
+{
+  const h = home("rec-twice"), sys = () => recSystem(h, { runs: [{ id: "33333333-cccc", status: "completed" }] });
+  make(h, "33333333-cccc", 20);
+  const first = await run({ settings: settingsFor(h), deps: sys() });
+  assert.match(first.summary, /thinned 1 old run record/);
+  const second = await run({ settings: settingsFor(h), deps: sys() });
+  assert.equal(second.ok, true, second.summary);
+  assert.match(second.summary, /thinned 0 old run records \(0\.0 GB\)/, "nothing to thin the second time");
+  assert.deepEqual(filesOf(path.join(runsDir(h), "33333333-cccc")), ["notes/", "notes/summary.txt", "report.md"]);
+}
+
+testCase("a fresh record stays whole, and so does an old one with one single fresh file deep inside; a 14 day limit is the default and records_days changes it");
+{
+  const h = home("rec-fresh");
+  const finished = ["fresh-0001", "deep-fresh-1", "thirteen-day", "fifteen-day"].map(id => ({ id, status: "completed" }));
+  const fresh = make(h, "fresh-0001", 1);
+  const deep = make(h, "deep-fresh-1", 40);
+  fs.writeFileSync(path.join(deep, "shots", "deep", "late.png"), "z"); fs.utimesSync(path.join(deep, "shots", "deep", "late.png"), new Date(NOW - DAY), new Date(NOW - DAY));
+  const thirteen = make(h, "thirteen-day", 13), fifteen = make(h, "fifteen-day", 15);
+  const before = [fresh, deep, thirteen].map(filesOf);
+  const r = await run({ settings: settingsFor(h), deps: recSystem(h, { runs: finished }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.deepEqual([fresh, deep, thirteen].map(filesOf), before, "nothing in a record that has a young file is taken");
+  assert.deepEqual(filesOf(fifteen), ["notes/", "notes/summary.txt", "report.md"], "fifteen days is old");
+  assert.ok(SETTINGS.some(s => s.key === "steps.workspace-cleanup.records_days" && s.default === 14));
+  const s7 = settingsFor(h); s7.steps["workspace-cleanup"].records_days = 7;
+  await run({ settings: s7, deps: recSystem(h, { runs: finished }) });
+  assert.deepEqual(filesOf(thirteen), ["notes/", "notes/summary.txt", "report.md"], "with 7 days, thirteen days is old");
+  assert.deepEqual(filesOf(fresh), before[0], "one day still is not");
+}
+
+testCase("a record of an unfinished run, or one a running program uses, stays whole; a status nobody knows counts as unfinished");
+{
+  const h = home("rec-active");
+  const running = make(h, "run-running-1", 40), paused = make(h, "run-paused-01", 40), named = make(h, "run-named-001", 40), used = make(h, "run-used-0001", 40), odd = make(h, "run-weird-001", 40);
+  const before = filesOf(running);
+  const runs = [
+    { id: "run-running-1", status: "running" }, { id: "run-paused-01", status: "paused" },
+    { id: "x", status: "queued", working_path: named }, { id: "run-used-0001", status: "completed" }, { id: "run-weird-001", state: "nobody-knows" },
+  ];
+  const r = await run({ settings: settingsFor(h), deps: recSystem(h, { runs, used: [path.join(used, "shots")] }) });
+  assert.equal(r.ok, true, r.summary);
+  for (const d of [running, paused, named, used, odd]) assert.deepEqual(filesOf(d), before, `${path.basename(d)} stays whole`);
+  assert.match(r.summary, /thinned 0 old run records/);
+}
+
+testCase("without Archon's list of runs nothing is thinned");
+{
+  const h = home("rec-no-list"), dir = make(h, "44444444-dddd", 40), before = filesOf(dir);
+  const r = await run({ settings: settingsFor(h), deps: recSystem(h, { runs: null }) });
+  assert.equal(r.ok, false);
+  assert.deepEqual(filesOf(dir), before);
+  const blind = recSystem(h, { runs: [] }); blind.procPaths = () => { throw new Error("cannot look"); };
+  assert.equal((await run({ settings: settingsFor(h), deps: blind })).ok, false);
+  assert.deepEqual(filesOf(dir), before, "and not when the running programs cannot be looked at either");
+}
+
+testCase("a link in place of a run folder is ignored, and a link inside a record is removed but never followed");
+{
+  const h = home("rec-links"), outside = path.join(tmp, "rec-outside");
+  fs.mkdirSync(path.join(outside, "inner"), { recursive: true }); fs.writeFileSync(path.join(outside, "inner", "mine.png"), "mine"); fs.writeFileSync(path.join(outside, "mine.md"), "mine");
+  ageAll(outside, new Date(NOW - 90 * DAY));
+  fs.mkdirSync(runsDir(h), { recursive: true });
+  let linked = false;
+  try { fs.symlinkSync(outside, path.join(runsDir(h), "linked-0001"), "junction"); linked = true; } catch { /* no links on this machine */ }
+  const dir = make(h, "55555555-eeee", 40, { "report.md": "r", "a.png": "x" });
+  try { fs.symlinkSync(outside, path.join(dir, "link-inside"), "junction"); const old = new Date(NOW - 40 * DAY); fs.lutimesSync(path.join(dir, "link-inside"), old, old); } catch { /* no links */ }
+  assert.deepEqual(findRecords(h).map(x => x.name), ["55555555-eeee"], "a link is no record");
+  const r = await run({ settings: settingsFor(h), deps: recSystem(h, { runs: [] }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.ok(fs.existsSync(path.join(outside, "inner", "mine.png")) && fs.existsSync(path.join(outside, "mine.md")), "what a link points to is untouched");
+  if (linked) assert.ok(fs.lstatSync(path.join(runsDir(h), "linked-0001")).isSymbolicLink());
+  assert.deepEqual(filesOf(dir), ["report.md"], "the link inside is gone and the report stays");
+}
+
+testCase("records_days must be a number of days, 1 or more; a dry run says what it would thin and deletes nothing");
+{
+  for (const bad of [0, -3, "soon", NaN]) {
+    const r = await run({ settings: { server: { factory_home: tmp }, steps: { "workspace-cleanup": { records_days: bad } } }, deps: {} });
+    assert.equal(r.ok, false, `records_days ${bad}`); assert.match(r.error, /records_days/);
+  }
+  const h = home("rec-dry"), commands = [];
+  const dirs = ["66666666-aaaa", "77777777-bbbb"].map(id => make(h, id, 30)), before = dirs.map(filesOf);
+  const r = await run({ settings: settingsFor(h), dry: true, deps: recSystem(h, { runs: [], commands }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.deepEqual(dirs.map(filesOf), before, "nothing was deleted");
+  assert.match(r.summary, /would thin 2 old run records \(0\.0 GB\) \(workspaces[\\/]acme[\\/]app[\\/]artifacts[\\/]runs[\\/]66666666-aaaa/);
+  assert.ok(!commands.some(c => /^(rm|chmod) /.test(c)));
+}
+
+testCase("the summary counts the gigabytes freed; a slow round stops when its time is up and the next round finishes; a read-only folder is made writable and tried again");
+{
+  const h = home("rec-budget");
+  const ids = ["88888888-0001", "88888888-0002", "88888888-0003"].map(id => ({ id, status: "completed" }));
+  const dirs = ids.map(x => make(h, x.id, 30));
+  let clock = NOW;
+  const slow = recSystem(h, { runs: ids });
+  slow.now = () => clock;
+  slow.run = (cmd, args) => { if (cmd === "rm") { clock += 20 * 60000; for (const t of args.slice(args.indexOf("--") + 1)) fs.rmSync(t, { recursive: true, force: true }); } return { status: 0, stdout: "", stderr: "" }; };
+  slow.size = p => (/rec-budget/.test(p) ? treeSize(p) * 1e5 : 0);
+  const first = await run({ settings: settingsFor(h), deps: slow });
+  assert.equal(first.ok, true, first.summary);
+  assert.match(first.summary, /thinned \d old run records? \([1-9]\d*\.\d GB\)/, "gigabytes are said");
+  assert.match(first.summary, /time was up, \d more wait for the next round/);
+  const thin = d => filesOf(d).join() === "notes/,notes/summary.txt,report.md";
+  const done1 = dirs.filter(thin).length;
+  assert.ok(done1 >= 1 && done1 < 3, `some but not all thinned in the first round (${done1})`);
+  clock = NOW;
+  const second = await run({ settings: settingsFor(h), deps: recSystem(h, { runs: ids }) });
+  assert.ok(dirs.every(thin), "the next round finishes the rest");
+  assert.ok(!/time was up/.test(second.summary));
+  // a read-only folder: the first delete leaves it, so chmod runs and delete runs again
+  const h2 = home("rec-readonly"), calls = [];
+  const dir = make(h2, "99999999-ro", 30);
+  const sys = recSystem(h2, { runs: [{ id: "99999999-ro", status: "completed" }] });
+  let tries = 0;
+  sys.run = (cmd, args) => { calls.push(cmd); if (cmd === "rm") { tries++; if (tries > 1) for (const t of args.slice(args.indexOf("--") + 1)) fs.rmSync(t, { recursive: true, force: true }); } return { status: 0, stdout: "", stderr: "" }; };
+  const stuckRun = await run({ settings: settingsFor(h2), deps: sys });
+  assert.equal(stuckRun.ok, true, stuckRun.summary);
+  assert.ok(calls.includes("chmod"), "the folders were made writable");
+  assert.deepEqual(filesOf(dir), ["notes/", "notes/summary.txt", "report.md"], "and the second try took them");
+  // one that can never be removed is reported, not hidden
+  const h3 = home("rec-stuck"), stuck = make(h3, "aaaaaaaa-stuck", 30), sys3 = recSystem(h3, { runs: [{ id: "aaaaaaaa-stuck", status: "completed" }] });
+  sys3.run = () => ({ status: 0, stdout: "", stderr: "" });
+  const never = await run({ settings: settingsFor(h3), deps: sys3 });
+  assert.equal(never.ok, false);
+  assert.match(never.summary, /1 could not be thinned/);
+  assert.ok(fs.existsSync(path.join(stuck, "report.md")));
 }

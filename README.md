@@ -121,7 +121,7 @@ It starts no AI, repairs nothing and restarts nothing. The steps are:
 - watching your releases (`owner-releases`): it keeps the project's facts up to date for "plan release", and when
   every item of a release you approved is merged it freezes a candidate, runs the project's checks, makes a
   pre-release to try and asks you once whether to make it public;
-- cleaning up after the factory (`workspace-cleanup`): every three hours it removes the factory's finished work copies, so
+- cleaning up after the factory (`workspace-cleanup`): every three hours it removes the factory's finished work copies and thins its old run records, so
   the server's disk does not fill with them (see "Disk space" below);
 - for the first owner's own release path, off for every new owner: ignoring decisions from strangers (`trust`),
   freezing, checking and staging a finished release (`stage`) and taking a change that broke main back out
@@ -182,11 +182,17 @@ every three hours, with no AI and nobody to ask:
    The sweep never deletes a branch: committed work of a removed copy stays in the project's own clone. A copy stays while a
    process has it as its folder, an argument or an open file, while a run of the factory that has not ended names it,
    for an hour after the last change, when a copy is too big to look at whole, and whenever the factory's runs or the
-   running programs cannot be read (the step then reports a failure instead of guessing). Only copies are looked at: the
-   project's own clone (`source`), its logs, its artifacts and its state are never touched, and a link is never followed.
-3. Archon is then asked to forget the copies that are gone.
+   running programs cannot be read (the step then reports a failure instead of guessing). Of the rest, the project's own clone
+   (`source`), its logs and its state are never touched, and a link is never followed.
+3. The records of finished runs (`artifacts/runs/<run id>`, screenshots, logs and copies the tests made) are thinned. When
+   nothing in a record changed for `steps.workspace-cleanup.records_days` days (14 unless set), everything in it goes except
+   its written reports: the `.md` and `.txt` files that are not inside a `node_modules` or `.git` folder. A record of a
+   run that has not ended, one a running program uses, and one whose age cannot be told stays whole, and nothing else of
+   `artifacts/` is touched. A record that was thinned before costs almost nothing to skip. The first round on a server that
+   has never been cleaned can be large: the step stops when its time is up and carries on in the next round.
+4. Archon is then asked to forget the copies that are gone.
 
-`godspeed-forge driver round --dry-run` lists what the next run would remove and removes nothing. Every temporary
+`godspeed-forge driver round --dry-run` lists what the next run would remove or thin and removes nothing. Every temporary
 folder the Forge's own code makes (the candidate's copy in a release check, the hidden tests' folder, the Windows setup
 download, the install's copy of the older driver) is removed when its job ends, also when the job fails or is stopped,
 and every temporary folder a test makes is removed when its process ends (`test/offline/temp-cleanup.mjs`).
