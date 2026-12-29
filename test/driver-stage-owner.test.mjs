@@ -8,7 +8,7 @@
 // It needs Linux (/proc, SIGUSR2). Run as an ordinary account, the folder is that account's own. What only root can
 // show, working in the folder of somebody else, needs a throwaway account: with FORGE_TEST_AS_ROOT=1, as root, this
 // file makes one, runs everything against it and removes it. On GitHub's machines it starts itself that way.
-// test cases: 15
+// test cases: 17
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -132,9 +132,10 @@ async function world({ runs = true } = {}) {
   configure({ productRepo: PRODUCT, server: 'this-machine', godspeedOnServer: `${links}/godspeed`, stagingOnServer: `${links}/godspeed-staging`, noticesFile: `${links}/godspeed/.godspeed/notices.json`, notifyCommand: '', healthUrl: `http://127.0.0.1:${port}/health`, stagingOnServerItself: true });
   const env = { PATH: process.env.PATH, HOME: process.env.HOME };
   const url = G.installerUrl(PRODUCT, B);
-  const here = script => script.replaceAll(url, `file://${top}/installer.sh`).replaceAll('sleep 3\n', 'sleep 0.1\n').replaceAll('-gt 300 ]', '-gt 1 ]');
+  const here = script => script.replaceAll(url, `file://${top}/installer.sh`).replaceAll('sleep 3\n', 'sleep 0.1\n').replaceAll('-gt 300 ]', `-gt ${w.patience} ]`);
   const w = {
     top, folder, staging, links, r, u, env,
+    patience: 300, // seconds the install waits for the service to start again
     say: name => fs.writeFileSync(`${top}/say/${name}`, ''),
     has: file => fs.existsSync(file),
     read: file => fs.readFileSync(file, 'utf8').trim(),
@@ -280,6 +281,7 @@ await check('the lock is the Update now button\'s own: a live one stops the inst
 await check('a service that does not start again is said, and nothing is left that would switch later', {}, async () => {
   const w = await world();
   w.stopService();
+  w.patience = 1;
   w.install();
   const p = await w.done();
   assert.equal(p.exit, '1', p.tail);
@@ -325,6 +327,42 @@ await check('root queues a notice as the account, and never writes through a lin
   assert.throws(() => queueNotice(file, { id: 'c', text: 'three', about: 'z' }), /EACCES/);
   assert.deepEqual(fs.readdirSync(roots), []);
   assert.deepEqual([process.geteuid(), process.getegid()], [0, 0], 'root again afterwards');
+});
+
+await check('without the notify command a notice goes out as the account whose queue it is, not as the one whose Godspeed folder', { needs: 'other' }, async () => {
+  const w = await world({ runs: false });
+  const mine = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-root-'));
+  cleanups.push(() => fs.rmSync(mine, { recursive: true, force: true }));
+  configure({ godspeedOnServer: mine, stagingOnServer: `${mine}-staging`, notifyCommand: '/nowhere/notify --lane x' });
+  const message = { summary: 'one', status: 'x', act: 'two' };
+  assert.match(G.tell(w.env, message).stdout, /notify_exit=0/);
+  assert.equal(JSON.parse(w.read(`${w.folder}/.godspeed/notices.json`)).notices.length, 1);
+  assert.equal(w.strangers(), '');
+  const roots = `${w.links}/roots`;
+  fs.mkdirSync(roots);
+  fs.renameSync(`${w.folder}/.godspeed`, `${w.folder}/before`);
+  fs.symlinkSync(roots, `${w.folder}/.godspeed`);
+  assert.doesNotMatch(G.tell(w.env, message).stdout, /notify_exit=0/);
+  assert.deepEqual(fs.readdirSync(roots), []);
+  configure({ notifyCommand: '/bin/echo as' });
+  assert.match(G.tell(w.env, message).stdout, /^as --summary one --status x --act two\nnotify_exit=0$/m, 'a command that is there is the only way it goes');
+});
+
+await check('a Godspeed that runs in Docker gets its notices as its container\'s account, which has no name here', { needs: 'other' }, async () => {
+  const w = await world({ runs: false });
+  const folder = `${w.links}/volume/workspace`; // under folders only root may enter, as Docker's volumes are
+  const file = `${folder}/.godspeed/notices.json`;
+  const uid = 54321;
+  assert.notEqual(spawnSync('id', ['-nu', String(uid)]).status, 0);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  command('chown', ['-R', `${uid}:${uid}`, folder]);
+  configure({ godspeedOnServer: folder, noticesFile: file });
+  assert.equal(queueNotice(file, { id: 'a', text: 'one', about: 'x' }), true);
+  assert.match(G.tell(w.env, { summary: 'two', status: 'x', act: 'three' }).stdout, /notify_exit=0/);
+  assert.deepEqual(JSON.parse(w.read(file)).notices.map(n => n.text), ['one', 'two three']);
+  assert.equal(command('find', [folder, '!', '-uid', String(uid)]), '');
+  const l = G.look(w.env);
+  assert.match(l.why, /belongs to the account number 54321, which has no name there, so no version can be put in it/);
 });
 
 await check('a link the account made to a folder of root\'s is not worked in as root', { needs: 'other' }, async () => {

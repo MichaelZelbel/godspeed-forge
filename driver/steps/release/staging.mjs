@@ -185,21 +185,23 @@ def name(uid):
     try:
         return pwd.getpwuid(uid).pw_name
     except KeyError:
-        return "the account number %d, which has no name there" % uid
+        return "the account number %d" % uid
 
 said = {"me": os.getuid(), "login": name(os.getuid())}
 try:
     folder, uid, steps = way(sys.argv[1])
     others = [s for s in steps if s[1] != 0]
-    said.update(uid=uid, owner=name(uid), folder=folder)
+    said.update(uid=uid, folder=folder)
     if uid == 0 and others:
         said.update(step=others[-1][0], other=name(others[-1][1]))
     if uid != 0:
+        # An account with no name here is one of a container's, whose folder this is.
         try:
-            home, gid = pwd.getpwuid(uid).pw_dir, pwd.getpwuid(uid).pw_gid
+            who = pwd.getpwuid(uid)
+            said.update(owner=who.pw_name, gid=who.pw_gid, home=who.pw_dir)
         except KeyError:
-            home, gid = "", os.lstat(folder).st_gid
-        said.update(home=home, gid=gid, staging=os.path.join(home, "godspeed-staging"))
+            said.update(gid=os.lstat(folder).st_gid or uid, home=folder)
+        said["staging"] = os.path.join(said["home"], "godspeed-staging")
         try:
             at, whose, _ = way(sys.argv[2])
             if whose == uid and os.path.isdir(at):
@@ -217,22 +219,27 @@ const PLAIN_PATH = /^\/[\w.@+/-]*$/;
 const PLAIN_NAME = /^[\w.@-]+$/;
 
 // What the server said about a folder: {command} is what runs a script on standard input there, {account} the
-// ordinary account it belongs to or null for root's, {problem} why nothing may be done in it, as a clause.
+// ordinary account it belongs to or null for root's (at: the folder as that command reaches it), {problem} why
+// nothing may be done in it, as a clause.
 function placeFrom(said, folder) {
   if (!said) return { problem: "it did not say whom the Godspeed folder belongs to" };
   if (said.missing) return { problem: `the folder ${folder} could not be looked at: ${said.missing}`, missing: true };
   // No powers of root's are at stake when the login is not root's own.
   if (said.uid === 0 && (!said.other || said.me !== 0)) return { command: "bash -s", account: null };
   if (said.uid === 0) return { problem: `the folder ${folder} belongs to root, but ${said.step} on the way to it belongs to ${said.other}, who could put another folder there, so nothing is done in it as root; give the folder to ${said.other} or move it` };
-  if (!PLAIN_NAME.test(said.owner) || ![said.home, said.folder, said.staging].every((p) => PLAIN_PATH.test(p))) {
-    return { problem: `the folder ${folder} belongs to ${said.owner} and is really ${said.folder}, a name or a folder this step cannot work with` };
+  const who = said.owner || `the account number ${said.uid}`;
+  if (!PLAIN_NAME.test(said.owner || "none") || ![said.home, said.folder, said.staging].every((p) => PLAIN_PATH.test(p))) {
+    return { problem: `the folder ${folder} belongs to ${who} and is really ${said.folder}, a name or a folder this step cannot work with` };
   }
-  if (said.me !== 0 && said.me !== said.uid) return { problem: `the folder ${folder} belongs to ${said.owner}, and the login there is ${said.login}, which cannot act as ${said.owner}` };
-  const own = { HOME: said.home, USER: said.owner, LOGNAME: said.owner, SHELL: "/bin/bash", LANG: "C.UTF-8", PATH: `${said.home}/.local/bin:/usr/local/bin:/usr/bin:/bin` };
-  const clean = `env -i ${Object.entries(own).map(([k, v]) => `${k}=${v}`).join(" ")} bash -s`;
+  if (said.me !== 0 && said.me !== said.uid) return { problem: `the folder ${folder} belongs to ${who}, and the login there is ${said.login}, which cannot act as ${who}` };
+  // setsid: a program of the account's gets no hold of a terminal root may be sitting at. An account with no
+  // name is one of a container's: it is taken by its number, and root enters the folder for it, because the
+  // folders above a container's are root's alone.
+  const change = said.me !== 0 ? "" : `setsid -w ${said.owner ? `/usr/sbin/runuser -u ${said.owner} --` : `setpriv --reuid ${said.uid} --regid ${said.gid} --clear-groups`} `;
+  const own = { HOME: said.home, ...(said.owner ? { USER: said.owner, LOGNAME: said.owner } : {}), SHELL: "/bin/bash", LANG: "C.UTF-8", PATH: `${said.home}/.local/bin:/usr/local/bin:/usr/bin:/bin` };
   return {
-    command: `cd ${said.home} && ${said.me === 0 ? `/usr/sbin/runuser -u ${said.owner} -- ` : ""}${clean}`,
-    account: { name: said.owner, home: said.home, folder: said.folder, staging: said.staging },
+    command: `cd ${said.home} 2> /dev/null || cd / && ${change}env -i ${Object.entries(own).map(([k, v]) => `${k}=${v}`).join(" ")} bash -s`,
+    account: { name: said.owner, home: said.home, folder: said.folder, staging: said.staging, at: said.owner ? said.folder : "." },
   };
 }
 
@@ -283,6 +290,7 @@ function settle(env) {
   if (settled) return settled;
   const place = placeOf(env, cfg.godspeedOnServer, runnerFor(env));
   if (!place.command) return place; // asked again next time
+  if (place.account && !place.account.name) return { problem: `the folder ${cfg.godspeedOnServer} belongs to the account number ${place.said.uid}, which has no name there, so no version can be put in it` };
   settled = place;
   refresh(place.account);
   return place;
@@ -916,23 +924,23 @@ const queueIn = (realFolder, folder, file) => path.posix.join(realFolder, path.p
 
 // The way a release message gets in front of the owner: the notify command of the settings when there is
 // one (it takes --summary, --status and --act), otherwise Godspeed's own notice queue. The texts travel
-// base64-encoded, so no quote in them can break the command. file: the queue; account: the ordinary account this
-// runs as, or null for root.
-export function tellScript({ summary, status, act }, { file = noticesFile(), account = null } = {}) {
+// base64-encoded, so no quote in them can break the command. file: the queue, or null to leave the queue out and
+// say notify_exit=none; account: the ordinary account this runs as, or null for root.
+export function tellScript({ summary, status, act }, { notify = cfg.notifyCommand, file = noticesFile(), account = null } = {}) {
   const b64 = (s) => Buffer.from(String(s)).toString("base64");
   return `${op("tell", { status })}
 set -u
 summary=$(printf '%s' '${b64(summary)}' | base64 -d)
 status=$(printf '%s' '${b64(status)}' | base64 -d)
 act=$(printf '%s' '${b64(act)}' | base64 -d)
-notify_cmd='${cfg.notifyCommand}'
+notify_cmd='${notify}'
 if [ -n "$notify_cmd" ] && [ -x "\${notify_cmd%% *}" ]; then
 $notify_cmd --summary "$summary" --status "$status" --act "$act"
 rc=$?
 else
-# Godspeed's own notice queue is the way a message reaches the owner (notebook core/notices.mjs).
+${file === null ? "rc=none" : `# Godspeed's own notice queue is the way a message reaches the owner (notebook core/notices.mjs).
 # written:true says it as it is, once: the id is made from the text.
-${account ? findNode(`${account.folder}/.godspeed/integrated-runtime`) : ""}SUMMARY="$summary" ACT="$act" STATUS="$status" node -e '
+${account ? findNode(`${account.at}/.godspeed/integrated-runtime`) : ""}SUMMARY="$summary" ACT="$act" STATUS="$status" node -e '
 const fs = require("fs"), crypto = require("crypto");
 const file = process.env.STAGING_NOTICES_FILE || "${file}";
 const text = process.env.SUMMARY + " " + process.env.ACT;
@@ -946,28 +954,31 @@ if (!notices.some((n) => n && n.id === id)) {
   fs.renameSync(file + "." + process.pid + ".tmp", file);
 }
 '
-rc=$?
+rc=$?`}
 fi
 echo "notify_exit=$rc"
 `;
 }
 
-// Sends one message that way, as the account it concerns: the notify command as the account the Godspeed
-// folder belongs to, a notice as the account the queue's folder belongs to.
+// Sends one message that way: through the notify command as the account the Godspeed folder belongs to, and when
+// there is no such command, as a notice, as the account the queue's folder belongs to.
 export function tell(env, message, { timeoutMs = 240000 } = {}) {
-  let file = (onThisMachine(env) && env.STAGING_NOTICES_FILE) || noticesFile();
+  if (cfg.notifyCommand) {
+    const r = onServer(env, tellScript(message, { file: null }), { timeoutMs });
+    if (keyValues(r.stdout).notify_exit !== "none") return r;
+  }
+  const file = (onThisMachine(env) && env.STAGING_NOTICES_FILE) || noticesFile();
   const folder = queueFolder(file);
-  const own = folder === cfg.godspeedOnServer;
-  const place = own || cfg.notifyCommand ? settle(env) : placeOf(env, folder, runnerFor(env));
+  const place = placeOf(env, folder, runnerFor(env));
   const account = place.account || null;
-  if (account && (own || !cfg.notifyCommand)) file = queueIn(account.folder, folder, file);
-  return onServer(env, tellScript(message, { file, account }), { timeoutMs, place });
+  return onServer(env, tellScript(message, { notify: "", file: account ? queueIn(account.at, folder, file) : file, account }), { timeoutMs, place });
 }
 
 // Runs write(file) on Godspeed's queue on this machine as the account its folder belongs to, for a program that
 // is root: a file root writes there would be root's, and the account could lead root's write elsewhere with a
-// link. In a folder of root's, or when this program is not root, it is simply run. write must do all its work
-// before it returns: this program is the account only until then.
+// link. Root enters the folder first, because the folders above a container's are root's alone. In a folder of
+// root's, or when this program is not root, write is simply run. write must do all its work before it returns:
+// this program is the account, and in that folder, only until then.
 export function writeQueueAsOwner(file, write) {
   if (typeof process.getuid !== "function" || process.getuid() !== 0) return write(file);
   const folder = queueFolder(file);
@@ -979,15 +990,19 @@ export function writeQueueAsOwner(file, write) {
     return write(file);
   }
   const groups = process.getgroups();
+  const before = process.cwd();
   try {
+    process.chdir(said.folder);
     process.setgroups([]);
     process.setegid(said.gid);
     process.seteuid(said.uid);
-    return write(queueIn(said.folder, folder, file));
+    if (fs.statSync(".").uid !== said.uid) throw new Error(`${folder} was changed for another folder just now, so no message was queued there`);
+    return write(queueIn(".", folder, file));
   } finally {
     process.seteuid(0);
     process.setegid(0);
     process.setgroups(groups);
+    process.chdir(before);
   }
 }
 

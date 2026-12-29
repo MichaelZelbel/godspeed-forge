@@ -112,13 +112,13 @@ testCase('another program named godspeed does not count as Godspeed: the health 
   const workspace = fresh();
   fs.mkdirSync(path.join(workspace, '.godspeed'));
   const shadow = async command => (command === 'docker' ? none() : { status: 0, stdout: 'godspeed: deploy static sites fast\nUsage: godspeed <command>\n', stderr: '' });
-  const withHealth = await findGodspeed({ run: shadow, env: { GODSPEED_DIR: workspace }, fetch: health('2.0.0-beta.29'), home: fresh(), roots: { opt: fresh(), home: fresh() } });
+  const withHealth = await findGodspeed({ run: shadow, env: { GODSPEED_DIR: workspace }, uid: 1000, fetch: health('2.0.0-beta.29'), home: fresh(), roots: { opt: fresh(), home: fresh() } });
   assert.equal(withHealth.version, '2.0.0-beta.29');
-  const without = await findGodspeed({ run: shadow, env: { GODSPEED_DIR: workspace }, fetch: noFetch, home: fresh(), roots: { opt: fresh(), home: fresh() } });
+  const without = await findGodspeed({ run: shadow, env: { GODSPEED_DIR: workspace }, uid: 1000, fetch: noFetch, home: fresh(), roots: { opt: fresh(), home: fresh() } });
   assert.equal(without.version, null);
   assert.equal(godspeedProblem(without), 'Godspeed was found on this server, but it did not say which version it is, so nothing was installed. Make sure Godspeed is running, then run this line again.');
   const product = async command => (command === 'docker' ? none() : { status: 0, stdout: 'godspeed 2.0.0-beta.26\n', stderr: '' });
-  assert.equal((await findGodspeed({ run: product, env: { GODSPEED_DIR: workspace }, fetch: noFetch, home: fresh(), roots: { opt: fresh(), home: fresh() } })).version, '2.0.0-beta.26');
+  assert.equal((await findGodspeed({ run: product, env: { GODSPEED_DIR: workspace }, uid: 1000, fetch: noFetch, home: fresh(), roots: { opt: fresh(), home: fresh() } })).version, '2.0.0-beta.26');
 }
 
 testCase('a Godspeed that belongs to another account is asked through that account\'s own command');
@@ -127,24 +127,41 @@ testCase('a Godspeed that belongs to another account is asked through that accou
   fs.mkdirSync(path.join(workspace, '.godspeed'), { recursive: true });
   const own = path.join(account, '.local', 'bin', 'godspeed');
   const run = async command => { asked.push(command); return command === own ? { status: 0, stdout: 'godspeed 2.0.0-beta.27\n', stderr: '' } : none(); };
-  const found = await findGodspeed({ run, env: { GODSPEED_DIR: workspace }, fetch: noFetch, home, roots: { opt: fresh(), home: fresh() } });
+  const found = await findGodspeed({ run, env: { GODSPEED_DIR: workspace }, uid: 1000, fetch: noFetch, home, roots: { opt: fresh(), home: fresh() } });
   assert.equal(found.version, '2.0.0-beta.27');
   assert.deepEqual(asked.filter(c => c !== 'docker'), ['godspeed', path.join(home, '.local', 'bin', 'godspeed'), own]);
 }
 
-testCase('root runs another account\'s own command as that account, never as root');
+testCase('root runs a command another account could have put there as that account, whatever it does with its Godspeed folder');
 {
-  const home = fresh(), account = path.join(fresh(), 'ai'), workspace = path.join(account, 'godspeed'), asked = [];
-  fs.mkdirSync(path.join(workspace, '.godspeed'), { recursive: true });
+  const home = fresh(), account = path.join(fresh(), 'ai'), workspace = path.join(account, 'godspeed');
   const own = path.join(account, '.local', 'bin', 'godspeed');
-  const theirs = { ...fs, statSync: (p, ...rest) => { const s = fs.statSync(p, ...rest); if (p === workspace) { s.uid = 1234; s.gid = 1235; } return s; } };
-  const run = async (command, args) => { asked.push([command, ...args]); return args.includes(own) ? { status: 0, stdout: 'godspeed 2.0.0-beta.27\n', stderr: '' } : none(); };
-  const found = await findGodspeed({ run, fs: theirs, uid: 0, env: { GODSPEED_DIR: workspace }, fetch: noFetch, home, roots: { opt: fresh(), home: fresh() } });
-  assert.equal(found.version, '2.0.0-beta.27');
-  const last = asked.at(-1);
-  assert.deepEqual(last.slice(0, 8), ['setpriv', '--reuid', '1234', '--regid', '1235', '--clear-groups', 'env', '-i']);
-  assert.deepEqual(last.slice(-2), [own, '--version']);
-  assert.ok(!asked.some(([command]) => command === own), 'never straight');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, '');
+  // The account's home and what is in it are the account's; the folder itself may be root's, or gone when it is asked for.
+  const uids = { [workspace]: 1234 };
+  const inAccount = p => p === account || p.startsWith(account + path.sep);
+  const theirs = { ...fs, lstatSync: p => { const s = fs.lstatSync(p), uid = uids[p] ?? (inAccount(p) ? 1234 : 0); return Object.assign(s, { uid, gid: uid ? 1235 : 0 }); } };
+  const ask = async (extra = {}) => {
+    const asked = [];
+    const run = async (command, args) => { asked.push([command, ...args]); return args.includes(own) || command === own ? { status: 0, stdout: 'godspeed 2.0.0-beta.27\n', stderr: '' } : none(); };
+    const found = await findGodspeed({ run, fs: theirs, uid: 0, env: { GODSPEED_WORKSPACE: workspace, ...extra }, fetch: noFetch, home, roots: { opt: fresh(), home: fresh() } });
+    return { version: found.version, asked: asked.filter(([command]) => command !== 'docker') };
+  };
+  const asAccount = ({ version, asked }) => {
+    assert.equal(version, '2.0.0-beta.27');
+    assert.deepEqual(asked.map(a => a.slice(0, 10)), [['setsid', '-w', 'setpriv', '--reuid', '1234', '--regid', '1235', '--clear-groups', 'env', '-i']], 'only as the account');
+    assert.deepEqual(asked[0].slice(-2), [own, '--version']);
+  };
+  asAccount(await ask()); // the folder is not there
+  fs.mkdirSync(path.join(workspace, '.godspeed'), { recursive: true });
+  asAccount(await ask());
+  uids[workspace] = 0; // the folder is root's, in the account's home
+  asAccount(await ask());
+  asAccount(await ask({ PATH: path.dirname(own) })); // found on root's PATH
+  uids[own] = uids[path.dirname(own)] = uids[path.dirname(path.dirname(own))] = uids[account] = 0; // every step is root's
+  const roots = await ask();
+  assert.deepEqual([roots.version, roots.asked], ['2.0.0-beta.27', [[own, '--version']]]);
 }
 
 testCase('a Godspeed older than the Forge needs is named with its version, and none at all is said plainly');

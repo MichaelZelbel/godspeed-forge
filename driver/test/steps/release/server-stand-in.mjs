@@ -34,7 +34,7 @@ if (op === "place") {
   process.exit(0);
 }
 const command = process.argv.slice(3).join(" ");
-const wanted = state.place.uid === 0 ? "bash -s" : `cd ${state.place.home} && /usr/sbin/runuser -u ${state.place.owner} -- env -i HOME=${state.place.home} `;
+const wanted = state.place.uid === 0 ? "bash -s" : `cd ${state.place.home} 2> /dev/null || cd / && setsid -w /usr/sbin/runuser -u ${state.place.owner} -- env -i HOME=${state.place.home} `;
 if (state.place.uid === 0 ? command !== wanted : !command.startsWith(wanted)) {
   process.stderr.write(`${op} came as: ${command}\n`);
   process.exit(2);
