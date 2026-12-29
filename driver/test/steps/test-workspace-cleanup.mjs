@@ -1,5 +1,5 @@
 // node driver/test/steps/test-workspace-cleanup.mjs   (no network, no AI, no real git or gh)
-// test cases: 30
+// test cases: 31
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -88,6 +88,7 @@ function system(h, { runs = [], used = [], pr = {}, commands = [] } = {}) {
   const real = (cmd, args) => {
     commands.push([cmd, ...args].join(" "));
     if (cmd === "rm") { for (const t of args.slice(args.indexOf("--") + 1)) fs.rmSync(t, { recursive: true, force: true }); return { status: 0, stdout: "", stderr: "" }; }
+    if (cmd === "rmdir") { try { fs.rmdirSync(args[args.length - 1]); return { status: 0, stdout: "", stderr: "" }; } catch { return { status: 1, stdout: "", stderr: "not empty" }; } }
     if (cmd === "git" && args.includes("--abbrev-ref")) return { status: 0, stdout: `${path.basename(args[1])}\n`, stderr: "" };
     if (cmd === "git" && args.includes("rev-parse")) return { status: 0, stdout: "abc123\n", stderr: "" };
     if (cmd === "gh") { const branch = args[args.indexOf("--head") + 1]; return pr[branch] ? { status: 0, stdout: JSON.stringify([{ state: pr[branch], headRefOid: "abc123" }]), stderr: "" } : { status: 0, stdout: "[]", stderr: "" }; }
@@ -646,4 +647,23 @@ testCase("every command that thins a record runs from Archon's folder, which the
   await run({ settings: settingsFor(h), deps: sys });
   assert.deepEqual([...new Set(seen.map(s => s.cmd))].sort(), ["chmod", "find", "rm"], "the delete and the whole retry ran");
   assert.ok(seen.every(s => s.cwd === fs.realpathSync(h)), "each was given Archon's folder as its working folder");
+  // and the emptied record folder is removed by a command too, from the same folder
+  const h2 = home("rec-cwd-2"), rmdirs = [], base = recSystem(h2, { runs: [] });
+  make(h2, "eeeeeeee-cwd", 30, { "a.png": "x" });
+  const inner = base.run;
+  base.run = (cmd, args, o = {}) => { if (cmd === "rmdir") rmdirs.push(o.cwd); return inner(cmd, args, o); };
+  await run({ settings: settingsFor(h2), deps: base });
+  assert.deepEqual(rmdirs, [fs.realpathSync(h2)], "rmdir ran once, from Archon's folder");
+  assert.ok(!fs.existsSync(path.join(runsDir(h2), "eeeeeeee-cwd")));
+}
+
+testCase("the slowest chunk of one record fits in the ten minutes kept for it: rm and find get 2 minutes each, chmod 1");
+{
+  const h = home("rec-times"), seen = [];
+  make(h, "dddddddd-time", 30);
+  const sys = recSystem(h, { runs: [] });
+  sys.run = (cmd, args, o = {}) => { seen.push({ cmd, ms: o.timeoutMs }); return { status: 0, stdout: "", stderr: "" }; };
+  await run({ settings: settingsFor(h), deps: sys });
+  const worst = ["rm", "find", "chmod", "rm"].reduce((a, c, i) => a + seen.filter(s => s.cmd === c)[i === 3 ? 1 : 0].ms, 0);
+  assert.ok(worst <= 7 * 60000, `the worst chunk takes ${worst / 60000} minutes`);
 }
