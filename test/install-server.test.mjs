@@ -112,7 +112,7 @@ testCase('installing the units writes them, reloads systemd and starts the path 
 // The watching page is a stand-in too (test/watch.test.mjs tests the real one); `page` is what it answers.
 const PAGE = { ok: true, record: { host: 'srv1.example.com', port: 48445, user: 'forge', password: 'never-printed-here' } };
 async function rootInstall({ found, settings = fresh(), tools = async () => ({ ok: true }), uid = 0, systemd = true, page = PAGE } = {}) {
-  const workspace = found?.workspace, units = fresh(), install = fresh(), lines = [], warnings = [], chowns = [], runs = [];
+  const workspace = found?.workspace, units = fresh(), install = fresh(), lines = [], warnings = [], runs = [];
   const paths = { addon: path.join(install, 'addon'), executable: path.join(install, 'bin', 'godspeed-forge'), config: path.join(install, 'config.json'), state: path.join(install, 'state') };
   let toolsCalled = false, pageAsked = null;
   const run = async (command, args) => {
@@ -123,16 +123,16 @@ async function rootInstall({ found, settings = fresh(), tools = async () => ({ o
   };
   const code = await installServer({
     env: { FORGE_SOURCE: repo, FORGE_SETTINGS_DIR: settings, FORGE_UNITS_DIR: units }, paths, uid, platform: 'linux', systemd: () => systemd,
-    fs: { ...fs, chownSync: (p, u, g) => chowns.push([p, u, g]) }, run, find: async () => found,
+    fs, run, find: async () => found,
     installTools: async o => { toolsCalled = true; return tools(o); }, say: l => lines.push(l), warn: l => warnings.push(l),
     watch: async o => { pageAsked = o; if (page instanceof Error) throw page; return page; },
   });
-  return { code, lines, warnings, chowns, runs, units, paths, workspace, toolsCalled: () => toolsCalled, pageAsked: () => pageAsked };
+  return { code, lines, warnings, runs, units, paths, workspace, toolsCalled: () => toolsCalled, pageAsked: () => pageAsked };
 }
 const dockerFound = () => {
   const workspace = fresh();
   fs.mkdirSync(path.join(workspace, '.godspeed'));
-  return { kind: 'docker', version: '2.0.0-beta.29', running: true, workspace, owner: { uid: 10000, gid: 10000 }, docker: { root: '/srv/gm', compose: '/srv/gm/compose.yaml', service: 'godspeed', workspace: '/opt/data/full-candidate/workspace', container: 'abc' } };
+  return { kind: 'docker', version: '2.0.0-beta.29', running: true, workspace, owner: { uid: 0, gid: 0 }, docker: { root: '/srv/gm', compose: '/srv/gm/compose.yaml', service: 'godspeed', workspace: '/opt/data/full-candidate/workspace', container: 'abc' } };
 };
 const version = fs.readFileSync(path.join(repo, 'VERSION'), 'utf8').trim();
 
@@ -146,9 +146,6 @@ testCase('on Godspeed\'s Docker server the install says each step, gives the cha
   assert.equal(r.pageAsked().node, '/usr/bin/node', "the page's hourly check runs with the Node the inbox service runs with");
   assert.equal(fs.readFileSync(path.join(r.workspace, 'skills', 'forge', 'SKILL.md'), 'utf8'), fs.readFileSync(path.join(repo, 'skills', 'forge', 'SKILL.md'), 'utf8'));
   for (const rel of ['inbox', 'inbox/done', 'outbox', 'projects']) assert.ok(fs.statSync(path.join(r.workspace, '.godspeed', 'forge', ...rel.split('/'))).isDirectory(), rel);
-  const owned = r.chowns.map(([p]) => path.relative(r.workspace, p).split(path.sep).join('/'));
-  for (const rel of ['skills', 'skills/forge', '.godspeed/forge', '.godspeed/forge/inbox', '.godspeed/forge/outbox']) assert.ok(owned.includes(rel), `${rel} is the hermes user's`);
-  assert.ok(r.chowns.every(([, u, g]) => u === 10000 && g === 10000));
   const pathUnit = fs.readFileSync(path.join(r.units, 'godspeed-forge-inbox.path'), 'utf8');
   assert.ok(pathUnit.includes(`PathChanged=${path.join(r.workspace, '.godspeed', 'forge', 'inbox')}\n`), pathUnit);
   assert.ok(fs.readFileSync(path.join(r.units, 'godspeed-forge-inbox.service'), 'utf8').includes(`ExecStart="/usr/bin/node" "${path.join(r.paths.addon, 'bin', 'godspeed-forge.mjs').replace(/\\/g, '\\\\')}" inbox`));

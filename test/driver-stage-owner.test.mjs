@@ -8,7 +8,7 @@
 // It needs Linux (/proc, SIGUSR2). Run as an ordinary account, the folder is that account's own. What only root can
 // show, working in the folder of somebody else, needs a throwaway account: with FORGE_TEST_AS_ROOT=1, as root, this
 // file makes one, runs everything against it and removes it. On GitHub's machines it starts itself that way.
-// test cases: 17
+// test cases: 20
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -297,7 +297,7 @@ await check('the pin, the stage file and a message are written in the real folde
   assert.equal(JSON.parse(w.read(`${w.staging}/pin`)).version, '2.0.9');
   assert.deepEqual([w.read(`${w.folder}/.godspeed/stage.json`), w.read(`${w.folder}/.godspeed/stage-ref`)], ['{"version":"2.0.9"}', 'candidate/2.0.9']);
   const message = { summary: 'It\'s on your "server".', status: 'ready', act: 'Answer "go".' };
-  for (let i = 0; i < 2; i++) assert.match(G.tell(w.env, message).stdout, /notify_exit=0/);
+  for (let i = 0; i < 2; i++) { const t = G.tell(w.env, message); assert.match(t.stdout, /notify_exit=0/, JSON.stringify(t)); }
   const { notices } = JSON.parse(w.read(`${w.folder}/.godspeed/notices.json`));
   assert.deepEqual(notices.map(n => n.text), ['It\'s on your "server". Answer "go".'], 'queued once');
   assert.equal(w.strangers(), '');
@@ -403,6 +403,90 @@ await check('a folder of root\'s is worked in as root, in the folders of the set
   assert.ok(!script.includes('GODSPEED_UPDATE_MODE'));
   assert.equal(queueNotice(`${top}/godspeed/.godspeed/notices.json`, { id: 'a', text: 'one', about: 'x' }), true);
   assert.equal(fs.statSync(`${top}/real/.godspeed/notices.json`).uid, 0);
+});
+
+// Another program that holds the queue's lock folder, as Godspeed's own notice writer does: it has read the queue and
+// writes it back whole after `ms`. -> { finished: a promise of its end }, given once it holds the lock.
+function otherWriter(file, ms, notice) {
+  const lock = `${file}.lock`;
+  const code = `const fs=require('fs');fs.mkdirSync(${JSON.stringify(lock)});const q=JSON.parse(fs.readFileSync(${JSON.stringify(file)},'utf8'));console.log('held');setTimeout(()=>{q.notices.push(${JSON.stringify(notice)});fs.writeFileSync(${JSON.stringify(file)},JSON.stringify(q));fs.rmdirSync(${JSON.stringify(lock)});},${ms});`;
+  const child = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+  return new Promise(resolve => child.stdout.once('data', () => resolve({ finished: new Promise(done => child.once('exit', done)) })));
+}
+const lockFolder = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-lock-'));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = `${dir}/notices.json`;
+  fs.writeFileSync(file, '{"notices":[]}');
+  configure({ godspeedOnServer: dir, noticesFile: file, notifyCommand: '' });
+  return file;
+};
+
+await check('the notice queue is written under Godspeed\'s own lock: a writer that holds it is waited for, and nothing is lost', {}, async () => {
+  const file = lockFolder();
+  const { finished } = await otherWriter(file, 1500, { id: 'theirs', text: 'theirs' });
+  assert.equal(queueNotice(file, { id: 'mine', text: 'mine', about: 'x' }), true);
+  await finished;
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).notices.map(n => n.id), ['theirs', 'mine']);
+  assert.ok(!fs.existsSync(`${file}.lock`), 'the lock is given back');
+  // a lock nobody gives back is taken over once it is older than 30 seconds
+  fs.mkdirSync(`${file}.lock`);
+  const old = new Date(Date.now() - 31000);
+  fs.utimesSync(`${file}.lock`, old, old);
+  assert.equal(queueNotice(file, { id: 'after', text: 'after', about: 'x' }), true);
+  assert.ok(!fs.existsSync(`${file}.lock`));
+  // the wait is bounded, and the failure is in plain words, with the queue as it was
+  fs.mkdirSync(`${file}.lock`);
+  assert.throws(() => G.withQueueLock(file, () => assert.fail('not run'), { waitMs: 300 }), /notices\.json is locked by another program, so no message was queued/);
+  fs.rmdirSync(`${file}.lock`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).notices.map(n => n.id), ['theirs', 'mine', 'after']);
+  assert.deepEqual([process.geteuid(), process.getegid()], [process.getuid(), process.getgid()]);
+});
+
+await check('the small program the server runs to tell the owner takes the same lock, waits for it for about 10 seconds, and says so', {}, async () => {
+  const file = lockFolder();
+  const script = G.tellScript({ summary: 'one', status: 'x', act: 'two' }, { notify: '', file });
+  const tell = () => spawnSync('bash', ['-s'], { input: script, encoding: 'utf8', env: { ...process.env, STAGING_NOTICES_FILE: '' } });
+  const { finished } = await otherWriter(file, 1500, { id: 'theirs', text: 'theirs' });
+  const r = tell();
+  await finished;
+  assert.match(r.stdout, /notify_exit=0/, r.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).notices.map(n => n.id).slice(0, 1), ['theirs']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).notices.map(n => n.text).slice(1), ['one two']);
+  assert.ok(!fs.existsSync(`${file}.lock`));
+  const old = new Date(Date.now() - 31000);
+  fs.mkdirSync(`${file}.lock`);
+  fs.utimesSync(`${file}.lock`, old, old);
+  assert.match(spawnSync('bash', ['-s'], { input: G.tellScript({ summary: 'three', status: 'x', act: 'four' }, { notify: '', file }), encoding: 'utf8' }).stdout, /notify_exit=0/, 'an old lock is taken over');
+  assert.ok(!fs.existsSync(`${file}.lock`));
+  // held for good: it gives up after about 10 seconds, with the queue as it was
+  fs.mkdirSync(`${file}.lock`);
+  const start = Date.now();
+  const stuck = spawnSync('bash', ['-s'], { input: G.tellScript({ summary: 'five', status: 'x', act: 'six' }, { notify: '', file }), encoding: 'utf8' });
+  const waited = Date.now() - start;
+  assert.match(stuck.stdout, /notify_exit=1/);
+  assert.match(stuck.stderr, /notices\.json is locked by another program, so no message was queued/);
+  assert.ok(waited >= 9000 && waited < 20000, `waited ${waited} ms`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).notices.map(n => n.text), ['theirs', 'one two', 'three four']);
+  fs.rmdirSync(`${file}.lock`);
+});
+
+await check('as the account, the lock is taken and given back as the account, and a queue that is a link to a file of root\'s is neither read nor changed', { needs: 'other' }, async () => {
+  const w = await world({ runs: false });
+  const file = `${w.links}/godspeed/.godspeed/notices.json`;
+  assert.equal(queueNotice(file, { id: 'a', text: 'one', about: 'x' }), true);
+  assert.equal(w.strangers(), '', 'the lock folder was the account\'s while it stood, and it is gone');
+  assert.ok(!fs.existsSync(`${w.folder}/.godspeed/notices.json.lock`));
+  const roots = `${w.top}/roots.json`;
+  fs.writeFileSync(roots, '{"notices":[]}', { mode: 0o600 });
+  fs.rmSync(`${w.folder}/.godspeed/notices.json`);
+  fs.symlinkSync(roots, `${w.folder}/.godspeed/notices.json`);
+  command('chown', ['-h', `${owner.uid}:${owner.gid}`, `${w.folder}/.godspeed/notices.json`]);
+  const groups = [...process.getgroups()].sort();
+  assert.throws(() => queueNotice(file, { id: 'b', text: 'two', about: 'x' }), /EACCES/);
+  assert.equal(fs.readFileSync(roots, 'utf8'), '{"notices":[]}');
+  assert.ok(!fs.existsSync(`${w.folder}/.godspeed/notices.json.lock`), 'the lock is given back also when the write fails');
+  assert.deepEqual([process.geteuid(), process.getegid(), [...process.getgroups()].sort(), process.cwd()], [0, 0, groups, process.cwd()]);
 });
 
 testCase('all of it again as root, for a throwaway account, on GitHub\'s machines');

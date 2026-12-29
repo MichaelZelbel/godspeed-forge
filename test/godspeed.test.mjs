@@ -1,14 +1,17 @@
 // The bridge to Godspeed (lib/godspeed.mjs): finding Godspeed natively and in Docker, the version check, writing into
-// the workspace whole and owned by its owner, skills, and messages to the owner once per id. Docker, the health answer,
-// Telegram and the commands are stand-ins; nothing reaches the network.
-// test cases: 26
+// the workspace whole and as its owner, skills, and messages to the owner once per id. Docker, the health answer,
+// Telegram and the commands are stand-ins; nothing reaches the network. The cases that show root working AS the account
+// (never through a link the account made) need real root and a throwaway account: see test/owner-account.mjs.
+// test cases: 32
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
 import { testCase } from './cases.mjs';
+import * as own from './owner-account.mjs';
 import {
   compareVersions, versionFromCommand, findGodspeed, godspeedProblem, createBridge, openGodspeed, hostPathOf,
   GodspeedStop, STOP, MINIMUM_GODSPEED,
@@ -190,26 +193,20 @@ testCase('GODSPEED_WORKSPACE and GODSPEED_VERSION name the Godspeed outright');
   assert.deepEqual([found.kind, found.version, found.workspace], ['native', '2.0.0-beta.24', path.resolve(workspace)]);
 }
 
-// A bridge over a workspace whose owner is someone else, run as root: every chown is recorded instead of done.
+// A bridge over a workspace, not run as root (so nothing is switched; the account switch is tested as real root below).
 function rootBridge(workspace, extra = {}) {
-  const chowns = [];
-  const recordingFs = { ...fs, chownSync: (p, uid, gid) => chowns.push([p, uid, gid]), ...(extra.fs || {}) };
   const gs = createBridge({ kind: extra.kind || 'native', version: '2.0.0-beta.29', workspace, owner: { uid: 10000, gid: 10000 }, ...(extra.docker ? { docker: extra.docker } : {}) },
-    { fs: recordingFs, uid: 0, stateDir: extra.stateDir || fresh(), env: extra.env || {}, fetch: extra.fetch, run: extra.run, home: extra.home || fresh(), now: () => Date.parse('2026-11-22T12:00:00Z') });
-  return { gs, chowns };
+    { fs: { ...fs, ...(extra.fs || {}) }, uid: 1000, stateDir: extra.stateDir || fresh(), env: extra.env || {}, fetch: extra.fetch, run: extra.run, home: extra.home || fresh(), now: () => Date.parse('2026-11-22T12:00:00Z') });
+  return { gs };
 }
 
-testCase('a file written into the workspace is written whole and handed to the workspace owner, folders too');
+testCase('a file written into the workspace is written whole, with its folders');
 {
   const workspace = fresh();
-  const { gs, chowns } = rootBridge(workspace);
+  const { gs } = rootBridge(workspace);
   const file = gs.writeWorkspaceFile('.godspeed/forge/outbox/a.json', '{"ok":true}\n');
   assert.equal(file, path.join(workspace, '.godspeed', 'forge', 'outbox', 'a.json'));
   assert.equal(fs.readFileSync(file, 'utf8'), '{"ok":true}\n');
-  const owned = chowns.map(([p]) => path.relative(workspace, p).split(path.sep).join('/'));
-  assert.deepEqual(owned.slice(0, 3), ['.godspeed', '.godspeed/forge', '.godspeed/forge/outbox']);
-  assert.match(owned[3], /^\.godspeed\/forge\/outbox\/a\.json\.\d+\.[0-9a-f]+\.tmp$/, 'the temporary is the owner\'s before it becomes the file');
-  assert.ok(chowns.every(([, uid, gid]) => uid === 10000 && gid === 10000));
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['a.json']);
   assert.equal(gs.readWorkspaceFile('.godspeed/forge/outbox/a.json'), '{"ok":true}\n');
   assert.equal(gs.readWorkspaceFile('.godspeed/forge/outbox/missing.json'), null);
@@ -226,7 +223,7 @@ testCase('a write that fails leaves the old file as it was and no temporary behi
   assert.deepEqual(fs.readdirSync(path.join(workspace, 'x')), ['f.json']);
 }
 
-testCase('nothing outside the workspace can be named, and nothing is handed away when not running as root');
+testCase('nothing outside the workspace can be named, and nothing is switched or handed away when not running as root');
 {
   const workspace = fresh();
   const { gs } = rootBridge(workspace);
@@ -234,7 +231,7 @@ testCase('nothing outside the workspace can be named, and nothing is handed away
   const chowns = [];
   const plain = createBridge({ kind: 'native', version: '2.0.0-beta.29', workspace, owner: { uid: 10000, gid: 10000 } }, { fs: { ...fs, chownSync: (...a) => chowns.push(a) }, uid: 1000, stateDir: fresh() });
   plain.writeWorkspaceFile('y/z.txt', 'z');
-  assert.deepEqual(chowns, []);
+  assert.deepEqual(chowns, [], 'the Forge never chowns: it works as the owner instead');
 }
 
 testCase('a skill folder is installed into the workspace skills, without hidden files');
@@ -244,12 +241,11 @@ testCase('a skill folder is installed into the workspace skills, without hidden 
   fs.mkdirSync(path.join(source, 'parts'));
   fs.writeFileSync(path.join(source, 'parts', 'more.md'), 'more');
   fs.writeFileSync(path.join(source, '.hidden'), 'no');
-  const { gs, chowns } = rootBridge(workspace);
+  const { gs } = rootBridge(workspace);
   gs.installSkill('forge', source);
   assert.equal(fs.readFileSync(path.join(workspace, 'skills', 'forge', 'SKILL.md'), 'utf8'), '---\nname: forge\n---\n');
   assert.equal(fs.readFileSync(path.join(workspace, 'skills', 'forge', 'parts', 'more.md'), 'utf8'), 'more');
   assert.ok(!fs.existsSync(path.join(workspace, 'skills', 'forge', '.hidden')));
-  assert.ok(chowns.length >= 4);
   assert.throws(() => gs.installSkill('../evil', source), /not a skill name/);
 }
 
@@ -304,11 +300,10 @@ testCase('when Telegram refuses, the message becomes a Godspeed notice in Godspe
 {
   const workspace = fresh(), calls = [];
   nativeAssistant(workspace, 'TELEGRAM_BOT_TOKEN=1:a\nTELEGRAM_CHAT_ID=7\n');
-  const { gs, chowns } = rootBridge(workspace, { fetch: telegram([{ ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' }], calls) });
+  const { gs } = rootBridge(workspace, { fetch: telegram([{ ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' }], calls) });
   assert.deepEqual(await gs.sendToOwner('A question waits for you.', { id: 'q-F7' }), { sent: true, how: 'notice' });
   const notices = JSON.parse(fs.readFileSync(path.join(workspace, '.godspeed', 'notices.json'), 'utf8')).notices;
   assert.deepEqual(notices, [{ id: 'forge-q-F7', text: 'A question waits for you.', at: '2026-11-22T12:00:00.000Z', about: 'A message from the Forge', facts: ['A question waits for you.'], written: true }]);
-  assert.ok(chowns.some(([p]) => p.includes('notices.json')), 'the notice queue stays the owner\'s');
   assert.deepEqual(await gs.sendToOwner('A question waits for you.', { id: 'q-F7' }), { sent: false, how: 'notice', already: true });
   assert.equal(JSON.parse(fs.readFileSync(gs.noticesFile(), 'utf8')).notices.length, 1);
   assert.ok(!fs.existsSync(`${gs.noticesFile()}.lock`), 'the lock folder is gone again');
@@ -419,5 +414,151 @@ testCase('a stand-in Telegram address is honoured only in test mode, and a messa
   assert.deepEqual(await test.gs.sendToOwner('acme 0.1.0 is ready to try.', { id: 'forge-release-staged-acme/app-0.1.0' }), { sent: false, how: 'telegram', already: true });
   await assert.rejects(gs.sendToOwner('  ', { id: 'x3' }), /needs its words/);
 }
+
+// --- root works inside the workspace as the account that owns it ------------------------------------------------------
+
+const cleanups = [];
+const realBridge = (w, extra = {}) => createBridge({ kind: 'native', version: '2.0.0-beta.29', workspace: w.workspace, owner: w.owner },
+  { stateDir: fresh(), env: {}, fetch: extra.fetch || noFetch, home: fresh(), now: () => Date.parse('2026-11-22T12:00:00Z'), ...extra });
+const ownerOf = file => fs.lstatSync(file).uid;
+
+testCase('as root, every file, folder and notice the Forge makes in the workspace is the owner account\'s, and root is itself again afterwards');
+await own.ownerCase('own files', async () => {
+  const w = own.world(cleanups), gs = realBridge(w);
+  process.setgroups([0, 4242]);
+  const before = own.state();
+  try {
+    gs.writeWorkspaceFile('.godspeed/forge/outbox/a.json', '{"ok":true}\n');
+    gs.installSkill('forge', path.join(fileURLToPath(import.meta.url), '..', '..', 'skills', 'forge'));
+    gs.makeWorkspaceFolder('.godspeed/forge/inbox/done');
+    gs.moveWorkspaceFile('.godspeed/forge/outbox/a.json', '.godspeed/forge/inbox/done/b.json');
+    assert.equal(gs.readWorkspaceFile('.godspeed/forge/inbox/done/b.json'), '{"ok":true}\n');
+    assert.deepEqual(gs.listWorkspaceFolder('.godspeed/forge/inbox'), ['done']);
+    assert.equal(await gs.queueNotice('n1', 'one'), true);
+    assert.equal(await gs.queueNotice('n1', 'one'), false);
+    assert.equal(own.command('find', [w.workspace, '!', '-uid', String(own.account.uid)]), '', 'nothing in the workspace is root\'s');
+    assert.ok(fs.existsSync(path.join(w.workspace, 'skills', 'forge', 'SKILL.md')));
+    assert.deepEqual(own.state(), before, 'root, with its groups and its folder, after every step');
+    assert.ok(!fs.existsSync(`${gs.noticesFile()}.lock`));
+    // A step that throws puts everything back too, and the owner never gets to see root's own files.
+    assert.throws(() => gs.moveWorkspaceFile('nothing-here', 'x/y'), /ENOENT/);
+    assert.deepEqual(own.state(), before, 'and after a step that throws');
+  } finally { process.setgroups(before.groups); }
+}, cleanups);
+
+testCase('a link the account puts where root works leads nowhere: the folder of root\'s it points to stays as it is, and the failure is plain');
+await own.ownerCase('own links', async () => {
+  const w = own.world(cleanups), gs = realBridge(w);
+  fs.writeFileSync(path.join(w.secret, 'keys'), 'root only\n');
+  const before = own.state();
+  const gone = () => assert.deepEqual(fs.readdirSync(w.secret), ['keys'], 'nothing was made in root\'s folder');
+  // the outbox, a skill folder and a plain subfolder are links to a folder only root may enter
+  fs.mkdirSync(path.join(w.workspace, '.godspeed', 'forge'), { recursive: true });
+  fs.mkdirSync(path.join(w.workspace, 'skills'));
+  for (const link of ['.godspeed/forge/outbox', 'skills/forge', '.godspeed/forge/inbox']) fs.symlinkSync(w.secret, path.join(w.workspace, ...link.split('/')));
+  own.command('chown', ['-R', '-h', `${own.account.uid}:${own.account.gid}`, w.workspace]);
+  assert.throws(() => gs.writeWorkspaceFile('.godspeed/forge/outbox/a.json', 'x'), /EACCES|EEXIST/);
+  assert.throws(() => gs.makeWorkspaceFolder('.godspeed/forge/outbox/more'), /EACCES|EEXIST/);
+  assert.throws(() => gs.installSkill('forge', path.join(fileURLToPath(import.meta.url), '..', '..', 'skills', 'forge')), /EACCES|EEXIST/);
+  assert.throws(() => gs.readWorkspaceFile('.godspeed/forge/outbox/keys'), /EACCES/);
+  assert.throws(() => gs.listWorkspaceFolder('.godspeed/forge/outbox'), /EACCES/);
+  assert.throws(() => gs.removeWorkspaceFolder('.godspeed/forge/inbox/keys'), /EACCES/);
+  fs.mkdirSync(path.join(w.workspace, 'real'));
+  own.command('chown', [`${own.account.uid}:${own.account.gid}`, path.join(w.workspace, 'real')]);
+  fs.writeFileSync(path.join(w.workspace, 'real', 'f'), 'f');
+  own.command('chown', [`${own.account.uid}:${own.account.gid}`, path.join(w.workspace, 'real', 'f')]);
+  assert.throws(() => gs.moveWorkspaceFile('real/f', '.godspeed/forge/outbox/f'), /EACCES|EEXIST/);
+  assert.equal(gs.lstatWorkspaceFile('.godspeed/forge/outbox/keys'), null, 'a file behind the link cannot be looked at');
+  assert.equal(fs.readFileSync(path.join(w.secret, 'keys'), 'utf8'), 'root only\n');
+  gone();
+  assert.deepEqual(own.state(), before);
+  // the notice queue's own folder as a link, and the queue itself as a link to a file of root's
+  fs.rmSync(path.join(w.workspace, '.godspeed', 'forge'), { recursive: true });
+  fs.symlinkSync(path.join(w.secret, 'keys'), gs.noticesFile());
+  own.command('chown', ['-h', `${own.account.uid}:${own.account.gid}`, gs.noticesFile()]);
+  await assert.rejects(gs.queueNotice('n', 'words'), /EACCES/);
+  assert.equal(fs.readFileSync(path.join(w.secret, 'keys'), 'utf8'), 'root only\n', 'root\'s file is neither read nor changed through the queue link');
+  assert.ok(!fs.existsSync(`${gs.noticesFile()}.lock`), 'the lock is given back');
+  assert.deepEqual(own.state(), before);
+}, cleanups);
+
+testCase('the bot\'s settings are read as the account: a home or a .env of root\'s named through a link is not read');
+await own.ownerCase('own telegram', async () => {
+  const w = own.world(cleanups);
+  const mine = path.join(w.top, 'hermes');
+  fs.mkdirSync(mine);
+  fs.writeFileSync(path.join(mine, '.env'), 'TELEGRAM_BOT_TOKEN=1:own\nTELEGRAM_CHAT_ID=7\n');
+  own.command('chown', ['-R', `${own.account.uid}:${own.account.gid}`, mine]);
+  fs.writeFileSync(path.join(w.secret, '.env'), 'TELEGRAM_BOT_TOKEN=9:roots\nTELEGRAM_CHAT_ID=1\n');
+  const assistant = home => fs.writeFileSync(path.join(w.workspace, '.godspeed', 'assistant.json'), JSON.stringify({ verified: true, home }));
+  const before = own.state();
+  assistant(mine);
+  assert.deepEqual(await realBridge(w).telegram(), { token: '1:own', chat: '7' }, 'the account\'s own home is read');
+  // its home is root's folder: refused, never read
+  assistant(w.secret);
+  assert.equal(await realBridge(w).telegram(), null);
+  // its .env is a link to root's file
+  fs.rmSync(path.join(mine, '.env'));
+  fs.symlinkSync(path.join(w.secret, '.env'), path.join(mine, '.env'));
+  assistant(mine);
+  assert.equal(await realBridge(w).telegram(), null);
+  assert.deepEqual(own.state(), before);
+}, cleanups);
+
+testCase('a workspace of root\'s is worked in as root, one whose way an account owns is refused in plain words, and a program that is not root just runs');
+await own.ownerCase('own root', async () => {
+  const top = fs.mkdtempSync(path.join(root, 'rootfolder-'));
+  const mine = { kind: 'native', version: '2.0.0-beta.29', workspace: path.join(top, 'ws'), owner: { uid: 0, gid: 0 } };
+  fs.mkdirSync(path.join(mine.workspace, '.godspeed'), { recursive: true });
+  const gs = createBridge(mine, { stateDir: fresh(), env: {}, fetch: noFetch, home: fresh() });
+  gs.writeWorkspaceFile('a/b.txt', 'b');
+  assert.equal(ownerOf(path.join(mine.workspace, 'a', 'b.txt')), 0);
+  assert.equal(await gs.queueNotice('n', 'one'), true);
+  assert.equal(ownerOf(gs.noticesFile()), 0);
+  // The folder is root's, but a step of the way is the account's: it could put another folder there.
+  const w = own.world(cleanups);
+  const inner = path.join(w.workspace, 'root-folder');
+  fs.mkdirSync(path.join(inner, '.godspeed'), { recursive: true });
+  const refused = createBridge({ ...mine, workspace: inner }, { stateDir: fresh(), env: {}, fetch: noFetch, home: fresh() });
+  assert.throws(() => refused.writeWorkspaceFile('x', 'x'), new RegExp(`belongs to root, but \\S+ on the way to it belongs to the account number ${own.account.uid}`));
+  assert.throws(() => refused.readWorkspaceFile('x'), /belongs to root, but/);
+  await assert.rejects(refused.queueNotice('n', 'one'), /belongs to root, but/);
+  assert.deepEqual(fs.readdirSync(inner), ['.godspeed']);
+  // Not run as root (the caller says so): it just runs, as the one who runs it.
+  const plain = createBridge({ ...mine, workspace: inner, owner: w.owner }, { uid: 1000, stateDir: fresh(), env: {}, fetch: noFetch, home: fresh() });
+  plain.writeWorkspaceFile('y', 'y');
+  assert.equal(ownerOf(path.join(inner, 'y')), 0);
+}, cleanups);
+
+// A program that holds the notice queue's lock folder for a while, as another writer does.
+function holdLock(file, ms) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const child = spawn(process.execPath, ['-e', `const fs=require('fs');fs.mkdirSync(${JSON.stringify(`${file}.lock`)});console.log('held');setTimeout(()=>{fs.rmdirSync(${JSON.stringify(`${file}.lock`)});},${ms});`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  return new Promise(resolve => child.stdout.once('data', () => resolve({ finished: new Promise(done => child.once('exit', done)) })));
+}
+
+testCase('two writers of the notice queue at once lose nothing, and a lock left behind is taken over');
+{
+  const workspace = fresh();
+  const a = rootBridge(workspace).gs, b = rootBridge(workspace).gs;
+  await Promise.all(Array.from({ length: 20 }, (_, i) => [a.queueNotice(`a${i}`, `a ${i}`), b.queueNotice(`b${i}`, `b ${i}`)]).flat());
+  const ids = JSON.parse(fs.readFileSync(a.noticesFile(), 'utf8')).notices.map(n => n.id);
+  assert.equal(ids.length, 40);
+  assert.equal(new Set(ids).size, 40);
+  // another program holds the lock: the notice waits for it, and its own is kept
+  const { finished } = await holdLock(a.noticesFile(), 600);
+  assert.equal(await b.queueNotice('late', 'late'), true);
+  await finished;
+  assert.ok(JSON.parse(fs.readFileSync(a.noticesFile(), 'utf8')).notices.some(n => n.id === 'late'));
+  // a lock nobody gives back is taken over once it is old
+  fs.mkdirSync(`${a.noticesFile()}.lock`);
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(`${a.noticesFile()}.lock`, old, old);
+  assert.equal(await a.queueNotice('after-stale', 'x'), true);
+  assert.ok(!fs.existsSync(`${a.noticesFile()}.lock`));
+}
+
+testCase('all of it again as root, for a throwaway account, on GitHub\'s machines');
+own.asRoot(import.meta.url);
 
 await rm(root, { recursive: true, force: true });

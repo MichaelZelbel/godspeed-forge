@@ -1,7 +1,7 @@
 // The chat inbox (lib/inbox.mjs) and the dispatch by kind (lib/owner/index.mjs): every request is handled once, moved to
 // done/, answered in outbox/, and a bad request, an unknown kind, a module not on this server yet or a failing handler
 // is answered plainly while the others go on. The handlers are stand-in modules in a folder of the test's own.
-// test cases: 17
+// test cases: 19
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { testCase } from './cases.mjs';
+import * as own from './owner-account.mjs';
 import { createBridge } from '../lib/godspeed.mjs';
 import { runInbox, takeInboxLock, inboxIdle, INBOX, DONE, OUTBOX } from '../lib/inbox.mjs';
 import { dispatch, handlerFor, KINDS, SAY } from '../lib/owner/index.mjs';
@@ -33,9 +34,9 @@ export async function ${name}(request, ctx) { fs.appendFileSync(${JSON.stringify
 const calls = log => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
 
 function setup({ uid = 1000 } = {}) {
-  const workspace = fresh(), state = fresh(), chowns = [];
+  const workspace = fresh(), state = fresh();
   const gs = createBridge({ kind: 'native', version: '2.0.0-beta.29', workspace, owner: { uid: 10000, gid: 10000 } },
-    { fs: { ...fs, chownSync: (p, u, g) => chowns.push([p, u, g]) }, uid, stateDir: state });
+    { fs, uid, stateDir: state });
   const paths = { addon: fresh(), executable: '', config: path.join(state, 'config.json'), state };
   const request = (name, value, mtime) => {
     const file = path.join(workspace, ...INBOX.split('/'), name);
@@ -47,7 +48,7 @@ function setup({ uid = 1000 } = {}) {
   const list = rel => { try { return fs.readdirSync(path.join(workspace, ...rel.split('/'))).sort(); } catch { return []; } };
   const lines = [];
   const run = (more = {}) => runInbox({ gs, config: { projectsRoot: '/srv/projects' }, paths, now: () => NOW, log: l => lines.push(l), ...more });
-  return { workspace, state, gs, paths, request, outbox, list, lines, run, chowns };
+  return { workspace, state, gs, paths, request, outbox, list, lines, run };
 }
 
 testCase('the Forge knows the nine kinds the chat can ask for, and no answer: the factory answers its own questions');
@@ -199,17 +200,6 @@ testCase('answers and taken requests older than 30 days are tidied away');
   assert.deepEqual(t.list(DONE), []);
 }
 
-testCase('the folders and answers the Forge writes stay the workspace owner\'s');
-{
-  const t = setup({ uid: 0 });
-  t.request('o.json', { id: 'o', kind: 'unknown' });
-  await t.run();
-  const owned = t.chowns.map(([p]) => path.relative(t.workspace, p).split(path.sep).join('/'));
-  for (const rel of [OUTBOX, DONE]) assert.ok(owned.includes(rel), `${rel} is the owner's`);
-  assert.ok(owned.some(p => /^\.godspeed\/forge\/outbox\/o\.json\.\d+\.[0-9a-f]+\.tmp$/.test(p)));
-  assert.ok(t.chowns.every(([, u, g]) => u === 10000 && g === 10000));
-}
-
 testCase('dispatch without a handler module of the tests answers every kind in words');
 {
   for (const kind of KINDS) {
@@ -269,5 +259,58 @@ testCase('the service ends at once when its inbox holds nothing to do, without l
 
 testCase('every answer the inbox can give the owner is plain: no dashes of the long kinds');
 for (const words of Object.values(SAY)) assert.ok(!/[–—]/.test(words), words);
+
+// --- root answers the chat as the account that owns the workspace -------------------------------------------------------
+
+const cleanups = [];
+const ownerBridge = w => createBridge({ kind: 'native', version: '2.0.0-beta.29', workspace: w.workspace, owner: w.owner }, { stateDir: fresh() });
+const ownerRun = (w, gs) => runInbox({ gs, config: { projectsRoot: '/srv/projects' }, paths: { addon: fresh(), executable: '', config: path.join(fresh(), 'config.json'), state: fresh() }, now: () => NOW, log: () => {} });
+
+testCase('as root, a request is read, answered, moved and tidied as the account that owns the workspace: every file and folder is theirs');
+await own.ownerCase('inbox own', async () => {
+  const w = own.world(cleanups), gs = ownerBridge(w);
+  const before = own.state();
+  gs.writeWorkspaceFile(`${INBOX}/a.json`, JSON.stringify({ id: 'a', kind: 'unknown' }));
+  gs.writeWorkspaceFile(`${OUTBOX}/old.json`, '{}');
+  gs.writeWorkspaceFile(`${DONE}/old.json`, '{}');
+  const long = new Date(NOW - 40 * 86400000);
+  for (const rel of [`${OUTBOX}/old.json`, `${DONE}/old.json`]) fs.utimesSync(path.join(w.workspace, ...rel.split('/')), long, long);
+  const r = await ownerRun(w, gs);
+  assert.deepEqual(r.handled.map(h => [h.id, h.ok]), [['a', false]]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.workspace, ...OUTBOX.split('/'), 'a.json'), 'utf8')).id, 'a');
+  assert.ok(fs.existsSync(path.join(w.workspace, ...DONE.split('/'), 'a.json')));
+  assert.ok(!fs.existsSync(path.join(w.workspace, ...OUTBOX.split('/'), 'old.json')), 'the old answer is tidied away');
+  assert.equal(own.command('find', [w.workspace, '!', '-uid', String(own.account.uid)]), '', 'nothing in the workspace is root\'s');
+  assert.deepEqual(own.state(), before);
+}, cleanups);
+
+testCase('a link the account puts in the chat folders is never followed by root: not read, not written through, not deleted through');
+await own.ownerCase('inbox links', async () => {
+  const w = own.world(cleanups), gs = ownerBridge(w), before = own.state();
+  fs.writeFileSync(path.join(w.secret, 'request.json'), JSON.stringify({ id: 'r', kind: 'unknown' }));
+  fs.writeFileSync(path.join(w.secret, 'old.json'), 'keep');
+  const long = new Date(NOW - 40 * 86400000);
+  fs.utimesSync(path.join(w.secret, 'old.json'), long, long);
+  for (const rel of [INBOX, DONE, OUTBOX]) gs.makeWorkspaceFolder(rel);
+  const inbox = path.join(w.workspace, ...INBOX.split('/'));
+  fs.symlinkSync(path.join(w.secret, 'request.json'), path.join(inbox, 'link.json'));
+  fs.symlinkSync(path.join(w.secret, 'old.json'), path.join(w.workspace, ...OUTBOX.split('/'), 'old.json'));
+  own.command('chown', ['-h', `${own.account.uid}:${own.account.gid}`, path.join(inbox, 'link.json'), path.join(w.workspace, ...OUTBOX.split('/'), 'old.json')]);
+  const r = await ownerRun(w, gs);
+  assert.deepEqual(r.handled, [], 'a request that is a link is not one');
+  assert.equal(fs.readFileSync(path.join(w.secret, 'old.json'), 'utf8'), 'keep');
+  assert.deepEqual(fs.readdirSync(w.secret).sort(), ['old.json', 'request.json']);
+  // the whole outbox as a link to a folder of root's: answering fails in plain words, and nothing is made there
+  fs.rmSync(path.join(w.workspace, ...OUTBOX.split('/')), { recursive: true });
+  fs.symlinkSync(w.secret, path.join(w.workspace, ...OUTBOX.split('/')));
+  own.command('chown', ['-h', `${own.account.uid}:${own.account.gid}`, path.join(w.workspace, ...OUTBOX.split('/'))]);
+  gs.writeWorkspaceFile(`${INBOX}/b.json`, JSON.stringify({ id: 'b', kind: 'unknown' }));
+  await assert.rejects(ownerRun(w, gs), /EACCES|EEXIST/);
+  assert.deepEqual(fs.readdirSync(w.secret).sort(), ['old.json', 'request.json']);
+  assert.deepEqual(own.state(), before);
+}, cleanups);
+
+testCase('all of it again as root, for a throwaway account, on GitHub\'s machines');
+own.asRoot(import.meta.url);
 
 await rm(root, { recursive: true, force: true });
