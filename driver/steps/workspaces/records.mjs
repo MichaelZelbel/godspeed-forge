@@ -40,11 +40,14 @@ export function recordHasActiveRun(runs, rec, namedBy) {
 
 // Looks at a record without loading it: stops at the first file younger than the limit. Never follows a link, and a
 // folder on another file system or one that cannot be read or does not finish before `deadline` means "unknown".
-// Folder times are not counted (taking files away changes them, which must not make a thinned record look fresh).
+// Folder times are not counted as long as the record holds any file (taking files away changes them, which must not make a
+// thinned record look fresh). A record with no file at all has only its folders to go by: the newest of the record's own
+// folder and the folders in it, so a run that has just begun and made nothing yet is fresh.
 // -> { state: "old" | "fresh" | "unknown", keepers: string[] }
 export function scanRecord(dir, fsx, { cutoffMs, deadline = Infinity, now = () => Date.now() }) {
-  let dev;
-  try { dev = fsx.lstatSync(dir).dev; } catch { return { state: "unknown", keepers: [] }; }
+  let dev, newestDir;
+  try { const st = fsx.lstatSync(dir); dev = st.dev; newestDir = st.mtimeMs; } catch { return { state: "unknown", keepers: [] }; }
+  let files = 0;
   const keepers = [];
   const stack = [{ p: dir, skip: false }];
   let n = 0;
@@ -59,13 +62,16 @@ export function scanRecord(dir, fsx, { cutoffMs, deadline = Infinity, now = () =
       try { st = fsx.lstatSync(q); } catch { return { state: "unknown", keepers: [] }; }
       if (st.isDirectory() && !st.isSymbolicLink()) {
         if (st.dev !== dev) return { state: "unknown", keepers: [] };
+        if (st.mtimeMs > newestDir) newestDir = st.mtimeMs;
         stack.push({ p: q, skip: skip || SKIPPED_FOLDERS.has(e.name) });
         continue;
       }
+      files++;
       if (st.mtimeMs > cutoffMs) return { state: "fresh", keepers: [] };
       if (!skip && st.isFile() && REPORT.test(e.name)) keepers.push(q);
     }
   }
+  if (!files && newestDir > cutoffMs) return { state: "fresh", keepers: [] };
   return { state: "old", keepers };
 }
 

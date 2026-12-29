@@ -142,9 +142,12 @@ export function thinRecord(D, archonHome, rec, doomed, deadline) {
     D.run("rm", ["-rf", "--one-file-system", "--", ...chunk], { timeoutMs: 300000 });
     let stuck = left(chunk);
     if (stuck.length) {
-      // a read-only folder (or a folder with a read-only one in it) refuses: make the way writable and try once more
-      D.run("chmod", ["-R", "u+rwX", "--", ...stuck], { timeoutMs: 300000 });
-      D.run("chmod", ["u+rwx", "--", ...new Set(stuck.map(d => path.dirname(d)))], { timeoutMs: 60000 });
+      // a read-only folder (or a folder with a read-only one in it) refuses: make the folders writable and try once more.
+      // Only real folders: find does not follow links, and a file's mode is never changed (a node_modules file may be a hard
+      // link into a cache shared with other projects). Never a folder outside the record.
+      D.run("find", [...stuck, "-xdev", "-type", "d", "-exec", "chmod", "u+rwx", "{}", "+"], { timeoutMs: 300000 });
+      const parents = [...new Set(stuck.map(d => path.dirname(d)))].filter(d => inside(real, d));
+      if (parents.length) D.run("chmod", ["u+rwx", "--", ...parents], { timeoutMs: 60000 });
       D.run("rm", ["-rf", "--one-file-system", "--", ...stuck], { timeoutMs: 300000 });
       stuck = left(stuck);
       if (stuck.length) return { ok: false, error: `${stuck.length} file${stuck.length === 1 ? "" : "s"} could not be removed` };
@@ -162,11 +165,16 @@ export function thinRecords(D, archonHome, { runs, recordsDays, dry, started, lo
   let thinned = 0, freed = 0, kept = 0, failed = 0, waiting = 0;
   const failures = [], would = [];
   const all = findRecords(archonHome, D.fs);
+  // one look at the running programs for the cheap skip of a record in use; a fresh look comes only right before one is thinned
+  let used = [];
+  if (all.length) {
+    try { used = D.procPaths(); } catch (e) { return { said: "the running programs could not be looked at, so the old run records waited", failed: 1, failures: [String(e && e.message).slice(0, 200)] }; }
+  }
   for (let i = 0; i < all.length; i++) {
     const rec = all[i];
     if (D.now() > stopAt) { waiting = all.length - i; break; }
     try {
-      if (recordHasActiveRun(runs, rec, namedByActiveRun) || isUsed(rec.path, D.procPaths())) { kept++; continue; }
+      if (recordHasActiveRun(runs, rec, namedByActiveRun) || isUsed(rec.path, used)) { kept++; continue; }
       const seen = scanRecord(rec.path, D.fs, { cutoffMs, deadline: stopAt, now: D.now });
       if (seen.state !== "old") { kept++; continue; }
       const doomed = planThinning(rec.path, seen.keepers, D.fs);

@@ -1,5 +1,5 @@
 // node driver/test/steps/test-workspace-cleanup.mjs   (no network, no AI, no real git or gh)
-// test cases: 26
+// test cases: 29
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -572,4 +572,67 @@ testCase("the summary counts the gigabytes freed; a slow round stops when its ti
   assert.equal(never.ok, false);
   assert.match(never.summary, /1 could not be thinned/);
   assert.ok(fs.existsSync(path.join(stuck, "report.md")));
+}
+
+testCase("a record with no file at all is as old as its folders: one made just now stays, the same one with 15 day old folders goes");
+{
+  const h = home("rec-empty");
+  const mk = (id, days) => { const dir = path.join(runsDir(h), id); fs.mkdirSync(path.join(dir, "sub", "deeper"), { recursive: true }); fs.mkdirSync(path.join(dir, "other"), { recursive: true }); const t = new Date(days === 0 ? Date.now() : NOW - days * DAY); for (const d of [path.join(dir, "sub", "deeper"), path.join(dir, "sub"), path.join(dir, "other"), dir]) fs.utimesSync(d, t, t); return dir; };
+  const justNow = mk("newrun-0001", 0), old = mk("oldrun-0002", 15);
+  // the run list was read before these runs began: neither is in it
+  const r = await run({ settings: settingsFor(h), deps: recSystem(h, { runs: [] }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.ok(fs.existsSync(path.join(justNow, "sub", "deeper")) && fs.existsSync(path.join(justNow, "other")), "a new empty record stays whole");
+  assert.ok(!fs.existsSync(old), "the same with old folders goes");
+  // as soon as there is any file, folder times do not count
+  const withFile = make(h, "files-00003", 30, { "a.png": "x" });
+  fs.utimesSync(withFile, new Date(NOW), new Date(NOW));
+  const r2 = await run({ settings: settingsFor(h), deps: recSystem(h, { runs: [] }) });
+  assert.equal(r2.ok, true, r2.summary);
+  assert.ok(!fs.existsSync(withFile), "a fresh folder time does not keep a record whose files are old");
+}
+
+testCase("the retry for a read-only folder changes only real folders: no file, no link, nothing outside the record");
+{
+  const h = home("rec-chmod"), commands = [], target = path.join(tmp, "rec-chmod-target");
+  fs.mkdirSync(target, { recursive: true }); fs.writeFileSync(path.join(target, "clone.txt"), "the project's clone");
+  const dir = make(h, "bbbbbbbb-links", 30, { "report.md": "r", "locked/a.png": "x" });
+  let linked = false;
+  try { fs.symlinkSync(target, path.join(dir, "locked", "to-clone"), "junction"); linked = true; const o = new Date(NOW - 30 * DAY); fs.lutimesSync(path.join(dir, "locked", "to-clone"), o, o); } catch { /* no links on this machine */ }
+  const sys = recSystem(h, { runs: [] });
+  sys.run = (cmd, args) => { commands.push([cmd, ...args].join(" ")); return { status: 0, stdout: "", stderr: "" }; }; // nothing can be removed
+  const r = await run({ settings: settingsFor(h), deps: sys });
+  assert.equal(r.ok, false);
+  const changers = commands.filter(c => /^(find|chmod) /.test(c));
+  assert.ok(changers.some(c => /^find .* -type d -exec chmod u\+rwx/.test(c)), "folders are made writable through find, which does not follow links");
+  assert.ok(!commands.some(c => /chmod (-\S*R|.* -R)/.test(c)), "no recursive chmod");
+  assert.ok(!commands.some(c => c.includes(target)), "nothing is ever given the link's target");
+  for (const c of commands.filter(c => /^chmod /.test(c))) for (const a of c.split(" ").slice(3)) assert.ok(a === dir || a.startsWith(dir + path.sep) || a.startsWith(runsDir(h)), `${c}: a folder inside the record`);
+  assert.ok(!commands.some(c => /^chmod .*(\.png|report\.md|to-clone)/.test(c)), "no file and no link gets a new mode");
+  assert.equal(fs.readFileSync(path.join(target, "clone.txt"), "utf8"), "the project's clone");
+  if (linked) assert.ok(fs.existsSync(path.join(dir, "locked", "to-clone")));
+}
+
+testCase("the running programs are read once for a pass over many thinned records, and once more right before a record is thinned");
+{
+  const h = home("rec-procs");
+  const ids = Array.from({ length: 30 }, (_, i) => `thin-${String(i).padStart(4, "0")}-id`);
+  for (const id of ids) make(h, id, 30, { "report.md": "r" });
+  let calls = 0;
+  const sys = recSystem(h, { runs: ids.map(id => ({ id, status: "completed" })) });
+  sys.procPaths = () => { calls++; return []; };
+  const r = await run({ settings: settingsFor(h), deps: sys });
+  assert.equal(r.ok, true, r.summary);
+  // one look before the copies, one at the start of the records
+  const base = calls;
+  calls = 0;
+  const again = await run({ settings: settingsFor(h), deps: sys });
+  assert.equal(again.ok, true, again.summary);
+  assert.equal(calls, base, "thirty thinned records add no look at all");
+  assert.equal(base, 2, "one for the copies, one for the records");
+  // a record that is really thinned gets its own fresh look
+  const h2 = home("rec-procs-2"); make(h2, "needs-thin-01", 30); calls = 0;
+  const sys2 = recSystem(h2, { runs: [{ id: "needs-thin-01", status: "completed" }] }); sys2.procPaths = () => { calls++; return []; };
+  await run({ settings: settingsFor(h2), deps: sys2 });
+  assert.equal(calls, 3, "and one more right before it is thinned");
 }
