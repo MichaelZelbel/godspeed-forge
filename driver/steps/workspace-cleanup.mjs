@@ -12,17 +12,25 @@
 //      and a run it cannot read stops the sweep (it never guesses). A copy is a folder holding `.git`, directly in
 //      worktrees/ or up to four folders deeper (`archon/task-x`); other folders are only looked into. A copy with
 //      changes in no commit, or whose git state cannot be read, is not removed for being idle before unsaved_days.
-//   3. `isolation list`, which makes Archon forget the copies that are gone.
-// A copy is only ever a work copy: the project's own clone (`source`), its artifacts, logs and state stay.
+//   3. The records of finished runs (workspaces/<a>/<b>/artifacts/runs/<run id>, workspaces/records.mjs): once nothing in a
+//      record changed for records_days and its run is finished, everything in it goes except the written reports (.md and
+//      .txt files outside node_modules and .git). A record of a run that is not finished, or one something is using, stays
+//      whole, and so does one whose age cannot be told. The step stops cleanly when its time is up and carries on in the
+//      next round.
+//   4. `isolation list`, which makes Archon forget the copies that are gone.
+// Beyond the work copies and the records, nothing of Archon's is touched: the project's own clone (`source`), the rest of
+// its artifacts, its logs and its state stay.
 import fs from "node:fs";
 import path from "node:path";
 import { runAs, shellAs } from "./owner/run.mjs";
+import { findRecords, scanRecord, planThinning, recordHasActiveRun } from "./workspaces/records.mjs";
 import { DEFAULTS, MAX_DEPTH, MINUTE, DAY, decide, findCopies, hasGit, newestTouch, processPaths, isUsed, namedByActiveRun, parseRuns, inside } from "./workspaces/sweep.mjs";
 
 export const STEP = { name: "workspace-cleanup", everyMinutes: 180, maxMinutes: 40, inRound: false, forOwner: "the clean-up of the factory's finished work copies" };
 export const SETTINGS = [
   { key: "steps.workspace-cleanup.idle_days", required: false, default: DEFAULTS.idleDays, meaning: "a work copy nothing touched for this many days is removed (one whose pull request is merged or closed goes sooner)" },
   { key: "steps.workspace-cleanup.unsaved_days", required: false, default: DEFAULTS.unsavedDays, meaning: "a work copy with changes that are in no commit, or whose git state cannot be read, is removed for being idle only after this many days (a merged or closed pull request still removes it sooner)" },
+  { key: "steps.workspace-cleanup.records_days", required: false, default: DEFAULTS.recordsDays, meaning: "the record of a finished run (screenshots, logs, test copies) that nothing changed in for this many days is thinned to its written reports (.md and .txt files)" },
   { key: "steps.workspace-cleanup.archon_home", required: false, default: "<server.factory_home>/.archon", meaning: "Archon's own folder of the factory's account, where its work copies are" },
   { key: "steps.workspace-cleanup.archon_cli", required: false, default: "the newest <server.factory_home>/.cache/factory/archon/*/packages/cli/src/cli.ts", meaning: "the Archon command the factory runs on, used to ask it which runs are active and to run its own cleanup" },
   { key: "steps.workspace-cleanup.bun", required: false, default: "bun", meaning: "the program that runs that command, as the factory's account" },
@@ -113,6 +121,82 @@ export function removeCopy(D, archonHome, copy) {
   return { ok: true };
 }
 
+// Time the records get: the step may run maxMinutes, and Archon's own list afterwards needs a few.
+export const RECORDS_BUDGET_MS = (STEP.maxMinutes - 10) * MINUTE;
+const RM_CHUNK = 100;
+
+// Thins one record: deletes what planThinning names, as the factory's account. The record must be a real folder of the one
+// shape findRecords makes inside Archon's own folder. Read-only folders are made writable only when a first try failed.
+// -> { ok, error? }
+export function thinRecord(D, archonHome, rec, doomed, deadline) {
+  const home = D.fs.realpathSync(archonHome);
+  const real = D.fs.realpathSync(rec.path);
+  const parts = path.relative(home, real).split(path.sep);
+  if (real !== rec.path) return { ok: false, error: "it is not a record of Archon's" };
+  if (!(parts.length === 6 && parts[0] === "workspaces" && parts[3] === "artifacts" && parts[4] === "runs") || parts.some(x => !x || x === "..")) return { ok: false, error: "it is not a record of Archon's" };
+  if (doomed.some(d => d === real || !inside(real, d))) return { ok: false, error: "a path outside the record was named" };
+  const left = list => list.filter(d => { try { D.fs.lstatSync(d); return true; } catch { return false; } });
+  for (let i = 0; i < doomed.length; i += RM_CHUNK) {
+    if (D.now() > deadline) return { ok: false, timeUp: true };
+    const chunk = doomed.slice(i, i + RM_CHUNK);
+    D.run("rm", ["-rf", "--one-file-system", "--", ...chunk], { cwd: home, timeoutMs: 120000 });
+    let stuck = left(chunk);
+    if (stuck.length) {
+      // a read-only folder (or a folder with a read-only one in it) refuses: make the folders writable and try once more.
+      // Only real folders: find does not follow links, and a file's mode is never changed (a node_modules file may be a hard
+      // link into a cache shared with other projects). Never a folder outside the record.
+      D.run("find", [...stuck, "-xdev", "-type", "d", "-exec", "chmod", "u+rwx", "{}", "+"], { cwd: home, timeoutMs: 120000 });
+      const parents = [...new Set(stuck.map(d => path.dirname(d)))].filter(d => inside(real, d));
+      if (parents.length) D.run("chmod", ["u+rwx", "--", ...parents], { cwd: home, timeoutMs: 60000 });
+      D.run("rm", ["-rf", "--one-file-system", "--", ...stuck], { cwd: home, timeoutMs: 120000 });
+      stuck = left(stuck);
+      if (stuck.length) return { ok: false, error: `${stuck.length} file${stuck.length === 1 ? "" : "s"} could not be removed` };
+    }
+  }
+  D.run("rmdir", ["--", real], { cwd: home, timeoutMs: 60000 }); // as the factory's account; a refusal (reports left) is no error
+  return { ok: true };
+}
+
+// The pass over all records. Every record is looked at as cheaply as it can be: one with a young file is left after that
+// file is found, one already thinned holds only reports and has nothing to take away. -> { said, failed, failures }
+export function thinRecords(D, archonHome, { runs, recordsDays, dry, started, log }) {
+  const stopAt = started + RECORDS_BUDGET_MS;
+  const cutoffMs = D.now() - recordsDays * DAY;
+  let thinned = 0, freed = 0, kept = 0, failed = 0, waiting = 0;
+  const failures = [], would = [];
+  const all = findRecords(archonHome, D.fs);
+  // one look at the running programs for the cheap skip of a record in use; a fresh look comes only right before one is thinned
+  let used = [];
+  if (all.length) {
+    try { used = D.procPaths(); } catch (e) { return { said: "the running programs could not be looked at, so the old run records waited", failed: 1, failures: [String(e && e.message).slice(0, 200)] }; }
+  }
+  for (let i = 0; i < all.length; i++) {
+    const rec = all[i];
+    if (D.now() > stopAt) { waiting = all.length - i; break; }
+    try {
+      if (recordHasActiveRun(runs, rec, namedByActiveRun) || isUsed(rec.path, used)) { kept++; continue; }
+      const seen = scanRecord(rec.path, D.fs, { cutoffMs, deadline: stopAt, now: D.now });
+      if (seen.state !== "old") { kept++; continue; }
+      const doomed = planThinning(rec.path, seen.keepers, D.fs);
+      if (!doomed.length) continue; // thinned before: nothing left to take, nothing to say
+      const before = D.size ? D.size(rec.path) : 0;
+      if (dry) { thinned++; freed += before; would.push(rec.path); continue; }
+      // a run may have claimed it since the programs were last looked at: they are looked at again just before it goes
+      if (isUsed(rec.path, D.procPaths())) { kept++; continue; }
+      const r = thinRecord(D, archonHome, rec, doomed, stopAt);
+      if (r.timeUp) { waiting = all.length - i; break; }
+      if (!r.ok) { failed++; failures.push(`${rec.project}/${rec.name}: ${r.error}`); continue; }
+      const after = D.size ? D.size(rec.path) : 0;
+      thinned++; freed += Math.max(0, before - after);
+      if (log) log(`thinned ${rec.path}`);
+    } catch (e) { failed++; failures.push(`${rec.project}/${rec.name}: ${String(e && e.message).slice(0, 100)}`); }
+  }
+  if (!all.length) return { said: "", failed, failures };
+  const list = dry && would.length ? ` (${would.slice(0, 5).map(p => path.relative(archonHome, p)).join(", ")}${would.length > 5 ? `, and ${would.length - 5} more` : ""})` : "";
+  const said = `${dry ? "would thin" : "thinned"} ${thinned} old run record${thinned === 1 ? "" : "s"} (${gb(freed)} GB)${list}, kept ${kept}${waiting ? `; time was up, ${waiting} more wait for the next round` : ""}${failed ? `, ${failed} could not be thinned` : ""}`;
+  return { said, failed, failures };
+}
+
 export async function run(ctx) {
   const settings = ctx.settings || {};
   const D = { ...systemDeps(settings), ...(ctx.deps || {}) };
@@ -122,6 +206,9 @@ export async function run(ctx) {
   const setUnsaved = dig(settings, "steps.workspace-cleanup.unsaved_days");
   const unsavedDays = setUnsaved === undefined || setUnsaved === null || setUnsaved === "" ? DEFAULTS.unsavedDays : Number(setUnsaved);
   if (!Number.isFinite(unsavedDays) || unsavedDays < 1) return { ok: false, summary: "the setting steps.workspace-cleanup.unsaved_days is not a number of days", error: "unsaved_days must be 1 or more" };
+  const setRecords = dig(settings, "steps.workspace-cleanup.records_days");
+  const recordsDays = setRecords === undefined || setRecords === null || setRecords === "" ? DEFAULTS.recordsDays : Number(setRecords);
+  if (!Number.isFinite(recordsDays) || recordsDays < 1) return { ok: false, summary: "the setting steps.workspace-cleanup.records_days is not a number of days", error: "records_days must be 1 or more" };
   const factoryHome = dig(settings, "server.factory_home") || (dig(settings, "server.factory_user") ? `/home/${dig(settings, "server.factory_user")}` : "");
   const setHome = dig(settings, "steps.workspace-cleanup.archon_home") || (factoryHome ? path.join(factoryHome, ".archon") : "");
   if (!setHome || !path.isAbsolute(setHome)) return { ok: false, summary: "the factory's home folder is not known, so its work copies cannot be found", error: "server.factory_home is not set" };
@@ -134,6 +221,7 @@ export async function run(ctx) {
   const bun = dig(settings, "steps.workspace-cleanup.bun") || "bun";
   const archon = (...args) => D.sh(`${sq(bun)} ${sq(cli)} --cwd ${sq(root)} ${args.map(sq).join(" ")}`);
   const said = [];
+  const started = D.now();
 
   // 1. Archon's own cleanup
   if (!ctx.dry) {
@@ -177,7 +265,12 @@ export async function run(ctx) {
   }
   said.push(`${ctx.dry ? "would remove" : "removed"} ${removed} leftover work cop${removed === 1 ? "y" : "ies"}${freed ? ` (${gb(freed)} GB)` : ""}, kept ${kept}${failed ? `, ${failed} could not be removed` : ""}`);
 
-  // 3. Archon forgets the copies that are gone (its listing reconciles the ones missing from the disk)
+  // 3. the records of finished runs
+  const thin = thinRecords(D, archonHome, { runs, recordsDays, dry: !!ctx.dry, started, log: ctx.log });
+  if (thin.said) said.push(thin.said);
+  failed += thin.failed; failures.push(...thin.failures);
+
+  // 4. Archon forgets the copies that are gone (its listing reconciles the ones missing from the disk)
   if (!ctx.dry && removed) archon("isolation", "list");
   return failed ? { ok: false, summary: said.join("; "), error: failures.slice(0, 3).join("; ") } : { ok: true, summary: said.join("; ") };
 }
