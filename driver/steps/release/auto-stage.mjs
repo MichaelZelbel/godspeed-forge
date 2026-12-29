@@ -561,19 +561,23 @@ export const clearFailure = (state) => {
 
 // ---------- the notice queue (notebook core/notices.mjs format) ----------
 
-export function queueNotice(file, { id, text, about, facts, at = new Date().toISOString() }) {
-  let notices = [];
-  if (fs.existsSync(file)) {
-    const data = JSON.parse(fs.readFileSync(file, "utf8")); // unreadable: throw, writing back would erase the queue
-    if (!Array.isArray(data && data.notices)) throw new Error("the queued notices cannot be read");
-    notices = data.notices;
-  } else if (!fs.existsSync(path.dirname(file))) throw new Error(`${path.dirname(file)} does not exist, so there is no Godspeed here to tell him`);
-  if (notices.some((n) => n && n.id === id)) return false;
-  notices.push({ id, text, at, about, facts: facts || [text], written: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ notices }, null, 2)}\n`);
-  fs.renameSync(tmp, file);
-  return true;
+// This program is root; in a folder that belongs to an ordinary account it writes as that account (staging.mjs,
+// writeQueueAsOwner), which also gives it the queue's real place.
+export function queueNotice(queue, { id, text, about, facts, at = new Date().toISOString() }) {
+  return G.writeQueueAsOwner(queue, (file) => {
+    let notices = [];
+    if (fs.existsSync(file)) {
+      const data = JSON.parse(fs.readFileSync(file, "utf8")); // unreadable: throw, writing back would erase the queue
+      if (!Array.isArray(data && data.notices)) throw new Error("the queued notices cannot be read");
+      notices = data.notices;
+    } else if (!fs.existsSync(path.dirname(file))) throw new Error(`${path.dirname(file)} does not exist, so there is no Godspeed here to tell him`);
+    if (notices.some((n) => n && n.id === id)) return false;
+    notices.push({ id, text, at, about, facts: facts || [text], written: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ notices }, null, 2)}\n`);
+    fs.renameSync(tmp, file);
+    return true;
+  });
 }
 
 // ---------- the real world: GitHub through gh's login, children, notices ----------
@@ -1744,7 +1748,7 @@ async function stageFrozen({ ctx, id, version, base, plan, rs, save, sayOnce, ha
     // staging-check --tell has sent the "not healthy" message by itself; nothing more is said here.
     rs.finished = new Date(now()).toISOString();
     save();
-    log(`${version} is recorded as not healthy on the server; staging-check told him once.`);
+    log(`${version} is recorded as ${staging.byHand ? "needing the administrator, so not put" : staging.unchanged ? "not put" : "not healthy"} on the server; staging-check told him once.`);
     return { outcome: "not-healthy" };
   }
   if (staged.result === "passed") {

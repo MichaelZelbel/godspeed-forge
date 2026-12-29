@@ -6,7 +6,8 @@
 //
 // It reads stage.json at the tag candidate/<version> from outside, checks the server answers
 // healthy and no install is running there, installs the candidate's product commit with the
-// product's own native installer (staging.mjs says how and why), waits for it, writes the stage
+// product's own native installer, as the account the Godspeed folder there belongs to (staging.mjs
+// says how and why), waits for it, writes the stage
 // file and the ref it came from (candidate/<version>) beside the installation as the public install
 // line does, and checks the notebook now answers healthy with <version> and the same instance as
 // before, and that the add-ons still reach the AI through godspeed-model (staging.mjs, addonAi; on
@@ -50,7 +51,7 @@ export async function stageServer({ ownerRepo, version, release, dryRun, env, lo
   log(`  Its record goes into the records repository's ${G.stagingPath(id)}.`);
 
   const before = G.look(env);
-  if (!before.reachable) R.refuse(`Your server (${G.SERVER}) could not be reached (${before.why}), so ${version} was not put on it.`);
+  if (!before.reachable) R.refuse(`${G.notReached(before)}, so ${version} was not put on it.`);
   if (!before.health || before.health.ok !== true) {
     R.refuse(`The notebook on your server does not answer as healthy now (${G.healthWords(before.health)}), so ${version} was not put on it: a candidate is staged on a server that works, or its install there proves nothing.`);
   }
@@ -73,7 +74,7 @@ export async function stageServer({ ownerRepo, version, release, dryRun, env, lo
     for (const line of pin.trimEnd().split("\n")) log(`  | ${line.length > 160 ? `${line.slice(0, 157)}...` : line}`);
     if (alreadyRuns) log(`Would not install: your server already runs commit ${commit.slice(0, 7)} as ${version}.`);
     else {
-      log(`Would run on ${G.SERVER} (ssh ${G.SERVER} bash -s), detached, with its log in ${G.installDir(version)}/install.log:`);
+      log(`Would run on ${G.SERVER} ${G.ACCOUNT ? `as the account ${G.ACCOUNT.name}, whose the Godspeed folder is` : `(ssh ${G.SERVER} bash -s)`}, detached, with its log in ${G.installDir(version)}/install.log:`);
       for (const line of install.trimEnd().split("\n")) log(`  | ${line}`);
       log(`Would then poll every ${Math.round(wait.poll / 1000)} seconds, for at most ${Math.round(wait.max / 60000)} minutes, until the installer writes its exit code:`);
       for (const line of G.pollScript(version).trimEnd().split("\n")) log(`  | ${line}`);
@@ -143,7 +144,11 @@ export async function stageServer({ ownerRepo, version, release, dryRun, env, lo
       await recordFailed(`The installer of ${version} had not finished on your server after ${installed.minutes} minutes; its log is ${base.installLog}.`);
     }
     if (done.exit !== 0) {
-      await recordFailed(`The installer of ${version} exited ${done.exit} on your server (an installer that stops halfway starts the notebook that ran before again); its last lines: ${done.tail.split("\n").slice(-3).join(" | ").slice(0, 400)}`, { backup: done.backup || null });
+      const last = done.tail.split("\n").slice(-3).join(" | ").slice(0, 400);
+      await recordFailed(
+        `The installer of ${version} exited ${done.exit} on your server${done.reason ? `: ${done.reason.slice(0, 400)}` : ` (an installer that stops halfway starts the notebook that ran before again); its last lines: ${last}`}`,
+        { backup: done.backup || null, ...(done.unchanged ? { unchanged: true } : {}), ...(done.byHand ? { byHand: true } : {}) },
+      );
     }
     log(`The installer exited 0${done.backup ? `; it made its backup at ${done.backup}` : ""}.`);
   }

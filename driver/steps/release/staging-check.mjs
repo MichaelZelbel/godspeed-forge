@@ -108,7 +108,7 @@ export async function stagingCheck({ ownerRepo, version, release, dryRun, env, l
   const server = G.look(env);
   if (!staging) {
     const candidate = await G.candidateStage(env, ownerRepo, version);
-    if (!server.reachable) R.refuse(`Your server (${G.SERVER}) could not be reached (${server.why}).`);
+    if (!server.reachable) R.refuse(`${G.notReached(server)}.`);
     staging = {
       version,
       productCommit: candidate.stage.productCommit,
@@ -121,22 +121,22 @@ export async function stagingCheck({ ownerRepo, version, release, dryRun, env, l
     log(`  ${G.stagingPath(id)} says: put on your server at ${staging.installedAt}, ${staging.status}${G.scenariosPassed(staging, version) ? ", every scenario passed" : ""}.`);
   }
 
-  const notReached = (why) => {
-    const sentence = `Your server (${G.SERVER}) could not be reached (${why}), so ${version} was not checked there.`;
+  const notReached = (server) => {
+    const sentence = `${G.notReached(server)}, so ${version} was not checked there.`;
     if (!dryRun) {
       const next = { ...staging, lastCheck: { at: G.isoOf(Date.now()), result: "unchecked", checked: [], failures: [], problem: sentence } };
-      records.write({ [G.stagingPath(id)]: G.recordText(next) }, `Check of ${version}: your server could not be reached`);
+      records.write({ [G.stagingPath(id)]: G.recordText(next) }, `Check of ${version}: your server ${server.refused ? "cannot be worked on" : "could not be reached"}`);
     }
     R.refuse(`${sentence} Its record says ${staging.status}, as before.`);
   };
-  if (!server.reachable) notReached(server.why);
+  if (!server.reachable) notReached(server);
   log(`  The server's clock says ${server.now}; ${G.healthWords(server.health)}.`);
 
   const v = judgeServer({ version, staging, server });
   // Once the notebook itself is right: whether the add-ons still reach the AI (staging.mjs, addonAi).
   // godspeed-model gone since the install's own check found it answering is a failure too.
   const ai = v.failures.length ? null : G.addonAi(env);
-  if (ai && ai.state === "unreachable") notReached(ai.why);
+  if (ai && ai.state === "unreachable") notReached(ai);
   if (ai) {
     const problem = G.addonAiProblem(ai, { hadCommand: !!staging.addonAi && staging.addonAi.state === "ok" });
     if (problem) v.failures.push(`${problem[0].toUpperCase()}${problem.slice(1)}.`);
@@ -281,12 +281,12 @@ export async function tellOnce({ records, id, version, env, log, later = 0 }) {
   } else if (staging.status === "failed" && !told.failed) {
     outcome = "failed";
     message = {
-      summary: `${version} is not healthy on your server: ${G.failureWords(staging)}.`,
+      summary: `${version} ${staging.unchanged ? "could not be put on your server" : "is not healthy on your server"}: ${G.failureWords(staging)}.`,
       status: "install not healthy",
       act: "Nothing goes public. Say if you want it fixed and put on your server again.",
     };
   } else return true;
-  const r = G.onServer(env, G.tellScript(message), { timeoutMs: 240000 });
+  const r = G.tell(env, message);
   const kv = G.keyValues(r.stdout);
   if (r.code !== 0 || kv.notify_exit !== "0") {
     log(`The message to you about ${version} could not be sent (${r.error || r.stderr.trim().split("\n").pop() || `notify exit ${kv.notify_exit || "unknown"}`}); the next check tries again.`);
