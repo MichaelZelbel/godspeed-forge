@@ -70,7 +70,7 @@ function world({ claude = true, factory = null, appStatus = async () => 'install
       if (session.state.status !== 'done') session.finish('stopped');
     })());
   };
-  const bridge = { workspacePath: rel => path.join(root, 'workspace', rel), writeWorkspaceFile: (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, 'workspace', rel)), { recursive: true }); fs.writeFileSync(path.join(root, 'workspace', rel), text); } };
+  const bridge = { removeWorkspaceFile: rel => fs.rmSync(path.join(root, 'workspace', rel), { force: true }), workspacePath: rel => path.join(root, 'workspace', rel), writeWorkspaceFile: (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, 'workspace', rel)), { recursive: true }); fs.writeFileSync(path.join(root, 'workspace', rel), text); } };
   const ctx = { paths: { state }, gs: bridge, startWorker: replaceWorker ?? startWorker, timing };
   const say = async (words, project = REPO) => (await setup({ kind: 'setup', project, words }, ctx)).say;
   const marker = () => { try { return JSON.parse(fs.readFileSync(path.join(root, 'workspace', '.godspeed/forge/setup.json'), 'utf8')); } catch { return null; } };

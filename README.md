@@ -269,6 +269,14 @@ Once a repository is set up, you talk to the Forge in your Godspeed chat. Two st
 and `owner-releases`, run every 15 minutes for each repository set up with the Forge, and your chat hands your words to
 the Forge through files in your Godspeed workspace (`.godspeed/forge/`).
 
+The Forge runs as root on a server, and your Godspeed folder may belong to an ordinary account that root does not trust.
+So everything the Forge does inside that folder (the chat files, the forge skill, the notices, the assistant's plugin and
+settings) it does as that account: it enters the folder, becomes the account for each short step, and goes back to root
+after it. The files are the account's own, and a link the account puts in the way leads nowhere root's: the step then
+fails in plain words and root's folder is left as it is. The notice queue is always written under Godspeed's own lock
+(`notices.json.lock`, taken over after 30 seconds). A folder of root's whose way has a step that belongs to another
+account is refused, because that account could put another folder there.
+
 - **Plan:** "plan release my-app" proposes one release in plain words, from what is wrong for the people using it
   first, then what you found, then features. On your yes the Forge files each item as an issue through the builder App,
   where Cole Medin's factory picks it up, and keeps the plan and which issue is which item on this server.

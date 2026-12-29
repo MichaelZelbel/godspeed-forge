@@ -945,14 +945,26 @@ const fs = require("fs"), crypto = require("crypto");
 const file = process.env.STAGING_NOTICES_FILE || "${file}";
 const text = process.env.SUMMARY + " " + process.env.ACT;
 const id = "release-staging-" + crypto.createHash("sha1").update(text).digest("hex").slice(0, 12);
-let notices = [];
-if (fs.existsSync(file)) { const d = JSON.parse(fs.readFileSync(file, "utf8")); if (!Array.isArray(d.notices)) throw new Error("notices unreadable"); notices = d.notices; }
-else if (!fs.existsSync(require("path").dirname(file))) throw new Error("no Godspeed here");
-if (!notices.some((n) => n && n.id === id)) {
-  notices.push({ id, text, at: new Date().toISOString(), about: process.env.STATUS, facts: [process.env.SUMMARY, process.env.ACT], written: true });
-  fs.writeFileSync(file + "." + process.pid + ".tmp", JSON.stringify({ notices }, null, 2) + "\\n");
-  fs.renameSync(file + "." + process.pid + ".tmp", file);
+if (!fs.existsSync(require("path").dirname(file))) throw new Error("no Godspeed here");
+// The notebook lock: a folder beside the queue, taken over after 30 seconds; waits up to 10 seconds, then fails.
+const lock = file + ".lock";
+for (const end = Date.now() + 10000; ; ) {
+  try { fs.mkdirSync(lock); break; } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+    try { if (Date.now() - fs.statSync(lock).mtimeMs > 30000) { fs.rmdirSync(lock); continue; } } catch (e2) {}
+    if (Date.now() >= end) throw new Error("notices.json is locked by another program, so no message was queued");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
 }
+try {
+  let notices = [];
+  if (fs.existsSync(file)) { const d = JSON.parse(fs.readFileSync(file, "utf8")); if (!Array.isArray(d.notices)) throw new Error("notices unreadable"); notices = d.notices; }
+  if (!notices.some((n) => n && n.id === id)) {
+    notices.push({ id, text, at: new Date().toISOString(), about: process.env.STATUS, facts: [process.env.SUMMARY, process.env.ACT], written: true });
+    fs.writeFileSync(file + "." + process.pid + ".tmp", JSON.stringify({ notices }, null, 2) + "\\n");
+    fs.renameSync(file + "." + process.pid + ".tmp", file);
+  }
+} finally { try { fs.rmdirSync(lock); } catch (e3) {} }
 '
 rc=$?`}
 fi
@@ -974,20 +986,54 @@ export function tell(env, message, { timeoutMs = 240000 } = {}) {
   return onServer(env, tellScript(message, { notify: "", file: account ? queueIn(account.at, folder, file) : file, account }), { timeoutMs, place });
 }
 
+// Godspeed's own lock for its notice queue: a folder `<queue>.lock` beside it, taken over when it is older than 30
+// seconds (its writer is gone), as the notebook's notice writer and the Forge's bridge (lib/godspeed.mjs queueNotice) do
+// it. Waiting is synchronous, because the writers here are, and bounded: after about 10 seconds it fails in plain words.
+export function withQueueLock(file, fn, { waitMs = 10000, staleMs = 30000 } = {}) {
+  const lock = `${file}.lock`;
+  const end = Date.now() + waitMs;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (error) {
+      if (error.code === "ENOENT") throw new Error(`${path.dirname(file)} does not exist, so there is no Godspeed here to tell him`);
+      if (error.code !== "EEXIST") throw error;
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > staleMs) {
+          fs.rmdirSync(lock);
+          continue;
+        }
+      } catch {}
+      if (Date.now() >= end) throw new Error(`${path.basename(file)} is locked by another program, so no message was queued`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.rmdirSync(lock);
+    } catch {}
+  }
+}
+
 // Runs write(file) on Godspeed's queue on this machine as the account its folder belongs to, for a program that
 // is root: a file root writes there would be root's, and the account could lead root's write elsewhere with a
 // link. Root enters the folder first, because the folders above a container's are root's alone. In a folder of
 // root's, or when this program is not root, write is simply run. write must do all its work before it returns:
-// this program is the account, and in that folder, only until then.
+// this program is the account, and in that folder, only until then. The queue is always written under Godspeed's own
+// lock (withQueueLock), taken and given back as the same account. (lib/godspeed.mjs runAsOwner does the same switch;
+// the driver is copied to its own folder, so it cannot import it: the two match.)
 export function writeQueueAsOwner(file, write) {
-  if (typeof process.getuid !== "function" || process.getuid() !== 0) return write(file);
+  if (typeof process.getuid !== "function" || process.getuid() !== 0) return withQueueLock(file, () => write(file));
   const folder = queueFolder(file);
   const { said, answer, problem } = placeOf(process.env, folder, runHere);
   if (!said) throw new Error(`whose ${folder} is could not be told (${problem || why(answer)}), so no message was queued there`);
   if (said.missing) throw new Error(`${folder} does not exist, so there is no Godspeed here to tell him`);
   if (said.uid === 0) {
     if (problem) throw new Error(`no message was queued: ${problem}`);
-    return write(file);
+    return withQueueLock(file, () => write(file));
   }
   const groups = process.getgroups();
   const before = process.cwd();
@@ -997,7 +1043,8 @@ export function writeQueueAsOwner(file, write) {
     process.setegid(said.gid);
     process.seteuid(said.uid);
     if (fs.statSync(".").uid !== said.uid) throw new Error(`${folder} was changed for another folder just now, so no message was queued there`);
-    return write(queueIn(".", folder, file));
+    const inside = queueIn(".", folder, file);
+    return withQueueLock(inside, () => write(inside));
   } finally {
     process.seteuid(0);
     process.setegid(0);

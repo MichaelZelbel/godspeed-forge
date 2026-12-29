@@ -1,14 +1,15 @@
 // The Forge's plugin for the owner's assistant: it shows the model what the Forge waits for, and the installer puts
 // it in place, switches it on and restarts the chat only when something changed, on a native and a Docker Godspeed.
-// test cases: 5
+// test cases: 8
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assistantHome, enablePlugin, installAssistantPlugin, PLUGIN } from '../lib/install/assistant-plugin.mjs';
 import { testCase } from './cases.mjs';
+import * as own from './owner-account.mjs';
 
 const SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = prefix => fs.mkdtempSync(path.join(tmpdir(), prefix));
@@ -49,6 +50,8 @@ testCase("the assistant's settings keep their private mode, and a native chat ow
   const passwd = path.join(tmp('forge-passwd-'), 'passwd');
   fs.writeFileSync(passwd, 'root:x:0:0:root:/root:/bin/bash\nalice:x:1001:1001::/home/alice:/bin/bash\n');
   const gs = { ...bridge({ kind: 'native', workspace, home }), owner: { uid: 1001, gid: 1001 } };
+  // A run as real root (the owner tests below) makes the account's folders its own, as they are on a server.
+  if (process.getuid?.() === 0) execFileSync('chown', ['-R', '1001:1001', workspace, home]);
   const ran = [];
   const run = async (command, args, options) => { ran.push({ line: [command, ...args].join(' '), home: options.env.HOME, hermes: options.env.HERMES_HOME }); return { stdout: '' }; };
   assert.equal(await installAssistantPlugin(gs, SOURCE, { run, uid: 0, passwd }), 'installed');
@@ -114,3 +117,73 @@ testCase('before each turn the model reads what waits: a version ready for its g
   fs.writeFileSync(path.join(workspace, '.godspeed', 'forge', 'waiting.json'), JSON.stringify({ items: [] }));
   assert.equal(ask(), 'null', 'nothing waits: nothing');
 }
+
+// --- root installs the plugin as the account that owns the workspace ----------------------------------------------------
+
+const cleanups = [];
+// The account's workspace and its assistant's home (config.yaml private), as on a server.
+function ownersHome(w, { config = CONFIG } = {}) {
+  const home = path.join(w.top, 'hermes');
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home, 'config.yaml'), config, { mode: 0o600 });
+  fs.chmodSync(path.join(home, 'config.yaml'), 0o600);
+  own.command('chown', ['-R', `${own.account.uid}:${own.account.gid}`, home]);
+  return { home, gs: { ...bridge({ kind: 'native', workspace: w.workspace, home }), owner: w.owner } };
+}
+const quiet = async () => ({ stdout: '' });
+
+testCase("as root, the plugin, its settings and the workspace note are the account's own, config.yaml keeps its private mode, and root is itself again");
+await own.ownerCase('plugin own', async () => {
+  const w = own.world(cleanups), { home, gs } = ownersHome(w);
+  own.command('chown', ['-R', `${own.account.uid}:${own.account.gid}`, w.workspace]);
+  const before = own.state();
+  assert.equal(await installAssistantPlugin(gs, SOURCE, { run: quiet }), 'installed');
+  assert.equal(own.command('find', [home, '!', '-uid', String(own.account.uid)]), '', 'nothing in the home is root\'s');
+  assert.equal(fs.statSync(path.join(home, 'config.yaml')).mode & 0o777, 0o600);
+  assert.match(fs.readFileSync(path.join(home, 'config.yaml'), 'utf8'), /"godspeed-forge"\]/);
+  assert.equal(fs.readFileSync(path.join(home, 'plugins', PLUGIN, 'workspace.txt'), 'utf8'), `${w.workspace}\n`);
+  assert.equal(await installAssistantPlugin(gs, SOURCE, { run: quiet }), 'unchanged');
+  assert.deepEqual(own.state(), before);
+}, cleanups);
+
+testCase('a link in the assistant\'s home leads nowhere root\'s: the plugin folder, the plugins folder and config.yaml as links to root\'s things, and a home that is root\'s');
+await own.ownerCase('plugin links', async () => {
+  const w = own.world(cleanups), before = own.state();
+  fs.writeFileSync(path.join(w.secret, 'config.yaml'), 'model:\n  default: secret\n', { mode: 0o600 });
+  const names = () => fs.readdirSync(w.secret).sort();
+  // the plugin folder is a link to a folder of root's
+  let t = ownersHome(w);
+  fs.mkdirSync(path.join(t.home, 'plugins'));
+  fs.symlinkSync(w.secret, path.join(t.home, 'plugins', PLUGIN));
+  own.command('chown', ['-R', '-h', `${own.account.uid}:${own.account.gid}`, t.home]);
+  assert.equal(await installAssistantPlugin(t.gs, SOURCE, { run: quiet }), 'skipped');
+  assert.deepEqual(names(), ['config.yaml']);
+  // the whole plugins folder is
+  fs.rmSync(path.join(t.home, 'plugins'), { recursive: true });
+  fs.symlinkSync(w.secret, path.join(t.home, 'plugins'));
+  own.command('chown', ['-h', `${own.account.uid}:${own.account.gid}`, path.join(t.home, 'plugins')]);
+  assert.equal(await installAssistantPlugin(t.gs, SOURCE, { run: quiet }), 'skipped');
+  assert.deepEqual(names(), ['config.yaml']);
+  // config.yaml is a link to a file of root's: neither read nor changed (the plugin itself still goes in)
+  fs.rmSync(path.join(w.top, 'hermes'), { recursive: true });
+  t = ownersHome(w);
+  fs.rmSync(path.join(t.home, 'config.yaml'));
+  fs.symlinkSync(path.join(w.secret, 'config.yaml'), path.join(t.home, 'config.yaml'));
+  own.command('chown', ['-h', `${own.account.uid}:${own.account.gid}`, path.join(t.home, 'config.yaml')]);
+  assert.equal(await installAssistantPlugin(t.gs, SOURCE, { run: quiet }), 'installed');
+  assert.equal(fs.readFileSync(path.join(w.secret, 'config.yaml'), 'utf8'), 'model:\n  default: secret\n');
+  assert.equal(fs.statSync(path.join(w.secret, 'config.yaml')).mode & 0o777, 0o600);
+  assert.deepEqual(names(), ['config.yaml']);
+  // an assistant whose home is a folder of root's is not worked in at all
+  const rootsHome = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-roots-home-'));
+  cleanups.push(() => fs.rmSync(rootsHome, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(rootsHome, 'config.yaml'), CONFIG);
+  const foreign = { ...bridge({ kind: 'native', workspace: w.workspace, home: rootsHome }), owner: w.owner };
+  assert.equal(await installAssistantPlugin(foreign, SOURCE, { run: quiet }), 'skipped');
+  assert.deepEqual(fs.readdirSync(rootsHome), ['config.yaml']);
+  assert.equal(fs.readFileSync(path.join(rootsHome, 'config.yaml'), 'utf8'), CONFIG);
+  assert.deepEqual(own.state(), before);
+}, cleanups);
+
+testCase('all of it again as root, for a throwaway account, on GitHub\'s machines');
+own.asRoot(import.meta.url);
