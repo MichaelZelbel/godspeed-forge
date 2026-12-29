@@ -6,8 +6,8 @@
   "rebuildable": [
     {
       "path": "~/.archon/workspaces/*/*/worktrees/*",
-      "older_than_days": 3,
-      "what": "factory work copies: one folder per lap of the factory; the project's own clone (source), its logs and its state are not in this list",
+      "older_than_days": 30,
+      "what": "factory work copies: a folder here goes only when nothing in it changed for 30 days, the same wait the Forge itself keeps for a copy with unsaved changes; the project's own clone (source), its logs and its state are not in this list",
       "never_while": "a process has it as its working folder or has a file open in it, or a run of the factory is running, waiting or paused on it"
     },
     {

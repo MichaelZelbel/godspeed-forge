@@ -167,15 +167,22 @@ Archon, which Cole Medin's factory runs on, makes a copy of the project for ever
 its own. A busy factory fills a server's disk with them. The Forge removes them in the driver's `workspace-cleanup` step,
 every three hours, with no AI and nobody to ask:
 
-1. Archon's own cleanup does the first part, through its own commands: `isolation cleanup --merged --include-closed`
-   removes the copies whose pull request is merged or closed, and `isolation cleanup 3` those nothing touched for three
-   days. Archon leaves alone a copy that a run can still claim.
-2. The Forge then sweeps what Archon's records no longer list or keep. A copy goes when its pull request is merged or
-   closed and nothing touched it for six hours, or when nothing touched it for `steps.workspace-cleanup.idle_days` days
-   (3 unless set). It stays while a process has it as its folder, an argument or an open file, while a run of the
-   factory that has not ended names it, for an hour after the last change, when a copy is too big to look at whole, and
-   whenever the factory's runs or the running programs cannot be read (the step then reports a failure instead of
-   guessing). Only copies are looked at: the
+1. Archon's own cleanup does the first part, through its own command `isolation cleanup --merged --include-closed`, which
+   removes the copies whose pull request is merged or closed. Archon leaves alone a copy that a run can still claim, and
+   one with changes that are in no commit. Its other command, `isolation cleanup <days>` for idle copies, is not used:
+   it also deletes the copy's branch, and commits that were never pushed would be lost.
+2. The Forge then sweeps what Archon's records no longer list or keep. A copy is a folder that holds a `.git`: directly
+   in `worktrees/` (the manager's copies) or a few folders deeper (Archon names a copy after its branch, so
+   `archon/task-x` is two folders down). Any other folder there is only looked into, never removed as a copy, and a
+   folder that has no copy in it stays. After the last copy of a holding folder went, the empty folder is removed too.
+   A copy goes when its pull request is merged or closed and nothing touched it for six hours, or when nothing touched
+   it for `steps.workspace-cleanup.idle_days` days (3 unless set). A copy with changes that are in no commit (a changed
+   or a new file), or whose git state cannot be read, is not removed for being idle before
+   `steps.workspace-cleanup.unsaved_days` days (30 unless set); a merged or closed pull request still removes it.
+   The sweep never deletes a branch: committed work of a removed copy stays in the project's own clone. A copy stays while a
+   process has it as its folder, an argument or an open file, while a run of the factory that has not ended names it,
+   for an hour after the last change, when a copy is too big to look at whole, and whenever the factory's runs or the
+   running programs cannot be read (the step then reports a failure instead of guessing). Only copies are looked at: the
    project's own clone (`source`), its logs, its artifacts and its state are never touched, and a link is never followed.
 3. Archon is then asked to forget the copies that are gone.
 
@@ -188,7 +195,7 @@ and every temporary folder a test makes is removed when its process ends (`test/
 Godspeed's disk keeper to empty if the disk still runs short:
 
 ```json
-{ "format": 1, "addon": "godspeed-forge", "rebuildable": [ { "path": "~/.archon/workspaces/*/*/worktrees/*", "older_than_days": 3, "what": "factory work copies" } ] }
+{ "format": 1, "addon": "godspeed-forge", "rebuildable": [ { "path": "~/.archon/workspaces/*/*/worktrees/*", "older_than_days": 30, "what": "factory work copies" } ] }
 ```
 
 A path that starts with `~/` is in the home folder of the account the factory runs as (`server.factory_user` in
@@ -196,9 +203,12 @@ A path that starts with `~/` is in the home folder of the account the factory ru
 decides what it does with it.
 
 `account` tells the keeper, which runs as root, whose home `~/` means: it reads `server.factory_user` from the Forge's
-`driver.json` on each run and removes entries in that account's home as that account. The Forge's own sweep sees a
-paused or waiting run of the factory and keeps its copy; the keeper cannot, so a run paused for longer than
-`older_than_days` (3) is protected from the keeper only by age.
+`driver.json` on each run and removes entries in that account's home as that account. The keeper allows at most four
+path parts from the first `*`, so it cannot look one level deeper into `worktrees/archon/`, and it removes an entry
+only when nothing in the whole entry changed for `older_than_days`. The entry is therefore set to 30 days, the same as
+the Forge's longest wait for a copy with unsaved changes, so the keeper never takes unfinished work the Forge still
+keeps. The Forge's own sweep sees a paused or waiting run of the factory and keeps its copy; the keeper cannot, so a run
+paused for longer than `older_than_days` (30) is protected from the keeper only by age.
 
 ## Watching the factory
 

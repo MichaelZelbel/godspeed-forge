@@ -1,11 +1,11 @@
 // node driver/test/steps/test-workspace-cleanup.mjs   (no network, no AI, no real git or gh)
-// test cases: 10
+// test cases: 18
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { testCase } from "../../../test/cases.mjs";
 import { STEP, SETTINGS, run, pullRequestState, removeCopy } from "../../steps/workspace-cleanup.mjs";
-import { decide, findCopies, newestTouch, isUsed, namedByActiveRun, parseRuns, processPaths, DAY } from "../../steps/workspaces/sweep.mjs";
+import { decide, findCopies, hasGit, newestTouch, isUsed, namedByActiveRun, parseRuns, processPaths, DAY } from "../../steps/workspaces/sweep.mjs";
 import { runCodex } from "../../../lib/holdout.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -14,12 +14,15 @@ process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
 const NOW = Date.parse("2026-12-08T12:00:00Z");
 
 // A copy of the factory's: workspaces/<owner>/<repo>/worktrees/<name> with a file in it, last touched `days` ago.
-function copy(home, project, name, days, { dot } = {}) {
+// (a name may hold a slash: Archon names a copy after its branch). Its .git is a file, as in a real worktree.
+function copy(home, project, name, days) {
   const dir = path.join(home, "workspaces", project, "worktrees", name);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "file.txt"), "work");
+  fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${path.join(home, "no-such-git-folder")}\n`);
   const t = new Date(NOW - days * DAY);
-  fs.utimesSync(path.join(dir, "file.txt"), t, t); fs.utimesSync(dir, t, t);
+  for (const f of ["file.txt", ".git"]) fs.utimesSync(path.join(dir, f), t, t);
+  fs.utimesSync(dir, t, t);
   return dir;
 }
 function home(name) {
@@ -126,7 +129,8 @@ testCase("a run removes what is finished and keeps what is in use, named by a ru
   assert.match(r.summary, /Archon: Cleanup complete: 2 cleaned/);
   const archon = commands.filter(c => c.startsWith("archon"));
   assert.match(archon[0], /isolation cleanup --merged --include-closed/);
-  assert.match(archon[1], /isolation cleanup 3/);
+  assert.ok(!archon.some(c => /isolation cleanup \d/.test(c)), "Archon's idle cleanup (which deletes the branch) is not called");
+  assert.equal(archon.filter(c => /isolation cleanup/.test(c)).length, 1, "only the merged cleanup");
   assert.ok(archon.some(c => /workflow status --all --json/.test(c)), "the runs were read before anything was swept");
   assert.ok(archon[archon.length - 1].includes("isolation list"), "Archon forgets the removed copies last");
 }
@@ -214,4 +218,187 @@ testCase("the factory's work copies are there but Archon's command is not: said,
   assert.equal(r.ok, false); assert.match(r.summary, /Archon's command was not found/);
   const relative = await run({ settings: { steps: { "workspace-cleanup": { archon_home: "relative/.archon" } } }, deps: {} });
   assert.equal(relative.ok, false, "a relative folder is never swept");
+}
+
+// ---- real git: a project's clone with real worktrees, the way Archon makes them ----
+const gitIn = (cwd, ...args) => {
+  const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "-C", cwd, ...args], { encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+function realHome(name) {
+  const h = path.join(tmp, name), source = path.join(h, "workspaces", "acme", "app", "source");
+  fs.mkdirSync(source, { recursive: true });
+  gitIn(source, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(source, "README.md"), "the project\n");
+  gitIn(source, "add", "."); gitIn(source, "commit", "-q", "-m", "first");
+  return h;
+}
+const ageAll = (p, t) => { if (fs.lstatSync(p).isDirectory()) for (const n of fs.readdirSync(p)) ageAll(path.join(p, n), t); fs.utimesSync(p, t, t); };
+// A real worktree at worktrees/<rel> on a branch of the same name, last touched `days` ago. what: "changed" (a tracked file
+// differs), "untracked" (a new file), "committed" (a commit, nothing else), "unreadable" (its git folder is gone).
+function wt(h, rel, days, what) {
+  const source = path.join(h, "workspaces", "acme", "app", "source"), dir = path.join(h, "workspaces", "acme", "app", "worktrees", rel);
+  gitIn(source, "worktree", "add", "-q", "-b", rel, dir);
+  if (what === "changed") fs.writeFileSync(path.join(dir, "README.md"), "changed\n");
+  if (what === "untracked") fs.writeFileSync(path.join(dir, "new.txt"), "new\n");
+  if (what === "committed") { fs.writeFileSync(path.join(dir, "done.txt"), "done\n"); gitIn(dir, "add", "."); gitIn(dir, "commit", "-q", "-m", "work"); }
+  const gitdir = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(dir, ".git"), "utf8"))[1].trim();
+  const t = new Date(NOW - days * DAY);
+  ageAll(dir, t); ageAll(gitdir, t);
+  if (what === "unreadable") fs.rmSync(gitdir, { recursive: true, force: true });
+  return dir;
+}
+// the stand-in system, but git is the real one (and a pull request's head is the branch's real commit)
+function realSystem(h, o = {}) {
+  const source = path.join(h, "workspaces", "acme", "app", "source"), sys = system(h, o);
+  const mock = sys.run;
+  sys.run = (cmd, args, opts) => {
+    if (cmd === "gh" && args.includes("--head")) {
+      const branch = args[args.indexOf("--head") + 1], state = (o.pr || {})[branch];
+      o.commands?.push(["gh", ...args].join(" "));
+      return { status: 0, stdout: state ? JSON.stringify([{ state, headRefOid: gitIn(source, "rev-parse", branch) }]) : "[]", stderr: "" };
+    }
+    if (cmd !== "git") return mock(cmd, args, opts);
+    o.commands?.push(["git", ...args].join(" "));
+    const r = spawnSync("git", args, { encoding: "utf8" });
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  return sys;
+}
+const trees = h => path.join(h, "workspaces", "acme", "app", "worktrees");
+const listing = (h) => { const out = []; const walk = (d, rel) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n); if (fs.lstatSync(p).isDirectory() && !fs.lstatSync(p).isSymbolicLink()) { if (fs.existsSync(path.join(p, ".git"))) out.push(`${rel}${n}`); else { out.push(`${rel}${n}/`); walk(p, `${rel}${n}/`); } } else out.push(`${rel}${n}`); } }; walk(trees(h), ""); return out.sort(); };
+
+testCase("a copy one folder deeper, a copy directly in worktrees, and a folder that is no copy: both copies go, the empty holding folder goes, the other folder stays");
+{
+  const h = realHome("deeper"), commands = [];
+  wt(h, "archon/task-a", 5); wt(h, "archon/task-b", 5); wt(h, "archon-manager-1796161812329", 5);
+  fs.mkdirSync(path.join(trees(h), "artifacts", "runs", "r1"), { recursive: true });
+  fs.writeFileSync(path.join(trees(h), "artifacts", "runs", "r1", "log.txt"), "an old log");
+  ageAll(path.join(trees(h), "artifacts"), new Date(NOW - 20 * DAY));
+  const found = findCopies(h).map(c => c.name).sort();
+  assert.deepEqual(found, ["archon-manager-1796161812329", "archon/task-a", "archon/task-b"], "copies at either depth are found; artifacts is not one");
+  assert.ok(findCopies(h).every(c => c.project === "acme/app" && c.source.endsWith(path.join("app", "source"))));
+  const r = await run({ settings: settingsFor(h), deps: realSystem(h, { commands }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.match(r.summary, /removed 3 leftover work copies/);
+  assert.deepEqual(listing(h), ["artifacts/", "artifacts/runs/", "artifacts/runs/r1/", "artifacts/runs/r1/log.txt"], "only the folder that is no copy is left, the empty `archon` folder went");
+  assert.ok(!gitIn(path.join(h, "workspaces", "acme", "app", "source"), "worktree", "list").includes("task-a"), "git forgot the copy");
+  assert.ok(commands.some(c => /^git -C .*worktree remove --force/.test(c)));
+  assert.ok(!commands.some(c => /^rm .*artifacts/.test(c)));
+  // the branches stay in the project's clone
+  assert.ok(gitIn(path.join(h, "workspaces", "acme", "app", "source"), "branch", "--list", "archon/task-a").includes("archon/task-a"));
+}
+
+testCase("a copy in use or named by a run stays beside idle ones in the same holding folder; only the idle ones go");
+{
+  const h = realHome("shared-holder");
+  const idle1 = wt(h, "archon/idle-1", 5), idle2 = wt(h, "archon/idle-2", 9), busy = wt(h, "archon/in-use", 8), named = wt(h, "archon/in-a-run", 8);
+  const r = await run({ settings: settingsFor(h), deps: realSystem(h, { used: [path.join(busy, "src")], runs: [{ id: "r", status: "paused", working_path: named }] }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.ok(!fs.existsSync(idle1) && !fs.existsSync(idle2));
+  assert.deepEqual(listing(h), ["archon/", "archon/in-a-run", "archon/in-use"], "the holding folder is not empty, so it stays");
+}
+
+testCase("a copy with changes in no commit (changed or new file) is kept at 5 days and removed at 31; commits alone and a merged pull request do not keep it");
+{
+  const h = realHome("unsaved"), commands = [];
+  wt(h, "archon/changed-5", 5, "changed"); wt(h, "archon/changed-31", 31, "changed");
+  wt(h, "archon/untracked-5", 5, "untracked"); wt(h, "archon/untracked-31", 31, "untracked");
+  wt(h, "archon/committed-5", 5, "committed"); wt(h, "archon/clean-5", 5);
+  wt(h, "archon/changed-merged", 5, "changed"); wt(h, "archon/changed-open", 5, "changed");
+  wt(h, "archon/changed-fresh", 0, "changed"); wt(h, "archon/clean-fresh", 0);
+  const r = await run({ settings: settingsFor(h), deps: realSystem(h, { commands, pr: { "archon/changed-merged": "MERGED", "archon/changed-open": "OPEN" } }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.deepEqual(listing(h), ["archon/", "archon/changed-5", "archon/changed-fresh", "archon/changed-open", "archon/clean-fresh", "archon/untracked-5"]);
+  // git is asked about unsaved changes only where the answer could change the decision: not for a fresh copy, nor one idle for 31 days
+  const asked = commands.filter(c => /--porcelain/.test(c)).map(c => c.split(" ")[2]);
+  const names = asked.map(a => path.basename(a)).sort();
+  assert.deepEqual(names, ["changed-5", "changed-merged", "changed-open", "clean-5", "committed-5", "untracked-5"], "git status ran for the copies idle between 3 and 30 days only");
+}
+
+testCase("a copy whose git state cannot be read is kept at 5 days and removed at 31");
+{
+  const h = realHome("unreadable");
+  const five = wt(h, "archon/broken-5", 5, "unreadable"), thirtyOne = wt(h, "archon/broken-31", 31, "unreadable");
+  const r = await run({ settings: settingsFor(h), deps: realSystem(h) });
+  assert.equal(r.ok, true, r.summary);
+  assert.ok(fs.existsSync(five), "kept: nobody can say whether it holds unsaved work");
+  assert.ok(!fs.existsSync(thirtyOne), "gone after 30 days");
+}
+
+testCase("a link inside worktrees is never followed or removed, also a link to a folder that holds a copy");
+{
+  const h = realHome("links"), outside = path.join(tmp, "outside-of-archon");
+  fs.mkdirSync(path.join(outside, "someones-project"), { recursive: true });
+  fs.writeFileSync(path.join(outside, "someones-project", ".git"), "gitdir: x\n");
+  fs.writeFileSync(path.join(outside, "someones-project", "file.txt"), "mine");
+  ageAll(outside, new Date(NOW - 40 * DAY));
+  const old = wt(h, "archon/old", 5);
+  let linked = false;
+  try { fs.symlinkSync(outside, path.join(trees(h), "a-link"), "junction"); fs.symlinkSync(path.join(outside, "someones-project"), path.join(trees(h), "archon", "a-copy-link"), "junction"); linked = true; } catch { /* no links on this machine */ }
+  const found = findCopies(h).map(c => c.name);
+  assert.deepEqual(found, ["archon/old"], "a link is not looked into and not a copy");
+  const r = await run({ settings: settingsFor(h), deps: realSystem(h) });
+  assert.equal(r.ok, true, r.summary);
+  assert.ok(!fs.existsSync(old));
+  assert.ok(fs.existsSync(path.join(outside, "someones-project", "file.txt")), "what the link points to is untouched");
+  if (linked) assert.ok(fs.lstatSync(path.join(trees(h), "a-link")).isSymbolicLink(), "the link itself stays");
+}
+
+testCase("a dry run removes nothing and names each copy it would remove, at its real depth");
+{
+  const h = realHome("dry-deep"), commands = [];
+  const a = wt(h, "archon/task-a", 5), b = wt(h, "archon-manager-1", 5), c = wt(h, "archon/changed", 5, "changed");
+  const r = await run({ settings: settingsFor(h), dry: true, deps: realSystem(h, { commands }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.ok([a, b, c].every(p => fs.existsSync(p)));
+  assert.match(r.summary, /would remove .*task-a \(nothing touched it for 3 days\)/);
+  assert.match(r.summary, /would remove .*archon-manager-1 /);
+  assert.ok(!r.summary.includes("archon/changed (") && !/would remove .*changed/.test(r.summary), "the unsaved copy is not on the list");
+  assert.match(r.summary, /would remove 2 leftover/);
+  assert.ok(!commands.some(c => /cleanup|worktree remove|^rm /.test(c)));
+}
+
+testCase("the shape check: only a folder holding .git, 1 to 4 folders below worktrees, inside Archon's folder, can be removed");
+{
+  const h = home("shape");
+  const D = { fs, run: (cmd, args) => { if (cmd === "rm") fs.rmSync(args[args.length - 1], { recursive: true, force: true }); return { status: 0 }; } };
+  const deep = copy(h, "acme/app", "a/b/c/d", 9), tooDeep = copy(h, "acme/app", "x/b/c/d/e", 9);
+  assert.deepEqual(findCopies(h).map(c => c.name), ["a/b/c/d"], "four folders deep is found, five is not");
+  fs.mkdirSync(path.join(trees(h), "holder", "plain"), { recursive: true });
+  const refuse = p => removeCopy(D, h, { kind: "worktree", path: p, source: "" });
+  assert.equal(refuse(path.join(trees(h), "holder")).ok, false, "a holding folder");
+  assert.equal(refuse(path.join(trees(h), "holder", "plain")).ok, false, "a folder without .git");
+  assert.equal(refuse(trees(h)).ok, false, "worktrees itself");
+  assert.equal(refuse(path.join(trees(h), "a", "b")).ok, false, "a folder above a copy");
+  assert.equal(refuse(tooDeep).ok, false, "five folders deep");
+  assert.equal(refuse(path.join(h, "workspaces", "acme", "app", "source")).ok, false, "the project's clone");
+  const elsewhere = path.join(tmp, "elsewhere-copy"); fs.mkdirSync(elsewhere); fs.writeFileSync(path.join(elsewhere, ".git"), "x");
+  assert.equal(refuse(elsewhere).ok, false, "a folder with .git outside Archon's folder");
+  assert.ok(hasGit(deep) && fs.existsSync(tooDeep) && fs.existsSync(elsewhere) && fs.existsSync(path.join(trees(h), "holder", "plain")), "all of them still there");
+  assert.equal(refuse(deep).ok, true, "a copy four folders deep");
+  assert.ok(!fs.existsSync(path.join(trees(h), "a")), "its empty holding folders went with it");
+  assert.ok(fs.existsSync(path.join(trees(h), "holder", "plain")), "a folder with no copy stays");
+  // the unsaved days: the same kind of number as idle_days
+  const bad = await run({ settings: { server: { factory_home: tmp }, steps: { "workspace-cleanup": { unsaved_days: 0 } } }, deps: {} });
+  assert.equal(bad.ok, false);
+  assert.ok(SETTINGS.some(s => s.key === "steps.workspace-cleanup.unsaved_days" && s.default === 30));
+  assert.equal(decide({ idleMs: 10 * DAY, unsaved: true }, { idleDays: 3 }).remove, false);
+  assert.equal(decide({ idleMs: 31 * DAY, unsaved: true }, { idleDays: 3 }).remove, true);
+  assert.equal(decide({ idleMs: 10 * DAY, unsaved: true, pr: "MERGED" }, { idleDays: 3 }).remove, true);
+}
+
+testCase("an idle clean copy with a commit that was never pushed goes, and its branch with that commit stays in the project's clone; no branch is ever deleted");
+{
+  const h = realHome("keeps-branch"), commands = [], source = path.join(h, "workspaces", "acme", "app", "source");
+  const dir = wt(h, "archon/unpushed", 5, "committed");
+  const commit = gitIn(dir, "rev-parse", "HEAD");
+  const r = await run({ settings: settingsFor(h), deps: realSystem(h, { commands }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.ok(!fs.existsSync(dir), "the copy went");
+  assert.equal(gitIn(source, "rev-parse", "archon/unpushed"), commit, "the branch is still there, at the commit that was never pushed");
+  assert.equal(gitIn(source, "log", "-1", "--format=%s", "archon/unpushed"), "work");
+  assert.ok(!commands.some(c => / branch /.test(c)), "no command deleted a branch");
+  assert.ok(!commands.some(c => /isolation cleanup \d/.test(c)), "and the step no longer calls Archon's idle cleanup");
 }

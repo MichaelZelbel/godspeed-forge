@@ -1,22 +1,28 @@
 // The workspace-cleanup step: the factory's finished work copies are removed, so the server's disk never fills with them.
 // Archon (Cole Medin's factory runs on it) makes a work copy of the repository for every lap and never removes one on
 // its own schedule. One run of this step, plain code with no AI, every three hours:
-//   1. Archon's own cleanup, which is the one that knows its records: `isolation cleanup --merged --include-closed`
-//      (copies whose pull request is merged or closed) and then `isolation cleanup <idle_days>` (copies nothing
-//      touched for that long). Archon itself leaves a copy alone that a run can still claim.
+//   1. Archon's own cleanup of copies whose pull request is merged or closed, which is the one that knows its records:
+//      `isolation cleanup --merged --include-closed`. Archon itself leaves a copy alone that a run can still claim, and
+//      skips one with changes in no commit (`skip_merged_uncommitted_changes`, packages/core/src/services/cleanup-service.ts
+//      in the pinned Archon). Its idle cleanup, `isolation cleanup <days>`, is NOT called: it removes the copy and then
+//      deletes its branch with `git branch -D` (packages/isolation/src/providers/worktree.ts, destroy), so commits that
+//      were never pushed would be lost. Idle copies are the sweep's job, which keeps the branch in the project's clone.
 //   2. The Forge's sweep (workspaces/sweep.mjs) of what that left: a copy Archon's records do not list, or keep for a
 //      reason that no longer holds. It removes a copy only when nothing uses it and no run of the factory names it,
-//      and a run it cannot read stops the sweep (it never guesses).
+//      and a run it cannot read stops the sweep (it never guesses). A copy is a folder holding `.git`, directly in
+//      worktrees/ or up to four folders deeper (`archon/task-x`); other folders are only looked into. A copy with
+//      changes in no commit, or whose git state cannot be read, is not removed for being idle before unsaved_days.
 //   3. `isolation list`, which makes Archon forget the copies that are gone.
 // A copy is only ever a work copy: the project's own clone (`source`), its artifacts, logs and state stay.
 import fs from "node:fs";
 import path from "node:path";
 import { runAs, shellAs } from "./owner/run.mjs";
-import { DEFAULTS, MINUTE, decide, findCopies, newestTouch, processPaths, isUsed, namedByActiveRun, parseRuns, inside } from "./workspaces/sweep.mjs";
+import { DEFAULTS, MAX_DEPTH, MINUTE, DAY, decide, findCopies, hasGit, newestTouch, processPaths, isUsed, namedByActiveRun, parseRuns, inside } from "./workspaces/sweep.mjs";
 
 export const STEP = { name: "workspace-cleanup", everyMinutes: 180, maxMinutes: 40, inRound: false, forOwner: "the clean-up of the factory's finished work copies" };
 export const SETTINGS = [
   { key: "steps.workspace-cleanup.idle_days", required: false, default: DEFAULTS.idleDays, meaning: "a work copy nothing touched for this many days is removed (one whose pull request is merged or closed goes sooner)" },
+  { key: "steps.workspace-cleanup.unsaved_days", required: false, default: DEFAULTS.unsavedDays, meaning: "a work copy with changes that are in no commit, or whose git state cannot be read, is removed for being idle only after this many days (a merged or closed pull request still removes it sooner)" },
   { key: "steps.workspace-cleanup.archon_home", required: false, default: "<server.factory_home>/.archon", meaning: "Archon's own folder of the factory's account, where its work copies are" },
   { key: "steps.workspace-cleanup.archon_cli", required: false, default: "the newest <server.factory_home>/.cache/factory/archon/*/packages/cli/src/cli.ts", meaning: "the Archon command the factory runs on, used to ask it which runs are active and to run its own cleanup" },
   { key: "steps.workspace-cleanup.bun", required: false, default: "bun", meaning: "the program that runs that command, as the factory's account" },
@@ -73,18 +79,38 @@ export function pullRequestState(D, copy) {
   return own ? own.state : null;
 }
 
-// Takes one copy away. The copy must be a folder of the one shape findCopies makes inside Archon's own folder; a git
-// worktree is removed through git (its clone forgets it), and what is left is deleted by the factory's account.
+// Whether a copy has changes that are in no commit (a changed or new file), asked of git as the factory's account.
+// "clean", "unsaved", or "unknown" when git cannot say. --no-optional-locks keeps git from rewriting the index, which
+// would make the copy look touched just now.
+export function unsavedState(D, copy) {
+  const r = D.run("git", ["-C", copy.path, "--no-optional-locks", "status", "--porcelain"], { timeoutMs: 120000 });
+  if (r.status !== 0) return "unknown";
+  return String(r.stdout).trim() ? "unsaved" : "clean";
+}
+
+// Takes one copy away. The copy must be a folder of the one shape findCopies makes inside Archon's own folder (a folder
+// holding `.git` one to MAX_DEPTH folders below worktrees/); a git worktree is removed through git (its clone forgets
+// it), and what is left is deleted by the factory's account. A folder that only held copies is then removed if it is
+// empty (rmdir, never a recursive delete).
 export function removeCopy(D, archonHome, copy) {
   const home = D.fs.realpathSync(archonHome);
   const real = D.fs.realpathSync(copy.path);
-  const shape = copy.kind === "worktree" ? ["workspaces", null, null, "worktrees", null] : copy.kind === "scratch" ? ["temp", null] : null;
   const parts = path.relative(home, real).split(path.sep);
-  if (!shape || parts.length !== shape.length || shape.some((want, i) => want !== null && parts[i] !== want) || parts.some(x => !x || x === "..")) return { ok: false, error: "it is not a work copy of Archon's" };
+  const fits = copy.kind === "worktree" ? parts[0] === "workspaces" && parts[3] === "worktrees" && parts.length >= 5 && parts.length <= 4 + MAX_DEPTH && hasGit(real, D.fs)
+    : copy.kind === "scratch" ? parts[0] === "temp" && parts.length === 2 : false;
+  if (!fits || parts.some(x => !x || x === "..")) return { ok: false, error: "it is not a work copy of Archon's" };
   if (copy.kind === "worktree" && D.fs.existsSync(copy.source)) D.run("git", ["-C", copy.source, "worktree", "remove", "--force", copy.path], { timeoutMs: 300000 });
   if (D.fs.existsSync(copy.path)) D.run("rm", ["-rf", "--one-file-system", "--", copy.path], { timeoutMs: 600000 });
   if (copy.kind === "worktree" && D.fs.existsSync(copy.source)) D.run("git", ["-C", copy.source, "worktree", "prune"], { timeoutMs: 120000 });
-  return D.fs.existsSync(copy.path) ? { ok: false, error: "it could not be removed" } : { ok: true };
+  if (D.fs.existsSync(copy.path)) return { ok: false, error: "it could not be removed" };
+  if (copy.kind === "worktree") {
+    // the folders between the copy and worktrees/ (the `archon` of `archon/task-x`) go when nothing is left in them
+    const trees = path.join(home, ...parts.slice(0, 4));
+    for (let dir = path.dirname(real); dir !== trees && inside(trees, dir); dir = path.dirname(dir)) {
+      try { D.fs.rmdirSync(dir); } catch { break; }
+    }
+  }
+  return { ok: true };
 }
 
 export async function run(ctx) {
@@ -93,6 +119,9 @@ export async function run(ctx) {
   const setDays = dig(settings, "steps.workspace-cleanup.idle_days");
   const idleDays = setDays === undefined || setDays === null || setDays === "" ? DEFAULTS.idleDays : Number(setDays);
   if (!Number.isFinite(idleDays) || idleDays < 1) return { ok: false, summary: "the setting steps.workspace-cleanup.idle_days is not a number of days", error: "idle_days must be 1 or more" };
+  const setUnsaved = dig(settings, "steps.workspace-cleanup.unsaved_days");
+  const unsavedDays = setUnsaved === undefined || setUnsaved === null || setUnsaved === "" ? DEFAULTS.unsavedDays : Number(setUnsaved);
+  if (!Number.isFinite(unsavedDays) || unsavedDays < 1) return { ok: false, summary: "the setting steps.workspace-cleanup.unsaved_days is not a number of days", error: "unsaved_days must be 1 or more" };
   const factoryHome = dig(settings, "server.factory_home") || (dig(settings, "server.factory_user") ? `/home/${dig(settings, "server.factory_user")}` : "");
   const setHome = dig(settings, "steps.workspace-cleanup.archon_home") || (factoryHome ? path.join(factoryHome, ".archon") : "");
   if (!setHome || !path.isAbsolute(setHome)) return { ok: false, summary: "the factory's home folder is not known, so its work copies cannot be found", error: "server.factory_home is not set" };
@@ -108,7 +137,8 @@ export async function run(ctx) {
 
   // 1. Archon's own cleanup
   if (!ctx.dry) {
-    for (const args of [["isolation", "cleanup", "--merged", "--include-closed"], ["isolation", "cleanup", String(idleDays)]]) {
+    // never `isolation cleanup <days>`: it deletes the branch of the copy it removes (see the top of this file)
+    for (const args of [["isolation", "cleanup", "--merged", "--include-closed"]]) {
       const r = archon(...args);
       const line = `${r.stdout}\n${r.stderr}`.split("\n").map(l => l.trim()).filter(l => /complete:/i.test(l)).pop();
       said.push(line ? `Archon: ${line}` : `Archon's ${args.slice(1).join(" ")} said nothing useful (exit ${r.status}${r.timedOut ? ", timed out" : ""})`);
@@ -122,7 +152,7 @@ export async function run(ctx) {
   if (!runs) { said.push("the factory's runs could not be read, so the sweep of leftover copies waited"); return { ok: false, summary: said.join("; "), error: "the factory's runs could not be read" }; }
   let used;
   try { used = D.procPaths(); } catch (e) { said.push("the running programs could not be looked at, so the sweep of leftover copies waited"); return { ok: false, summary: said.join("; "), error: String(e.message).slice(0, 200) }; }
-  const rules = { idleDays, graceMinutes: DEFAULTS.graceMinutes, prQuietMinutes: DEFAULTS.prQuietMinutes };
+  const rules = { idleDays, unsavedDays, graceMinutes: DEFAULTS.graceMinutes, prQuietMinutes: DEFAULTS.prQuietMinutes };
   const now = D.now();
   let removed = 0, freed = 0, kept = 0, failed = 0;
   const failures = [];
@@ -131,8 +161,11 @@ export async function run(ctx) {
       const touched = newestTouch(copy.path, D.fs);
       const base = { inUse: isUsed(copy.path, used), activeRun: namedByActiveRun(runs, copy.path), idleMs: now - touched };
       let verdict = decide(base, rules);
+      const askable = !base.inUse && !base.activeRun && base.idleMs >= rules.graceMinutes * MINUTE;
+      // git is asked about unsaved changes only when the idle rule alone would remove the copy before unsaved_days
+      if (askable && verdict.remove && base.idleMs < unsavedDays * DAY) { base.unsaved = unsavedState(D, copy) !== "clean"; verdict = decide(base, rules); }
       // its pull request is asked only when that could change the answer (a copy that is in use or too fresh stays anyway)
-      if (!verdict.remove && !base.inUse && !base.activeRun && base.idleMs >= rules.graceMinutes * MINUTE) verdict = decide({ ...base, pr: pullRequestState(D, copy) }, rules);
+      if (!verdict.remove && askable) verdict = decide({ ...base, pr: pullRequestState(D, copy) }, rules);
       if (!verdict.remove) { kept++; continue; }
       if (ctx.dry) { removed++; said.push(`would remove ${copy.path} (${verdict.why})`); continue; }
       // a run may have claimed it since the programs were last looked at: they are looked at again just before it goes
