@@ -5,9 +5,13 @@
 //   - a copy a running, waiting or paused run of Archon names stays;
 //   - a copy touched in the last hour stays, whatever else is true;
 //   - otherwise it goes when its pull request is merged or closed, or when nothing touched it for `idleDays`.
-// It looks only at <archon home>/workspaces/<project>/worktrees/<name> (a project is owner/repo, _local/x, _folder/x
-// or _cwd/x) and at <archon home>/temp/<name>. Never at <project>/source, which may be a link to a person's own
+// It looks only below <archon home>/workspaces/<project>/worktrees/ (a project is owner/repo, _local/x, _folder/x
+// or _cwd/x) and at <archon home>/temp/<name>. A work copy there is a folder that holds a `.git`, directly in
+// worktrees/ or a few folders deeper (Archon names a copy after its branch, so `archon/task-x` is two folders). A
+// folder without `.git` is only looked into. Never at <project>/source, which may be a link to a person's own
 // folder, never at artifacts, logs or state, and it never follows a link.
+//   - a copy with changes that are in no commit, or whose git state cannot be read, is kept by the idle rule until it
+//     has been idle for `unsavedDays` (commits are safe: a worktree's branch stays in the project's clone).
 import fs from "node:fs";
 import path from "node:path";
 
@@ -15,9 +19,13 @@ export const DAY = 86400000;
 export const MINUTE = 60000;
 // graceMinutes: nothing is removed within this time of its last change. prQuietMinutes: a merged or closed pull request
 // removes a copy only after this much quiet (a follow-up commit or a revert may still come in the hour after a merge).
-export const DEFAULTS = { idleDays: 3, graceMinutes: 60, prQuietMinutes: 360 };
+// unsavedDays: a copy with changes in no commit (or an unreadable git state) is not removed for being idle before this.
+// maxDepth: how many folders below worktrees/ a copy may be.
+export const DEFAULTS = { idleDays: 3, graceMinutes: 60, prQuietMinutes: 360, unsavedDays: 30 };
+export const MAX_DEPTH = 4;
 
-// The decision for one copy. copy: { inUse, activeRun, idleMs, pr }, pr: "MERGED" | "CLOSED" | "OPEN" | null (unknown).
+// The decision for one copy. copy: { inUse, activeRun, idleMs, pr, unsaved }, pr: "MERGED" | "CLOSED" | "OPEN" | null (unknown),
+// unsaved: true when the copy has changes in no commit or its git state could not be read (undefined: not asked).
 // -> { remove: boolean, why: string }
 export function decide(copy, rules = {}) {
   const idleDays = Number(rules.idleDays ?? DEFAULTS.idleDays);
@@ -29,11 +37,15 @@ export function decide(copy, rules = {}) {
   const quiet = Number(rules.prQuietMinutes ?? DEFAULTS.prQuietMinutes) * MINUTE;
   if (copy.pr === "MERGED" && copy.idleMs >= quiet) return { remove: true, why: "its pull request is merged" };
   if (copy.pr === "CLOSED" && copy.idleMs >= quiet) return { remove: true, why: "its pull request is closed" };
+  const unsavedDays = Number(rules.unsavedDays ?? DEFAULTS.unsavedDays);
+  if (copy.idleMs >= idleDays * DAY && copy.unsaved && copy.idleMs < unsavedDays * DAY) return { remove: false, why: `it has changes in no commit (or its git state cannot be read) and was touched within ${unsavedDays} days` };
   if (copy.idleMs >= idleDays * DAY) return { remove: true, why: `nothing touched it for ${idleDays} days` };
   return { remove: false, why: "touched recently and its pull request is open or unknown" };
 }
 
 const isDir = (p, fsx) => { try { const s = fsx.lstatSync(p); return s.isDirectory() && !s.isSymbolicLink(); } catch { return false; } };
+// A `.git` entry, file or folder, but never a link.
+export const hasGit = (dir, fsx = fs) => { try { const s = fsx.lstatSync(path.join(dir, ".git")); return !s.isSymbolicLink() && (s.isFile() || s.isDirectory()); } catch { return false; } };
 const names = (p, fsx) => { try { return fsx.readdirSync(p); } catch { return []; } };
 
 // Every copy the sweep may judge. -> [{ path, project, name, kind, source }]
@@ -48,10 +60,17 @@ export function findCopies(archonHome, fsx = fs) {
       if (!isDir(project, fsx)) continue;
       const trees = path.join(project, "worktrees");
       if (!isDir(trees, fsx)) continue;
-      for (const n of names(trees, fsx)) {
-        const dir = path.join(trees, n);
-        if (isDir(dir, fsx)) out.push({ path: dir, project: `${a}/${b}`, name: n, kind: "worktree", source: path.join(project, "source") });
-      }
+      const source = path.join(project, "source");
+      // A folder holding `.git` is a copy and is never looked into. Any other folder is only looked into, up to MAX_DEPTH levels.
+      const look = (dir, depth) => {
+        for (const n of names(dir, fsx)) {
+          const sub = path.join(dir, n);
+          if (!isDir(sub, fsx)) continue;
+          if (hasGit(sub, fsx)) out.push({ path: sub, project: `${a}/${b}`, name: path.relative(trees, sub).split(path.sep).join("/"), kind: "worktree", source });
+          else if (depth < MAX_DEPTH) look(sub, depth + 1);
+        }
+      };
+      look(trees, 1);
     }
   }
   const temp = path.join(archonHome, "temp");
