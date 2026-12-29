@@ -1,15 +1,12 @@
 // The workspace-cleanup step: the factory's finished work copies are removed, so the server's disk never fills with them.
 // Archon (Cole Medin's factory runs on it) makes a work copy of the repository for every lap and never removes one on
 // its own schedule. One run of this step, plain code with no AI, every three hours:
-//   1. Archon's own cleanup, which is the one that knows its records: `isolation cleanup --merged --include-closed`
-//      (copies whose pull request is merged or closed) and then `isolation cleanup <idle_days>` (copies nothing
-//      touched for that long). Archon itself leaves a copy alone that a run can still claim. Its idle cleanup also
-//      keeps a copy with changes that are in no commit: it removes through `git worktree remove` without --force, which
-//      git refuses for modified or untracked files (the Archon revision the Forge pins: packages/cli/src/commands/isolation.ts,
-//      isolationCleanupCommand, calls provider.destroy without `force`; packages/isolation/src/providers/worktree.ts,
-//      destroy, then runs plain `git worktree remove`). So it is called with idle_days as before, and the sweep below
-//      is the one that applies the longer unsaved_days to such a copy. (Archon's merged cleanup likewise skips a copy
-//      with uncommitted changes, `skip_merged_uncommitted_changes` in packages/core/src/services/cleanup-service.ts.)
+//   1. Archon's own cleanup of copies whose pull request is merged or closed, which is the one that knows its records:
+//      `isolation cleanup --merged --include-closed`. Archon itself leaves a copy alone that a run can still claim, and
+//      skips one with changes in no commit (`skip_merged_uncommitted_changes`, packages/core/src/services/cleanup-service.ts
+//      in the pinned Archon). Its idle cleanup, `isolation cleanup <days>`, is NOT called: it removes the copy and then
+//      deletes its branch with `git branch -D` (packages/isolation/src/providers/worktree.ts, destroy), so commits that
+//      were never pushed would be lost. Idle copies are the sweep's job, which keeps the branch in the project's clone.
 //   2. The Forge's sweep (workspaces/sweep.mjs) of what that left: a copy Archon's records do not list, or keep for a
 //      reason that no longer holds. It removes a copy only when nothing uses it and no run of the factory names it,
 //      and a run it cannot read stops the sweep (it never guesses). A copy is a folder holding `.git`, directly in
@@ -140,7 +137,8 @@ export async function run(ctx) {
 
   // 1. Archon's own cleanup
   if (!ctx.dry) {
-    for (const args of [["isolation", "cleanup", "--merged", "--include-closed"], ["isolation", "cleanup", String(idleDays)]]) {
+    // never `isolation cleanup <days>`: it deletes the branch of the copy it removes (see the top of this file)
+    for (const args of [["isolation", "cleanup", "--merged", "--include-closed"]]) {
       const r = archon(...args);
       const line = `${r.stdout}\n${r.stderr}`.split("\n").map(l => l.trim()).filter(l => /complete:/i.test(l)).pop();
       said.push(line ? `Archon: ${line}` : `Archon's ${args.slice(1).join(" ")} said nothing useful (exit ${r.status}${r.timedOut ? ", timed out" : ""})`);

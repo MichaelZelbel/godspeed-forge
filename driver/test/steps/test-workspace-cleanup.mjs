@@ -1,5 +1,5 @@
 // node driver/test/steps/test-workspace-cleanup.mjs   (no network, no AI, no real git or gh)
-// test cases: 17
+// test cases: 18
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -129,7 +129,8 @@ testCase("a run removes what is finished and keeps what is in use, named by a ru
   assert.match(r.summary, /Archon: Cleanup complete: 2 cleaned/);
   const archon = commands.filter(c => c.startsWith("archon"));
   assert.match(archon[0], /isolation cleanup --merged --include-closed/);
-  assert.match(archon[1], /isolation cleanup 3/);
+  assert.ok(!archon.some(c => /isolation cleanup \d/.test(c)), "Archon's idle cleanup (which deletes the branch) is not called");
+  assert.equal(archon.filter(c => /isolation cleanup/.test(c)).length, 1, "only the merged cleanup");
   assert.ok(archon.some(c => /workflow status --all --json/.test(c)), "the runs were read before anything was swept");
   assert.ok(archon[archon.length - 1].includes("isolation list"), "Archon forgets the removed copies last");
 }
@@ -386,4 +387,18 @@ testCase("the shape check: only a folder holding .git, 1 to 4 folders below work
   assert.equal(decide({ idleMs: 10 * DAY, unsaved: true }, { idleDays: 3 }).remove, false);
   assert.equal(decide({ idleMs: 31 * DAY, unsaved: true }, { idleDays: 3 }).remove, true);
   assert.equal(decide({ idleMs: 10 * DAY, unsaved: true, pr: "MERGED" }, { idleDays: 3 }).remove, true);
+}
+
+testCase("an idle clean copy with a commit that was never pushed goes, and its branch with that commit stays in the project's clone; no branch is ever deleted");
+{
+  const h = realHome("keeps-branch"), commands = [], source = path.join(h, "workspaces", "acme", "app", "source");
+  const dir = wt(h, "archon/unpushed", 5, "committed");
+  const commit = gitIn(dir, "rev-parse", "HEAD");
+  const r = await run({ settings: settingsFor(h), deps: realSystem(h, { commands }) });
+  assert.equal(r.ok, true, r.summary);
+  assert.ok(!fs.existsSync(dir), "the copy went");
+  assert.equal(gitIn(source, "rev-parse", "archon/unpushed"), commit, "the branch is still there, at the commit that was never pushed");
+  assert.equal(gitIn(source, "log", "-1", "--format=%s", "archon/unpushed"), "work");
+  assert.ok(!commands.some(c => / branch /.test(c)), "no command deleted a branch");
+  assert.ok(!commands.some(c => /isolation cleanup \d/.test(c)), "and the step no longer calls Archon's idle cleanup");
 }

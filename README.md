@@ -167,10 +167,10 @@ Archon, which Cole Medin's factory runs on, makes a copy of the project for ever
 its own. A busy factory fills a server's disk with them. The Forge removes them in the driver's `workspace-cleanup` step,
 every three hours, with no AI and nobody to ask:
 
-1. Archon's own cleanup does the first part, through its own commands: `isolation cleanup --merged --include-closed`
-   removes the copies whose pull request is merged or closed, and `isolation cleanup 3` those nothing touched for three
-   days. Archon leaves alone a copy that a run can still claim, and a copy with changes that are in no commit (it
-   removes through git without force, and git refuses those).
+1. Archon's own cleanup does the first part, through its own command `isolation cleanup --merged --include-closed`, which
+   removes the copies whose pull request is merged or closed. Archon leaves alone a copy that a run can still claim, and
+   one with changes that are in no commit. Its other command, `isolation cleanup <days>` for idle copies, is not used:
+   it also deletes the copy's branch, and commits that were never pushed would be lost.
 2. The Forge then sweeps what Archon's records no longer list or keep. A copy is a folder that holds a `.git`: directly
    in `worktrees/` (the manager's copies) or a few folders deeper (Archon names a copy after its branch, so
    `archon/task-x` is two folders down). Any other folder there is only looked into, never removed as a copy, and a
@@ -179,7 +179,7 @@ every three hours, with no AI and nobody to ask:
    it for `steps.workspace-cleanup.idle_days` days (3 unless set). A copy with changes that are in no commit (a changed
    or a new file), or whose git state cannot be read, is not removed for being idle before
    `steps.workspace-cleanup.unsaved_days` days (30 unless set); a merged or closed pull request still removes it.
-   Committed work is not lost either way: a copy's branch stays in the project's own clone. A copy stays while a
+   The sweep never deletes a branch: committed work of a removed copy stays in the project's own clone. A copy stays while a
    process has it as its folder, an argument or an open file, while a run of the factory that has not ended names it,
    for an hour after the last change, when a copy is too big to look at whole, and whenever the factory's runs or the
    running programs cannot be read (the step then reports a failure instead of guessing). Only copies are looked at: the
