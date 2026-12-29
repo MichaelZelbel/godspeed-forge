@@ -1,7 +1,7 @@
 // The bridge to Godspeed (lib/godspeed.mjs): finding Godspeed natively and in Docker, the version check, writing into
 // the workspace whole and owned by its owner, skills, and messages to the owner once per id. Docker, the health answer,
 // Telegram and the commands are stand-ins; nothing reaches the network.
-// test cases: 25
+// test cases: 26
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -130,6 +130,21 @@ testCase('a Godspeed that belongs to another account is asked through that accou
   const found = await findGodspeed({ run, env: { GODSPEED_DIR: workspace }, fetch: noFetch, home, roots: { opt: fresh(), home: fresh() } });
   assert.equal(found.version, '2.0.0-beta.27');
   assert.deepEqual(asked.filter(c => c !== 'docker'), ['godspeed', path.join(home, '.local', 'bin', 'godspeed'), own]);
+}
+
+testCase('root runs another account\'s own command as that account, never as root');
+{
+  const home = fresh(), account = path.join(fresh(), 'ai'), workspace = path.join(account, 'godspeed'), asked = [];
+  fs.mkdirSync(path.join(workspace, '.godspeed'), { recursive: true });
+  const own = path.join(account, '.local', 'bin', 'godspeed');
+  const theirs = { ...fs, statSync: (p, ...rest) => { const s = fs.statSync(p, ...rest); if (p === workspace) { s.uid = 1234; s.gid = 1235; } return s; } };
+  const run = async (command, args) => { asked.push([command, ...args]); return args.includes(own) ? { status: 0, stdout: 'godspeed 2.0.0-beta.27\n', stderr: '' } : none(); };
+  const found = await findGodspeed({ run, fs: theirs, uid: 0, env: { GODSPEED_DIR: workspace }, fetch: noFetch, home, roots: { opt: fresh(), home: fresh() } });
+  assert.equal(found.version, '2.0.0-beta.27');
+  const last = asked.at(-1);
+  assert.deepEqual(last.slice(0, 8), ['setpriv', '--reuid', '1234', '--regid', '1235', '--clear-groups', 'env', '-i']);
+  assert.deepEqual(last.slice(-2), [own, '--version']);
+  assert.ok(!asked.some(([command]) => command === own), 'never straight');
 }
 
 testCase('a Godspeed older than the Forge needs is named with its version, and none at all is said plainly');

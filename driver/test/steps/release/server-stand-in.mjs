@@ -27,6 +27,19 @@ if (state.unreachable) {
   process.exit(255);
 }
 
+// Whose the Godspeed folder is (staging.mjs, placeScript): root's, unless a test names an account. Every other
+// command must then come as that account, and in root's folder none may.
+if (op === "place") {
+  say(`place=${JSON.stringify(state.place)}\n`);
+  process.exit(0);
+}
+const command = process.argv.slice(3).join(" ");
+const wanted = state.place.uid === 0 ? "bash -s" : `cd ${state.place.home} && /usr/sbin/runuser -u ${state.place.owner} -- env -i HOME=${state.place.home} `;
+if (state.place.uid === 0 ? command !== wanted : !command.startsWith(wanted)) {
+  process.stderr.write(`${op} came as: ${command}\n`);
+  process.exit(2);
+}
+
 switch (op) {
   case "look":
     say(
@@ -113,7 +126,7 @@ switch (op) {
     }
     save();
     const tail = Buffer.from("Building the screens\nThe last line the installer wrote\n").toString("base64");
-    say(`exit=${to.exit}\nbackup=${to.exit === 0 ? state.backup : ""}\ntail=${tail}\n`);
+    say(`exit=${to.exit}\nbackup=${to.exit === 0 ? state.backup : ""}\nreason=${to.reason || ""}\ntail=${tail}\n`);
     break;
   }
   case "write-stage": {

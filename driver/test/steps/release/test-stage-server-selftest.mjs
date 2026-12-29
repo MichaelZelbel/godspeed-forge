@@ -279,6 +279,48 @@ async function selfTest() {
       `an install that fails tells him once, right away (${JSON.stringify(told(broke)[0] && told(broke)[0].summary)})`,
     );
 
+    // ---- a Godspeed folder that belongs to an ordinary account (the stand-in refuses every command that does
+    //      not come as that account): the version is got ready and handed to the notebook's own start program,
+    //      in the account's real folders, never through root's links to them
+    const PILOT = { me: 0, login: "root", uid: 1001, owner: "pilot", home: "/home/pilot", folder: "/home/pilot/godspeed", staging: "/home/pilot/godspeed-staging" };
+    const theirs = await run({ server: { place: PILOT }, scenarios: [{ result: "success" }] });
+    const ofTheirs = theirs.ssh.calls();
+    const theirInstall = (ofTheirs.find((c) => c.op === "install") || {}).script || "";
+    t.ok(
+      theirs.r.code === 0 && theirs.staging.status === "installed" && theirs.staging.installLog === `/home/pilot/godspeed-staging/${VERSION}/install.log` && told(theirs).length === 1,
+      `a folder of an ordinary account takes the candidate as that account, and he is asked (exit ${theirs.r.code} ${theirs.r.stderr.trim()})`,
+    );
+    t.ok(
+      theirInstall.includes(`env -u GODSPEED_DIR GODSPEED_UPDATE_MODE=prepare GODSPEED_PRODUCT_REF=${theirs.seed.mainCommit} GODSPEED_STARTER_REF=${theirs.seed.mainCommit}`) && theirInstall.includes('kill -USR2 "$pid"') && !/bash \S+install-native-notebook\.sh \/root/.test(theirInstall),
+      "it is got ready beside the one that runs and switched in by the notebook, not installed straight",
+    );
+    t.ok(
+      ofTheirs.every((c) => !c.script.split("\n").some((l) => l.includes("/root/") && !l.includes("pgrep -f"))) && ofTheirs.find((c) => c.op === "write-stage").script.includes("g=/home/pilot/godspeed/.godspeed\n"),
+      "no command of it names a folder of root's",
+    );
+    const byHand = await run({ server: { place: PILOT, installTo: { exit: G.INSTALL_EXIT.byHand, reason: "That version changes how the server starts the notebook, which needs the administrator, so nothing was installed; it has to be done by hand." } } });
+    t.ok(
+      byHand.r.code === 1 && byHand.staging.status === "failed" && byHand.staging.byHand === true && /needs the administrator, so nothing was installed/.test(byHand.staging.failures[0]) && told(byHand).length === 1 &&
+        told(byHand)[0].summary === "2.0.0-beta.7 could not be put on your server: it changes how your server starts the notebook, so it has to be put on by hand once; your server still runs the version before.",
+      `a candidate that changes the notebook's service is recorded as needing the administrator, and he is told so (${JSON.stringify(told(byHand)[0] && told(byHand)[0].summary)})`,
+    );
+    const notReady = await run({ server: { place: PILOT, installTo: { exit: G.INSTALL_EXIT.nothingInstalled, reason: "The installer exited 7 while it got that version ready, so nothing was installed." } } });
+    t.ok(
+      notReady.staging.status === "failed" && notReady.staging.unchanged === true && !notReady.staging.byHand && told(notReady)[0].summary === "2.0.0-beta.7 could not be put on your server: its install did not finish; your server still runs the version before.",
+      `one that could not be got ready is told as not put there, not as an unhealthy server (${JSON.stringify(told(notReady)[0] && told(notReady)[0].summary)})`,
+    );
+    const putBack = await run({ server: { place: PILOT, installTo: { exit: 1, reason: "The new version did not start, so the version that ran before is running again." } } });
+    t.ok(/exited 1 on your server: The new version did not start, so the version that ran before is running again\.$/.test(putBack.staging.failures[0]) && !putBack.staging.byHand && !putBack.staging.unchanged, "one that was put back says so in the notebook's own words");
+    const beside = await run({ server: { place: PILOT, installTo: { exit: G.INSTALL_EXIT.busy, reason: "An update of the notebook is running on the server already." } } });
+    t.ok(beside.r.code === 1 && !beside.staging && /could not be started on your server \(An update of the notebook is running on the server already\)/.test(beside.r.stderr), `beside an update of the notebook's own nothing is installed or recorded (${beside.r.stderr.trim()})`);
+    const mixed = await run({ server: { place: { me: 0, login: "root", uid: 0, owner: "root", folder: "/home/pilot/godspeed", step: "/home/pilot", other: "pilot" } } });
+    t.ok(
+      mixed.r.code === 1 && !mixed.staging && !mixed.ssh.calls().length && /cannot be worked on \(the folder \/root\/godspeed belongs to root, but \/home\/pilot on the way to it belongs to pilot/.test(mixed.r.stderr),
+      `a folder of root's that an account could swap for another is not worked in as root (${mixed.r.stderr.trim()})`,
+    );
+    const theirDry = await run({ server: { place: PILOT }, args: ["--dry-run"] });
+    t.ok(theirDry.r.code === 0 && /as the account pilot, whose the Godspeed folder is, detached/.test(theirDry.r.stdout) && theirDry.ssh.calls().every((c) => c.op === "look"), "--dry-run names the account and changes nothing");
+
     // ---- the dry run prints the exact commands and changes nothing
     const dry = await run({ args: ["--dry-run"] });
     t.ok(

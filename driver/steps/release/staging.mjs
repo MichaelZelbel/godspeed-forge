@@ -12,8 +12,8 @@
 // the whole night the candidate also had to spend there ("switch us to the simple version without
 // the night"): there is no fixed waiting time of any kind, so an urgent fix takes the same path.
 //
-// The server is reached as `ssh <server>` (the settings' releases.server), each command a short bash script on standard input whose
-// first line names it (# godspeed-staging: <name>). The self-tests replace ssh with a stand-in that
+// The server is reached as `ssh <server>` (the settings' releases.server), each command a short bash script on standard input that
+// runs there as the account the Godspeed folder belongs to ("whose folder it is", below); its first line names it (# godspeed-staging: <name>). The self-tests replace ssh with a stand-in that
 // answers by that name (STAGING_SSH_SCRIPT, a Node script, as RELEASE_TOKEN_SCRIPT replaces the
 // token script).
 //
@@ -36,8 +36,13 @@ import { cfg, onConfigure } from "./config.mjs";
 // (config.mjs). The values are rebuilt whenever configure() is called.
 export let PRODUCT_REPO = "";
 export let SERVER = "";
+// The ordinary account the Godspeed folder belongs to ({name, home, ...}), or null for a folder of root's.
+// Known once the server was first asked (settle, below); the folders after it are then the real ones,
+// every link followed, because the account may not be let through the links (/root is root's alone).
+export let ACCOUNT = null;
 export let GODSPEED_ON_SERVER = "";
 export let RUNTIME_ON_SERVER = "";
+export let UPDATE_ON_SERVER = "";
 export const HEALTH_URL_DEFAULT = "http://127.0.0.1:47831/health";
 export let HEALTH_URL = HEALTH_URL_DEFAULT;
 export let STAGING_ON_SERVER = "";
@@ -52,19 +57,25 @@ export let CHAT_DB_ON_SERVER = "";
 export const HEARTBEAT_MINUTES = 15;
 // The product's proving scenarios (its .github/workflows/scenarios.yml); see scenarios() below.
 export let SCENARIOS_WORKFLOW = "scenarios.yml";
-function refresh() {
+function refresh(account = null) {
+  ACCOUNT = account;
   PRODUCT_REPO = cfg.productRepo;
   SERVER = cfg.server;
-  GODSPEED_ON_SERVER = cfg.godspeedOnServer;
+  GODSPEED_ON_SERVER = account ? account.folder : cfg.godspeedOnServer;
   RUNTIME_ON_SERVER = `${GODSPEED_ON_SERVER}/.godspeed/integrated-runtime`;
+  UPDATE_ON_SERVER = `${GODSPEED_ON_SERVER}/.godspeed/update`;
   HEALTH_URL = cfg.healthUrl || HEALTH_URL_DEFAULT;
-  STAGING_ON_SERVER = cfg.stagingOnServer;
+  STAGING_ON_SERVER = account ? account.staging : cfg.stagingOnServer;
   PIN_ON_SERVER = `${STAGING_ON_SERVER}/pin`;
   FOLLOW_STATE_ON_SERVER = `${STAGING_ON_SERVER}/follow-main.json`;
   CHAT_DB_ON_SERVER = `${RUNTIME_ON_SERVER}/hermes/state.db`;
   SCENARIOS_WORKFLOW = cfg.scenariosWorkflow || "scenarios.yml";
 }
-onConfigure(refresh);
+let settled = null;
+onConfigure(() => {
+  settled = null;
+  refresh();
+});
 refresh();
 
 const lastLine = (s) => String(s || "").trim().split("\n").pop() || "";
@@ -129,19 +140,117 @@ const op = (name, params = {}) => [`# godspeed-staging: ${name}`, ...Object.entr
 const routes = () => (cfg.serverRouteSuffix ? [SERVER, `${SERVER}${cfg.serverRouteSuffix}`] : [SERVER]);
 let route = null;
 
-// One script on the server, on standard input. Never throws: an unreachable server is an answer.
-// On the server itself (STAGING_ON_SERVER_ITSELF=1, as follow-main.mjs runs there) the same script
-// runs in a local bash instead of through ssh.
-export function onServer(env, script, { timeoutMs = 180000 } = {}) {
-  const standIn = env.STAGING_SSH_SCRIPT;
-  if (!standIn && (env.STAGING_ON_SERVER_ITSELF === "1" || cfg.stagingOnServerItself)) {
-    const p = spawnSync("bash", ["-s"], { input: script, encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 << 20, env, cwd: "/root" });
-    return { code: p.error ? -1 : p.status, stdout: p.stdout || "", stderr: p.stderr || "", error: p.error ? p.error.message : null, host: "localhost" };
+// WHOSE FOLDER IT IS. The login on the server is root's, but the Godspeed folder may belong to an ordinary
+// account, and then every command that works inside it runs as that account: root would leave files of its own
+// in the folder, the product's installer would write root back into the notebook's service, and the account
+// could make root run its programs or write through its links. The owner is read from the folder itself
+// when a command starts, never from a setting. A folder of root's is worked in as root, as it always was.
+//
+// The whole way to the folder is looked at, every folder and link of it, not only its end: whoever owns a
+// step of the way can put another folder there, one of root's too. So root works only where the whole way
+// is root's.
+function placeScript(folder) {
+  return `${op("place")}
+folder=${folder}
+staging=${cfg.stagingOnServer}
+python3 -I - "$folder" "$staging" <<'PY'
+import json, os, pwd, stat, sys
+
+# (where the path ends, who owns that, [(step, owner) of every folder and link on the way])
+def way(path):
+    trail, todo, steps, links = [("/", os.stat("/").st_uid)], os.path.join(os.getcwd(), path).split("/"), [], 0
+    while todo:
+        name = todo.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":
+            trail = trail[:-1] or trail
+            continue
+        here = os.path.join(trail[-1][0], name)
+        seen = os.lstat(here)
+        steps.append((here, seen.st_uid))
+        if not stat.S_ISLNK(seen.st_mode):
+            trail.append((here, seen.st_uid))
+            continue
+        links += 1
+        if links > 40:
+            raise OSError("too many links")
+        to = os.readlink(here)
+        if to.startswith("/"):
+            trail = trail[:1]
+        todo = to.split("/") + todo
+    return trail[-1][0], trail[-1][1], steps
+
+def name(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return "the account number %d, which has no name there" % uid
+
+said = {"me": os.getuid(), "login": name(os.getuid())}
+try:
+    folder, uid, steps = way(sys.argv[1])
+    others = [s for s in steps if s[1] != 0]
+    said.update(uid=uid, owner=name(uid), folder=folder)
+    if uid == 0 and others:
+        said.update(step=others[-1][0], other=name(others[-1][1]))
+    if uid != 0:
+        try:
+            home, gid = pwd.getpwuid(uid).pw_dir, pwd.getpwuid(uid).pw_gid
+        except KeyError:
+            home, gid = "", os.lstat(folder).st_gid
+        said.update(home=home, gid=gid, staging=os.path.join(home, "godspeed-staging"))
+        try:
+            at, whose, _ = way(sys.argv[2])
+            if whose == uid and os.path.isdir(at):
+                said["staging"] = at
+        except OSError:
+            pass
+except OSError as e:
+    said["missing"] = str(e)
+print("place=" + json.dumps(said))
+PY
+`;
+}
+
+const PLAIN_PATH = /^\/[\w.@+/-]*$/;
+const PLAIN_NAME = /^[\w.@-]+$/;
+
+// What the server said about a folder: {command} is what runs a script on standard input there, {account} the
+// ordinary account it belongs to or null for root's, {problem} why nothing may be done in it, as a clause.
+function placeFrom(said, folder) {
+  if (!said) return { problem: "it did not say whom the Godspeed folder belongs to" };
+  if (said.missing) return { problem: `the folder ${folder} could not be looked at: ${said.missing}`, missing: true };
+  // No powers of root's are at stake when the login is not root's own.
+  if (said.uid === 0 && (!said.other || said.me !== 0)) return { command: "bash -s", account: null };
+  if (said.uid === 0) return { problem: `the folder ${folder} belongs to root, but ${said.step} on the way to it belongs to ${said.other}, who could put another folder there, so nothing is done in it as root; give the folder to ${said.other} or move it` };
+  if (!PLAIN_NAME.test(said.owner) || ![said.home, said.folder, said.staging].every((p) => PLAIN_PATH.test(p))) {
+    return { problem: `the folder ${folder} belongs to ${said.owner} and is really ${said.folder}, a name or a folder this step cannot work with` };
   }
+  if (said.me !== 0 && said.me !== said.uid) return { problem: `the folder ${folder} belongs to ${said.owner}, and the login there is ${said.login}, which cannot act as ${said.owner}` };
+  const own = { HOME: said.home, USER: said.owner, LOGNAME: said.owner, SHELL: "/bin/bash", LANG: "C.UTF-8", PATH: `${said.home}/.local/bin:/usr/local/bin:/usr/bin:/bin` };
+  const clean = `env -i ${Object.entries(own).map(([k, v]) => `${k}=${v}`).join(" ")} bash -s`;
+  return {
+    command: `cd ${said.home} && ${said.me === 0 ? `/usr/sbin/runuser -u ${said.owner} -- ` : ""}${clean}`,
+    account: { name: said.owner, home: said.home, folder: said.folder, staging: said.staging },
+  };
+}
+
+// One script in a bash on this machine, or over ssh on the server.
+function runHere(env, command, script, timeoutMs) {
+  // As another account the script gets nothing of this program's environment, which holds keys; not even
+  // the program that changes the account does, since that account may read it while it runs.
+  const how = command === "bash -s" ? { args: ["-s"], env, cwd: process.getuid && process.getuid() === 0 ? "/root" : os.homedir() } : { args: ["-c", command], env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, cwd: "/" };
+  const p = spawnSync("bash", how.args, { input: script, encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 << 20, env: how.env, cwd: how.cwd });
+  return { code: p.error ? -1 : p.status, stdout: p.stdout || "", stderr: p.stderr || "", error: p.error ? p.error.message : null, host: "localhost" };
+}
+
+function runThere(env, command, script, timeoutMs) {
+  const standIn = env.STAGING_SSH_SCRIPT;
   let r = null;
   for (const host of route ? [route] : routes()) {
     const cmd = standIn ? process.execPath : "ssh";
-    const args = standIn ? [standIn, host, "bash -s"] : ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20", host, "bash -s"];
+    const args = standIn ? [standIn, host, command] : ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20", host, command];
     const p = spawnSync(cmd, args, { input: script, encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 << 20, env });
     r = { code: p.error ? -1 : p.status, stdout: p.stdout || "", stderr: p.stderr || "", error: p.error ? p.error.message : null, host };
     // 255 is ssh's own exit when it could not connect; anything else is the server's answer.
@@ -152,6 +261,42 @@ export function onServer(env, script, { timeoutMs = 180000 } = {}) {
     if (route) break;
   }
   return r;
+}
+
+const onThisMachine = (env) => !env.STAGING_SSH_SCRIPT && (env.STAGING_ON_SERVER_ITSELF === "1" || cfg.stagingOnServerItself);
+const runnerFor = (env) => (onThisMachine(env) ? runHere : runThere);
+
+function placeOf(env, folder, run) {
+  const r = run(env, "bash -s", placeScript(folder), 60000);
+  if (r.code !== 0) return { answer: r };
+  let said = null;
+  try {
+    said = JSON.parse(keyValues(r.stdout).place);
+  } catch {
+    said = null;
+  }
+  return { said, ...placeFrom(said, folder) };
+}
+
+// Whose the Godspeed folder is, asked once by each command; from then on the folders above are the real ones.
+function settle(env) {
+  if (settled) return settled;
+  const place = placeOf(env, cfg.godspeedOnServer, runnerFor(env));
+  if (!place.command) return place; // asked again next time
+  settled = place;
+  refresh(place.account);
+  return place;
+}
+
+// One script on the server, on standard input, as the account the Godspeed folder belongs to. Never throws:
+// an unreachable server is an answer, and so is a folder nothing may be done in (refused: true). On the
+// server itself (STAGING_ON_SERVER_ITSELF=1, or the settings' releases.server_is_this_machine) the same
+// script runs in a local bash instead of through ssh. A script that names a folder is given as a function,
+// called once it is known whose the folder is; place: an answer of placeOf for another folder.
+export function onServer(env, script, { timeoutMs = 180000, place = settle(env) } = {}) {
+  if (place.answer) return place.answer;
+  if (place.problem) return { code: 1, stdout: "", stderr: "", error: place.problem, host: SERVER, refused: true };
+  return runnerFor(env)(env, place.command, typeof script === "function" ? script() : script, timeoutMs);
 }
 
 const why = (r) => r.error || lastLine(r.stderr) || `exit ${r.code}`;
@@ -177,7 +322,8 @@ echo "version=$(cat "$r/version" 2>/dev/null)"
 echo "version_since=$(date -u -r "$r/version" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
 echo "previous=$(cat "$r/previous-version" 2>/dev/null)"
 echo "stage_ref=$(cat ${GODSPEED_ON_SERVER}/.godspeed/stage-ref 2>/dev/null)"
-echo "installing=$(pgrep -f 'install-native-notebook.sh ${GODSPEED_ON_SERVER}' | wc -l)"
+${installing()}
+echo "installing=$(installing)"
 echo "health=$(curl -s -m 10 ${HEALTH_URL} | tr -d '\\n')"
 ${FIND_MODEL}
 echo "model_command=$m"
@@ -195,8 +341,8 @@ const jsonOfB64 = (s) => {
 };
 
 export function look(env) {
-  const r = onServer(env, lookScript(), { timeoutMs: 60000 });
-  if (r.code !== 0) return { reachable: false, why: why(r) };
+  const r = onServer(env, lookScript, { timeoutMs: 60000 });
+  if (r.code !== 0) return { reachable: false, why: why(r), ...(r.refused ? { refused: true } : {}) };
   const kv = keyValues(r.stdout);
   if (!kv.now) return { reachable: false, why: `it answered without its clock (${lastLine(r.stdout) || "nothing"})` };
   let health = null;
@@ -225,19 +371,36 @@ export function look(env) {
   };
 }
 
+// Why the look said nothing, as the start of a sentence.
+export function notReached(server) {
+  return `Your server (${SERVER}) ${server.refused ? "cannot be worked on" : "could not be reached"} (${server.why})`;
+}
+
 // The notebook's health in a few words, for a sentence.
 export function healthWords(h) {
   if (!h) return "the notebook did not answer its health address";
   return `health ok=${h.ok}, version ${h.version}, instance ${h.instance}, scheduler heartbeat ${h.scheduler_heartbeat || "none"}`;
 }
 
-// How a version is put on the server (checked on 26 October 2026, exit 0, backup made, same
-// instance kept): the product's own native installer at the candidate's commit, run as root on
-// the product folder with Hermes' folder on PATH (without it the installer stops with "The original
-// installer has not installed Hermes yet." and changes nothing) and GODSPEED_DIR unset. It builds
-// the screens and takes several minutes, so it runs detached, writes its exit code beside its log,
-// and is polled. The full public line (install-godspeed.sh) is not used here: its kit-bootstrap
-// step would also reinstall the kit's own tools beside the maintainer's private engine.
+// HOW A VERSION IS PUT ON THE SERVER. Two ways, by whose folder it is; both run detached, write their
+// exit code beside their log and are polled, because the installer builds the screens and takes several
+// minutes. The full public line (install-godspeed.sh) is not used here: its kit-bootstrap step would also
+// reinstall the kit's own tools beside the maintainer's private engine.
+//
+// A folder of root's (checked on 26 October 2026, exit 0, backup made, same instance kept): the product's
+// own native installer at the candidate's commit, run as root on the product folder with Hermes' folder on
+// PATH (without it the installer stops with "The original installer has not installed Hermes yet." and
+// changes nothing) and GODSPEED_DIR unset.
+//
+// An ordinary account's folder: the product's own route for an update without the administrator, the one the
+// notebook's "Update now" button takes (the product's notebook/core/update.mjs, way "handover"). The native
+// installer at the wanted commit gets that version ready beside the one that runs
+// (GODSPEED_UPDATE_MODE=prepare, which leaves .godspeed/update/switch.json), then the notebook's own start
+// program is told to change over (SIGUSR2 to start.mjs). It ends, the service starts it again, and it makes
+// the backup, switches the folder to the new version (.godspeed/update/trial.json) and tries it: when the new
+// notebook does not answer it puts the version before back by itself. What this way cannot do is change the
+// service's own definition, which belongs to the administrator: a version that needs that is not installed,
+// and the reason says so.
 export function installDir(version) {
   return `${STAGING_ON_SERVER}/${version}`;
 }
@@ -246,17 +409,197 @@ export function installerUrl(ownerRepo, commit) {
   return `https://raw.githubusercontent.com/${ownerRepo}/${commit}/notebook/scripts/install-native-notebook.sh`;
 }
 
+// What the runner's exit code says beyond 0 (the wanted version runs) and anything else (it was
+// switched in, or might have been, and does not run). After the first two nothing on the server has
+// changed; after the third nothing was even tried.
+export const INSTALL_EXIT = { nothingInstalled: 10, byHand: 11, busy: 12 };
+
+// Shell functions the look, the start of an install and the install itself share. The lock is read as
+// the product's updateLockLive reads it (notebook/core/hermes-update.mjs): one older than the longest
+// update can take, 210 minutes, is stale whatever number it holds. switch.json and trial.json are an
+// update the start program is taking over, unless they were left behind over an hour ago.
+const lockLive = () => `lock_live() {
+  local pid
+  [ -n "$(find ${UPDATE_ON_SERVER} -maxdepth 1 -name lock -mmin -210 2>/dev/null)" ] || return 1
+  pid=$(tr -d '[:space:]' 2>/dev/null < ${UPDATE_ON_SERVER}/lock)
+  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+  [ -d "/proc/$pid" ]
+}
+handing_over() { [ -n "$(find ${UPDATE_ON_SERVER} -maxdepth 1 '(' -name switch.json -o -name trial.json ')' -mmin -60 2>/dev/null)" ]; }`;
+
+// How many installs run in the folder now. In root's: runs of the native installer. In an account's: this
+// route's own runner, any run of the native installer (the half start.mjs runs, or one started by hand,
+// also through the folder's name in the settings), and an update from the notebook's own button.
+const RUNNER = "install-on-server.sh";
+function installing() {
+  if (!ACCOUNT) return `installing() { pgrep -f 'install-native-notebook.sh ${GODSPEED_ON_SERVER}' | wc -l; }`;
+  const folders = [...new Set([GODSPEED_ON_SERVER, cfg.godspeedOnServer])].filter((d) => PLAIN_PATH.test(d)).map(escapeRe).join("|");
+  return `${lockLive()}
+installing() {
+  local n
+  n=$(pgrep -f 'install-native-notebook[.]sh (${folders})( |$)|${escapeRe(STAGING_ON_SERVER)}/[^ ]+/${RUNNER}' | wc -l)
+  if lock_live || handing_over; then n=$((n + 1)); fi
+  echo "$n"
+}`;
+}
+
+// The Node.js the product keeps in its folder, for a server that has none on the account's PATH.
+const findNode = (runtime) => `command -v node > /dev/null || PATH="$PATH:$(ls -d ${runtime}/runtime/node-v*/bin 2> /dev/null | tail -1)"\n`;
+
+function runnerText({ version, commit }) {
+  return `#!/usr/bin/env bash
+# Puts product commit ${commit}
+# on this server without the administrator, as the notebook's Update now button does
+# (the Forge, driver/steps/release/staging.mjs, installScript). Its exit code goes to the file exit.
+set -u
+commit=${commit}
+g=${GODSPEED_ON_SERVER}
+r=${RUNTIME_ON_SERVER}
+u=${UPDATE_ON_SERVER}
+dir=${installDir(version)}
+mine=""   # this run holds the lock
+handed="" # the start program was given the new version
+from=0    # where update.log ended when this began
+${findNode(RUNTIME_ON_SERVER)}
+${lockLive()}
+
+finish() {
+  local code=$?
+  trap - EXIT
+  if [ -n "$mine" ] && [ "$(cat "$u/lock" 2>/dev/null)" = "$$" ]; then rm -f "$u/lock"; fi
+  # Until the start program is told, the version that runs has not been touched.
+  if [ -z "$handed" ]; then
+    case "$code" in 0 | ${INSTALL_EXIT.byHand} | ${INSTALL_EXIT.busy}) ;; *) code=${INSTALL_EXIT.nothingInstalled} ;; esac
+    [ -z "$mine" ] || rm -f "$u/switch.json"
+  fi
+  echo "$code" > "$dir/exit.new" && mv -f "$dir/exit.new" "$dir/exit"
+}
+trap finish EXIT
+trap 'exit 143' TERM INT
+
+# What the start program and the installer's second half wrote since this began: the backup's place
+# is in it, and what went wrong.
+their_log() {
+  [ "$(stat -c %s "$u/update.log" 2>/dev/null || echo 0)" -ge "$from" ] || from=0
+  tail -c "+$((from + 1))" "$u/update.log" 2>/dev/null
+}
+stop() {
+  [ -z "$handed" ] || their_log
+  printf 'Stopped: %s\\n' "$2"
+  exit "$1"
+}
+
+# The number of the notebook's start program, which it wrote down itself, only while that number
+# still is that program: this account's, Node.js, running this folder's start.mjs. SIGUSR2 ends any
+# program that does not expect it.
+starter() {
+  local pid exe said
+  pid=$(cat "$u/start.pid" 2>/dev/null)
+  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+  [ -O "/proc/$pid" ] || return 1
+  exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
+  case "$exe" in */node | */node' (deleted)') ;; *) return 1 ;; esac
+  said=$(tr '\\0' '\\n' 2>/dev/null < "/proc/$pid/cmdline" | sed -n 2p)
+  [ "$said" -ef "$r/start.mjs" ] || return 1
+  printf '%s' "$pid"
+}
+# One field of the notebook's own words about the update (Settings, About), on one line.
+status() {
+  node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.argv[2]]||"").replace(/\\s+/g," "))}catch{}' "$u/status.json" "$1"
+}
+healthy() { curl -s -m 5 ${HEALTH_URL} 2>/dev/null | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'; }
+
+mkdir -p "$u"
+# The lock the button takes, taken the way it takes it: made only when there is none, and a dead one
+# removed once. It is held to the end, so the two never run together.
+busy="An update of the notebook is running on the server already."
+if handing_over; then stop ${INSTALL_EXIT.busy} "$busy"; fi
+for try in 1 2; do
+  if (set -C; printf '%s' "$$" > "$u/lock") 2>/dev/null; then mine=1; break; fi
+  if lock_live; then stop ${INSTALL_EXIT.busy} "$busy"; fi
+  rm -f "$u/lock"
+done
+[ -n "$mine" ] || stop ${INSTALL_EXIT.busy} "$busy"
+
+starter > /dev/null || stop ${INSTALL_EXIT.nothingInstalled} "The notebook on the server does not run from its folder's own start program ($u/start.pid names no such process), and only that can change over to a new version without the administrator, so nothing was installed."
+grep -q GODSPEED_UPDATE_MODE "$dir/install-native-notebook.sh" || stop ${INSTALL_EXIT.nothingInstalled} "The installer of that version cannot work without the administrator, so nothing was installed."
+had=""
+[ ! -d "$r/versions/$commit" ] || had=1
+from=$(stat -c %s "$u/update.log" 2>/dev/null || echo 0)
+
+env -u GODSPEED_DIR GODSPEED_UPDATE_MODE=prepare GODSPEED_PRODUCT_REF=${commit} GODSPEED_STARTER_REF=${commit} bash "$dir/install-native-notebook.sh" "$g"
+code=$?
+if [ "$code" != 0 ]; then
+  [ -n "$had" ] || rm -rf "\${r:?}/versions/$commit"
+  if grep -qF 'changes how the computer starts the notebook' "$dir/install.log"; then
+    stop ${INSTALL_EXIT.byHand} "That version changes how the server starts the notebook, which needs the administrator, so nothing was installed; it has to be done by hand."
+  fi
+  stop ${INSTALL_EXIT.nothingInstalled} "The installer exited $code while it got that version ready, so nothing was installed."
+fi
+
+# A notebook that was restarted in this moment took the new version over by itself: then only wait.
+if [ -e "$u/switch.json" ]; then
+  pid=$(starter) || stop ${INSTALL_EXIT.nothingInstalled} "The notebook's start program ended while that version was got ready, so nothing was installed."
+  node -e 'const fs=require("fs"),[file,versions,from,to]=process.argv.slice(1),name=c=>{try{return JSON.parse(fs.readFileSync(versions+"/"+c+"/notebook/package.json","utf8")).version}catch{return c}};fs.writeFileSync(file+".new",JSON.stringify({state:"switching",from:name(from),to:name(to),message:"Restarting with "+name(to)+".",at:new Date().toISOString()},null,2)+"\\n");fs.renameSync(file+".new",file)' "$u/status.json" "$r/versions" "$(cat "$r/version" 2>/dev/null)" "$commit"
+  handed=1
+  echo "That version is ready; telling the notebook's start program (process $pid) to change over."
+  kill -USR2 "$pid"
+fi
+handed=1
+
+# Done once both files are gone, the update says how it ended, and the notebook has answered three
+# times in a row (one that is being put back may still answer for a moment). An update that never
+# says how it ended counts as ended after a minute of answers.
+well=0
+SECONDS=0
+while :; do
+  if [ -e "$u/switch.json" ] || [ -e "$u/trial.json" ] || ! healthy; then well=0; else well=$((well + 1)); fi
+  if [ "$well" -ge 20 ] || { [ "$well" -ge 3 ] && [ "$(status state)" != switching ]; }; then break; fi
+  if [ -e "$u/switch.json" ] && [ "$SECONDS" -gt 300 ]; then
+    rm -f "$u/switch.json"
+    stop 1 "The notebook's service did not start again within 5 minutes after it was told to change over."
+  fi
+  [ "$SECONDS" -le 1500 ] || stop 1 "The notebook had not come up 25 minutes after it was told to change over."
+  sleep 3
+done
+runs=$(cat "$r/version" 2>/dev/null)
+if [ "$runs" != "$commit" ] || [ "$(status state)" = failed ]; then
+  why=$(status message)
+  stop 1 "\${why:-The notebook came up on the version that ran before.}"
+fi
+their_log
+echo "The notebook runs $commit now."
+`;
+}
+
 export function installScript({ ownerRepo, version, commit }) {
   const dir = installDir(version);
-  return `${op("install", { version, commit })}
+  const url = installerUrl(ownerRepo, commit);
+  if (!ACCOUNT) {
+    return `${op("install", { version, commit })}
 set -eu
 if pgrep -f 'install-native-notebook.sh ${GODSPEED_ON_SERVER}' > /dev/null; then echo "Another install is running on the server." >&2; exit 3; fi
 dir=${dir}
 mkdir -p "$dir"
 rm -f "$dir/exit"
-curl -fsSL ${installerUrl(ownerRepo, commit)} -o "$dir/install-native-notebook.sh"
+curl -fsSL ${url} -o "$dir/install-native-notebook.sh"
 cd /root
 setsid nohup bash -c 'env -u GODSPEED_DIR PATH=/root/.local/bin:$PATH GODSPEED_PRODUCT_REF=${commit} GODSPEED_STARTER_REF=${commit} bash ${dir}/install-native-notebook.sh ${GODSPEED_ON_SERVER}; echo $? > ${dir}/exit' > "$dir/install.log" 2>&1 < /dev/null &
+echo "started=$!"
+`;
+  }
+  return `${op("install", { version, commit })}
+set -eu
+if [ "$(id -u)" = 0 ]; then echo "A version is never installed as root in a folder of ${ACCOUNT.name}'s." >&2; exit 4; fi
+${installing()}
+if [ "$(installing)" != 0 ]; then echo "Another install is running on the server." >&2; exit 3; fi
+dir=${dir}
+mkdir -p "$dir"
+rm -f "$dir/exit"
+curl -fsSL ${url} -o "$dir/install-native-notebook.sh"
+cat > "$dir/${RUNNER}" <<'RUNNER'
+${runnerText({ version, commit })}RUNNER
+setsid nohup bash ${dir}/${RUNNER} > "$dir/install.log" 2>&1 < /dev/null &
 echo "started=$!"
 `;
 }
@@ -268,6 +611,7 @@ set -u
 dir=${dir}
 if [ -f "$dir/exit" ]; then echo "exit=$(cat "$dir/exit")"; else echo "exit="; fi
 echo "backup=$(sed -n 's/^A backup of your knowledge and media was made at: //p' "$dir/install.log" 2>/dev/null | tail -1)"
+echo "reason=$(sed -n 's/^Stopped: //p' "$dir/install.log" 2>/dev/null | tail -1)"
 echo "tail=$(tail -n 8 "$dir/install.log" 2>/dev/null | base64 -w0)"
 `;
 }
@@ -295,10 +639,12 @@ export const installWait = (env) => ({
 // Installs <commit> the one way a version is put on the server (installScript) and waits for the
 // installer's exit code; stage-server.mjs and follow-main.mjs both install this way. <version> only
 // names the folder its log goes to. Never throws: {started: false, why} when it could not be
-// started, {started: true, done: null, minutes} when it had not finished in time, and
-// {started: true, done: {exit, backup, tail}} when it had.
+// started or another update runs there, {started: true, done: null, minutes} when it had not
+// finished in time, and {started: true, done: {exit, backup, tail, reason, unchanged, byHand}} when it had. The last
+// three are only ever said of an account's folder: in one sentence why it stopped; nothing was installed, so the
+// version that ran goes on running; that version needs the administrator.
 export async function installAt(env, { ownerRepo, version, commit, log }) {
-  const started = onServer(env, installScript({ ownerRepo, version, commit }), { timeoutMs: 180000 });
+  const started = onServer(env, () => installScript({ ownerRepo, version, commit }), { timeoutMs: 180000 });
   if (started.code !== 0) return { started: false, why: why(started) };
   const pid = keyValues(started.stdout).started;
   log(`Started the installer on your server (${pid ? `process ${pid}` : "detached"}); it builds the screens, which takes several minutes.`);
@@ -306,14 +652,19 @@ export async function installAt(env, { ownerRepo, version, commit, log }) {
   const since = Date.now();
   while (Date.now() - since <= max) {
     await sleep(poll);
-    const p = onServer(env, pollScript(version), { timeoutMs: 60000 });
+    const p = onServer(env, () => pollScript(version), { timeoutMs: 60000 });
     if (p.code !== 0) {
       log(`  The server did not answer a poll (${why(p)}); asking again.`);
       continue;
     }
     const kv = keyValues(p.stdout);
     if (kv.exit !== undefined && kv.exit !== "") {
-      return { started: true, done: { exit: Number(kv.exit), backup: kv.backup || "", tail: Buffer.from(kv.tail || "", "base64").toString("utf8").trim() } };
+      const exit = Number(kv.exit);
+      const reason = (kv.reason || "").trim();
+      const own = !!ACCOUNT;
+      if (own && exit === INSTALL_EXIT.busy) return { started: false, why: reason.replace(/\.$/, "") || "another update runs there" };
+      const byHand = own && exit === INSTALL_EXIT.byHand;
+      return { started: true, done: { exit, backup: kv.backup || "", tail: Buffer.from(kv.tail || "", "base64").toString("utf8").trim(), reason, unchanged: byHand || (own && exit === INSTALL_EXIT.nothingInstalled), byHand } };
     }
   }
   return { started: true, done: null, minutes: Math.round(max / 60000) };
@@ -371,7 +722,7 @@ if grep -qF '"version":"${version}"' "$p"; then rm -f "$p"; echo "unpinned=yes";
 // What removing the pin for <version> did, as a sentence. Never throws: promote.mjs and
 // take-back.mjs have already changed what the public gets when they ask.
 export function unpin(env, version) {
-  const r = onServer(env, unpinScript({ version }), { timeoutMs: 60000 });
+  const r = onServer(env, () => unpinScript({ version }), { timeoutMs: 60000 });
   const kv = keyValues(r.stdout);
   if (r.code !== 0 || !kv.unpinned) {
     return `The pin on your server could not be removed (${why(r)}), so it does not take new versions from main until it is: remove ${PIN_ON_SERVER} there.`;
@@ -407,7 +758,7 @@ PY
 // {quiet, why}: quiet only when no reply is being written and the newest message is at least
 // CHAT_QUIET_MINUTES old. A chat that cannot be read counts as in use.
 export function chat(env) {
-  const r = onServer(env, chatScript(), { timeoutMs: 90000 });
+  const r = onServer(env, chatScript, { timeoutMs: 90000 });
   const kv = keyValues(r.stdout);
   if (r.code !== 0 || !kv.chat) return { quiet: false, why: `the chat could not be read (${why(r)})` };
   if (kv.chat === "none") return { quiet: true, why: "there is no chat on your server yet" };
@@ -443,8 +794,8 @@ ${installedMain ? `printf '%s\\n' main > ${g}/stage-ref\nrm -f ${g}/stage.json\n
 // godspeed-model still names a configured AI and one tiny real request through it answers.
 //
 // Which godspeed-model: the one the product's installer writes into the Hermes home of this
-// installation (beside it, as on the maintainer's server), then Hermes' default home, then root's
-// PATH, then where the add-ons look. It is asked with --workspace <the product folder>, so it answers
+// installation (beside it, as on the maintainer's server), then the default Hermes home of the account
+// the command runs as, then its PATH, then where the add-ons look. It is asked with --workspace <the product folder>, so it answers
 // with this installation's connection. A Godspeed older than godspeed-model has none: that is said
 // and is not a failure, unless one was there before and is gone.
 const FIND_MODEL = `m=""
@@ -506,7 +857,7 @@ const jsonObject = (s) => {
 //                                                       line godspeed-model said, or what was wrong
 //   {state: "unreachable", why}                         the server did not answer this check
 export function addonAi(env) {
-  const r = onServer(env, addonAiScript(), { timeoutMs: (DESCRIBE_SECONDS + 2 * ASK_SECONDS + ASK_PAUSE_SECONDS + 60) * 1000 });
+  const r = onServer(env, addonAiScript, { timeoutMs: (DESCRIBE_SECONDS + 2 * ASK_SECONDS + ASK_PAUSE_SECONDS + 60) * 1000 });
   if (r.code !== 0) return { state: "unreachable", why: why(r) };
   const kv = keyValues(r.stdout);
   if (kv.command === undefined) return { state: "unreachable", why: `it answered without naming the godspeed-model it asked (${lastLine(r.stdout) || "nothing"})` };
@@ -554,10 +905,20 @@ export function addonAiWords(ai) {
 
 // ---------- telling the maintainer ----------
 
+// Godspeed's own notice queue, as the settings name it. It is in the .godspeed folder of a Godspeed folder, so
+// whose the queue is, is whose that folder is; as an account it is reached with every link to the folder followed.
+const noticesFile = () => cfg.noticesFile || `${cfg.godspeedOnServer}/.godspeed/notices.json`;
+function queueFolder(file) {
+  const dir = path.posix.dirname(file);
+  return path.posix.basename(dir) === ".godspeed" ? path.posix.dirname(dir) : dir;
+}
+const queueIn = (realFolder, folder, file) => path.posix.join(realFolder, path.posix.relative(folder, file));
+
 // The way a release message gets in front of the owner: the notify command of the settings when there is
-// one (it takes --summary, --status and --act), otherwise Godspeed's own notice queue. Run on the server as
-// root. The texts travel base64-encoded, so no quote in them can break the command.
-export function tellScript({ summary, status, act }) {
+// one (it takes --summary, --status and --act), otherwise Godspeed's own notice queue. The texts travel
+// base64-encoded, so no quote in them can break the command. file: the queue; account: the ordinary account this
+// runs as, or null for root.
+export function tellScript({ summary, status, act }, { file = noticesFile(), account = null } = {}) {
   const b64 = (s) => Buffer.from(String(s)).toString("base64");
   return `${op("tell", { status })}
 set -u
@@ -571,9 +932,9 @@ rc=$?
 else
 # Godspeed's own notice queue is the way a message reaches the owner (notebook core/notices.mjs).
 # written:true says it as it is, once: the id is made from the text.
-SUMMARY="$summary" ACT="$act" STATUS="$status" node -e '
+${account ? findNode(`${account.folder}/.godspeed/integrated-runtime`) : ""}SUMMARY="$summary" ACT="$act" STATUS="$status" node -e '
 const fs = require("fs"), crypto = require("crypto");
-const file = process.env.STAGING_NOTICES_FILE || "${cfg.noticesFile || `${GODSPEED_ON_SERVER}/.godspeed/notices.json`}";
+const file = process.env.STAGING_NOTICES_FILE || "${file}";
 const text = process.env.SUMMARY + " " + process.env.ACT;
 const id = "release-staging-" + crypto.createHash("sha1").update(text).digest("hex").slice(0, 12);
 let notices = [];
@@ -591,9 +952,50 @@ echo "notify_exit=$rc"
 `;
 }
 
+// Sends one message that way, as the account it concerns: the notify command as the account the Godspeed
+// folder belongs to, a notice as the account the queue's folder belongs to.
+export function tell(env, message, { timeoutMs = 240000 } = {}) {
+  let file = (onThisMachine(env) && env.STAGING_NOTICES_FILE) || noticesFile();
+  const folder = queueFolder(file);
+  const own = folder === cfg.godspeedOnServer;
+  const place = own || cfg.notifyCommand ? settle(env) : placeOf(env, folder, runnerFor(env));
+  const account = place.account || null;
+  if (account && (own || !cfg.notifyCommand)) file = queueIn(account.folder, folder, file);
+  return onServer(env, tellScript(message, { file, account }), { timeoutMs, place });
+}
+
+// Runs write(file) on Godspeed's queue on this machine as the account its folder belongs to, for a program that
+// is root: a file root writes there would be root's, and the account could lead root's write elsewhere with a
+// link. In a folder of root's, or when this program is not root, it is simply run. write must do all its work
+// before it returns: this program is the account only until then.
+export function writeQueueAsOwner(file, write) {
+  if (typeof process.getuid !== "function" || process.getuid() !== 0) return write(file);
+  const folder = queueFolder(file);
+  const { said, answer, problem } = placeOf(process.env, folder, runHere);
+  if (!said) throw new Error(`whose ${folder} is could not be told (${problem || why(answer)}), so no message was queued there`);
+  if (said.missing) throw new Error(`${folder} does not exist, so there is no Godspeed here to tell him`);
+  if (said.uid === 0) {
+    if (problem) throw new Error(`no message was queued: ${problem}`);
+    return write(file);
+  }
+  const groups = process.getgroups();
+  try {
+    process.setgroups([]);
+    process.setegid(said.gid);
+    process.seteuid(said.uid);
+    return write(queueIn(said.folder, folder, file));
+  } finally {
+    process.seteuid(0);
+    process.setegid(0);
+    process.setgroups(groups);
+  }
+}
+
 // An install that is not healthy, in plain words: no job names, paths or commit hashes.
 export function failureWords(staging) {
   const failures = staging.failures || [];
+  if (staging.byHand) return "it changes how your server starts the notebook, so it has to be put on by hand once; your server still runs the version before";
+  if (staging.unchanged) return "its install did not finish; your server still runs the version before";
   const runs = failures.map((f) => f.match(/^Your server runs (\S+), not /)).find(Boolean);
   if (runs) return `your server runs ${runs[1]} instead`;
   const cameUp = failures.map((f) => f.match(/the notebook says version (\S+), not /)).find(Boolean);

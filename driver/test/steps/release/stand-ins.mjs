@@ -925,6 +925,7 @@ export function serverState(o = {}) {
     stageRef: o.stageRef || "beta",
     installing: o.installing || 0,
     unreachable: !!o.unreachable,
+    place: o.place || { me: 0, login: "root", uid: 0, owner: "root", folder: "/root/godspeed" },
     health:
       o.health === null
         ? null
@@ -956,7 +957,8 @@ export function writeSshStandIn(dir, state) {
         .readFileSync(callsPath, "utf8")
         .split("\n")
         .filter(Boolean)
-        .map((l) => JSON.parse(l)),
+        .map((l) => JSON.parse(l))
+        .filter((c) => c.op !== "place"), // the question whose the folder is, before every first command
   };
 }
 

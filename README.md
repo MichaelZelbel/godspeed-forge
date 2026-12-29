@@ -127,6 +127,13 @@ It starts no AI, repairs nothing and restarts nothing. The steps are:
   freezing, checking and staging a finished release (`stage`) and taking a change that broke main back out
   (`keep-main-green`).
 
+The driver runs as root, but what `stage` does inside your Godspeed folder it does as the account that owns that
+folder. When that is an ordinary account, a release is put there the way the notebook's own "Update now" button does
+it: the new version is made ready beside the one that runs, the notebook changes over by itself, and it goes back
+when the new one does not start. A release that changes how the server starts the notebook needs the administrator;
+it is not installed, and the message to you says so. If the folder belongs to root but another account could swap it
+for a different one, `stage` changes nothing and says why.
+
 The Forge starts an AI only for a job: a lap of the factory for an approved item that is ready to build (Cole Medin's
 own five-minute look decides that, and so does "run one lap" in your chat), the hidden tests at most once for each
 frozen release candidate when Cole Medin's manager runs (when you start it, or, scheduled, only when a frozen candidate
