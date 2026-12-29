@@ -1,5 +1,5 @@
 // node driver/test/steps/test-workspace-cleanup.mjs   (no network, no AI, no real git or gh)
-// test cases: 29
+// test cases: 30
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -635,4 +635,15 @@ testCase("the running programs are read once for a pass over many thinned record
   const sys2 = recSystem(h2, { runs: [{ id: "needs-thin-01", status: "completed" }] }); sys2.procPaths = () => { calls++; return []; };
   await run({ settings: settingsFor(h2), deps: sys2 });
   assert.equal(calls, 3, "and one more right before it is thinned");
+}
+
+testCase("every command that thins a record runs from Archon's folder, which the factory's account can enter, not from wherever the driver was started");
+{
+  const h = home("rec-cwd"), seen = [];
+  make(h, "cccccccc-cwd", 30);
+  const sys = recSystem(h, { runs: [] });
+  sys.run = (cmd, args, o = {}) => { if (cmd === "rm" || cmd === "find" || cmd === "chmod") seen.push({ cmd, cwd: o.cwd }); return { status: 0, stdout: "", stderr: "" }; }; // nothing can be removed, so the retry runs too
+  await run({ settings: settingsFor(h), deps: sys });
+  assert.deepEqual([...new Set(seen.map(s => s.cmd))].sort(), ["chmod", "find", "rm"], "the delete and the whole retry ran");
+  assert.ok(seen.every(s => s.cwd === fs.realpathSync(h)), "each was given Archon's folder as its working folder");
 }
