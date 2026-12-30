@@ -19,9 +19,9 @@
 //      skipped with one log line, as the factory driver skips it (18 November 2026, beta.27).
 //      A release that WAITS is held, not staged (30 December 2026: 2.0.8 was installed over 2.0.5, which still waited for his
 //      verdict, against its own plan): a candidate on the server that nobody has decided on holds every newer release, unless the
-//      newer plan says "Replaces: <that version>" at the start of a line; "Waits for: <versions>" at the start of a line holds
-//      until those are public (see "a release that waits for another" below). A held release logs one sentence, freezes nothing,
-//      opens no version pull request and tells nobody; the outcome is "waiting".
+//      newer plan says "Replaces: <that version>" at the start of a line (see "a release that waits for another" below). A held
+//      release logs one sentence, freezes nothing and opens no version pull request; the outcome is "waiting". When its tickets
+//      are all done, the owner is told ONCE through the driver (a halt that ends by itself when the hold is gone).
 //   2. Reads the tickets. THE SIGNAL THAT A TICKET IS DONE is its issue: closed as completed and
 //      closed by a merged pull request (GitHub's closedByPullRequestsReferences, which names the
 //      merge commit). Before the release step a ticket file says nothing: `Status: done (merge <sha>)`
@@ -194,19 +194,14 @@ export const planTakenOver = (plan) => /^##\s+Release step\b/im.test(String(plan
 // WHY. On 30 December 2026 2.0.8 was frozen and installed on the owner's server although 2.0.5 was already there waiting for
 // his decision, and although 2.0.8's own plan said in words that it must not go before 2.0.5, 2.0.6 and 2.0.7: the pick read only
 // "approved", the version and a missing staging.json. Now an approved release is HELD (nothing is frozen, no version pull request
-// is opened, nothing is installed) while either of these holds:
-//   a. a candidate on the server waits for his verdict: the NEWEST release whose staging.json says "installed" (that one is what
-//      the server runs; an older one a newer install replaced no longer counts), whose version is newer than the public one, whose
-//      plan is not decided against and whose version is not in the public stage's withdrawn list. A go.json changes nothing here:
-//      until the public version has caught up the promotion is still running. A later plan can say otherwise with a line at
-//      the start of a line, "Replaces: 2.0.8" (one or more versions, comma separated; only the exact version that waits counts).
-//   b. its plan names what it waits for, with a line at the start of a line, "Waits for: 2.0.5, 2.0.6": held until every named
-//      version is public (that version or a newer one) or its plan is withdrawn. "Waits for: none" or an empty value holds
-//      nothing; a value that cannot be read as versions holds the release, and the log says so. Only a line AT THE START counts:
-//      the tickets list of a plan has "Waits for: none." inside its lines ("1. `01-x` (full). Waits for: none.") and those say
-//      something else.
-// A release this step has started, and a release a person named with --release, go on as before (a person's choice; the
-// log names what they go past).
+// is opened, nothing is installed) while a candidate on the server waits for his verdict: the NEWEST release whose staging.json
+// has an install (installedAt, or status "installed"), as long as that record still says "installed" (a daily check that turned
+// it to "failed" means nothing waits: it is not what runs there), its version is newer than the public one, its plan is not
+// decided against (withdrawn, carried by another release, released as part of one, declined, taken back) and its version is not
+// in the public stage's withdrawn list. An older install a newer one replaced does not count. A go.json changes nothing: until the
+// public version has caught up the promotion is still running. A later plan can say otherwise with a line at the start of a line,
+// "Replaces: 2.0.8" (versions, comma separated, "**Replaces:**" and "- Replaces:" and a "(reason)" are fine; only the exact
+// version that waits counts). A release this step has started, and one a person named with --release, go on as before.
 
 // The first Status line of a plan, its value without the word "Status:".
 export const planStatusValue = (plan) => ((String(plan || "").match(/^[ \t]*status:[ \t]*(.*)$/im) || [])[1] || "").trim();
@@ -214,24 +209,24 @@ export const planStatusValue = (plan) => ((String(plan || "").match(/^[ \t]*stat
 // as part of another, declined, taken back. Read from the START of the value so that an approval that mentions another release
 // in its story is not mistaken for it.
 export const planDecidedAgainst = (plan) => /^[*_`\s]*(?:withdrawn|carried\s+by|declined|rejected|taken\s+back|dropped|abandoned|cancell?ed|superseded|replaced\s+by|never\s+(?:made|going)|released\b[^.;]*?\bas\s+part\s+of)\b/i.test(planStatusValue(plan));
-export const planWithdrawn = (plan) => /^[*_`\s]*withdrawn\b/i.test(planStatusValue(plan));
 
-const lineAtStart = (plan, label) => {
-  const m = String(plan || "").match(new RegExp(`^[ \\t]*${label}[ \\t]*:[ \\t]*(.*?)[ \\t]*$`, "im"));
+// The value of "Replaces:" at the start of a line (a list bullet and bold marks before or around the word are fine), or null.
+const replacesValue = (plan) => {
+  const m = String(plan || "").match(/^[ \t]*(?:[-*+>][ \t]+)?(?:\*\*|__)?Replaces(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(.*?)[ \t]*$/im);
   return m ? m[1] : null;
 };
-// "2.0.5, 2.0.6" -> {versions: ["2.0.5", "2.0.6"], unreadable: null}; "" and "none" -> no versions; anything else the step cannot
-// read as versions -> {versions: [], unreadable: <the value>}. A missing line -> null.
-function parseVersionList(value) {
-  if (value === null) return null;
-  const text = String(value).replace(/[*_`]/g, "").replace(/[.\s]+$/, "").trim();
-  if (!text || /^none$/i.test(text)) return { versions: [], unreadable: null };
+// "2.0.5, 2.0.8 (it was wrong)" -> {versions: ["2.0.5", "2.0.8"], unreadable: null}; an empty value -> no versions; text the step cannot
+// read as versions -> {versions: [], unreadable: <the value>}. No line -> {versions: [], unreadable: null}.
+export function planReplacesRead(plan) {
+  const value = replacesValue(plan);
+  if (value === null) return { versions: [], unreadable: null };
+  const text = value.replace(/\([^)]*\)/g, " ").replace(/[*_`]/g, "").replace(/[.\s]+$/, "").trim();
+  if (!text) return { versions: [], unreadable: null };
   const parts = text.split(/\s*(?:,|;|\band\b)\s*/i).map((x) => x.trim().replace(/^v(?=\d)/i, "")).filter(Boolean);
   if (!parts.length || !parts.every((x) => R.VERSION_PATTERN.test(x))) return { versions: [], unreadable: text };
   return { versions: [...new Set(parts)], unreadable: null };
 }
-export const planReplaces = (plan) => (parseVersionList(lineAtStart(plan, "Replaces")) || { versions: [] }).versions;
-export const planWaitsFor = (plan) => parseVersionList(lineAtStart(plan, "Waits for")) || { versions: [], unreadable: null };
+export const planReplaces = (plan) => planReplacesRead(plan).versions;
 
 // The version a release folder's staging record stands for: the candidate (a re-freeze 2.0.0-beta.26.1 of beta.26), else the folder's.
 const stagedVersion = (r) => (r.staging && R.VERSION_PATTERN.test(String(r.staging.version || "")) ? r.staging.version : releaseVersion(r.id));
@@ -239,30 +234,23 @@ const stagedVersion = (r) => (r.staging && R.VERSION_PATTERN.test(String(r.stagi
 // The candidate on the owner's server that waits for his verdict, or null. releases: [{id, plan, staging}]; withdrawn: the public
 // stage's list of versions taken back; except: the id of the release being looked at.
 export function waitingCandidate({ releases, publicVersion = null, withdrawn = [], except = null }) {
-  const installed = releases
-    .filter((r) => r.id !== except && r.staging && r.staging.status === "installed" && stagedVersion(r))
-    .map((r) => ({ id: r.id, plan: r.plan, version: stagedVersion(r) }))
+  const installs = releases
+    .filter((r) => r.id !== except && r.staging && (r.staging.installedAt || r.staging.status === "installed") && stagedVersion(r))
+    .map((r) => ({ id: r.id, plan: r.plan, status: r.staging.status, version: stagedVersion(r) }))
     .sort((a, b) => G.compareVersions(b.version, a.version));
-  const onServer = installed[0]; // an older install was replaced by this one: it is not what the server runs
-  if (!onServer) return null;
+  const onServer = installs[0]; // an older install was replaced by this one: it is not what the server runs
+  if (!onServer || onServer.status !== "installed") return null; // the newest install failed (the daily check): nothing waits
   if (publicVersion && G.compareVersions(onServer.version, publicVersion) <= 0) return null;
   if (planDecidedAgainst(onServer.plan) || (withdrawn || []).includes(onServer.version)) return null;
   return onServer;
 }
 
-// Why an approved release must not go now, in one plain sentence, or null. release: {id, version, plan}.
+// Why an approved release must not go now, as {words, candidate} (one plain sentence), or null. release: {id, version, plan}.
 export function holdReason({ release, releases, publicVersion = null, withdrawn = [] }) {
   const version = release.version || releaseVersion(release.id);
-  const waits = planWaitsFor(release.plan);
-  if (waits.unreadable !== null) return `${version} is ready but waits: its plan has a "Waits for:" line I cannot read as versions ("${waits.unreadable}")`;
-  const open = waits.versions.filter((v) => {
-    if (publicVersion && G.compareVersions(publicVersion, v) >= 0) return false;
-    return !releases.some((r) => releaseVersion(r.id) === v && planWithdrawn(r.plan));
-  });
-  if (open.length) return `${version} is ready but waits: its plan says it waits for ${open.join(", ")} to be public`;
   const candidate = waitingCandidate({ releases, publicVersion, withdrawn, except: release.id });
   if (candidate && !planReplaces(release.plan).includes(candidate.version)) {
-    return `${version} is ready but waits: ${candidate.version} is on your server and waits for your decision`;
+    return { words: `${version} is ready but waits: ${candidate.version} is on your server and waits for your decision`, candidate: candidate.version };
   }
   return null;
 }
@@ -294,8 +282,8 @@ export function pickRelease({ releases, inProgress = [], publicVersion = null, i
   // held, an older approved one is NOT picked in its place (that would put an older version on the server after a newer one was
   // ready, and past the very waiting that holds the newer one). A release this step started is never held.
   if (found.pick && !inProgress.includes(found.pick.id)) {
-    const reason = holdReason({ release: found.pick, releases, publicVersion, withdrawn });
-    if (reason) return { pick: null, why: reason, held: { release: found.pick, reason }, superseded };
+    const hold = holdReason({ release: found.pick, releases, publicVersion, withdrawn });
+    if (hold) return { pick: null, why: hold.words, held: { release: found.pick, reason: hold.words, candidate: hold.candidate }, superseded };
   }
   return { ...found, superseded };
 }
@@ -830,6 +818,25 @@ function persistedHalt(ctx) {
   return null;
 }
 
+// Whether every ticket of a release is done (its issues closed by merged pull requests), read from GitHub and writing nothing.
+// false for a release with no ticket files, for one still being built, and when the read fails.
+async function ticketsAllDone(ctx, release) {
+  try {
+    const { records, cfg } = ctx;
+    const files = records.ticketFiles(release.id);
+    if (!files.length) return false;
+    const plan = release.plan;
+    const baseVersion = release.version || releaseVersion(release.id);
+    const tickets = files.map((file) => ({ file, body: records.read(file) || "" }));
+    const label = baseVersion.includes("-") ? baseVersion.slice(baseVersion.indexOf("-") + 1) : baseVersion;
+    const read = await readIssues({ api: ctx.api, repo: cfg.repo, label, numbers: Object.values(itemIssues(plan)) });
+    const { deferred } = readDeferrals(records.json(`releases/${release.id}/scope-amendment.json`), { id: release.id, version: baseVersion, plan, ticketNames: files }, { strictPerson: false });
+    return judgeCompleteness({ tickets, plan, issues: read.issues, extraOpen: read.extraOpen, deferred, repo: cfg.repo }).state === "complete";
+  } catch {
+    return false;
+  }
+}
+
 async function lookStage(ctx) {
   const { cfg, log, records } = ctx;
   const now = () => ctx.now();
@@ -850,15 +857,23 @@ async function lookStage(ctx) {
   const { pick, why, superseded, held } = pickRelease({ releases, inProgress: ctx.only ? [ctx.only] : unfinished, publicVersion: pub, installedVersion: installed, repo: cfg.repo, withdrawn });
   if (!ctx.only) for (const r of superseded) log(`Superseded: ${r.version} is approved but older than ${installed}, which is installed on your server; it is skipped.`);
   const chosen = ctx.only ? (releases.find((r) => r.id === ctx.only) ? { ...releases.find((r) => r.id === ctx.only), version: releaseVersion(ctx.only) } : null) : pick;
-  if (held) {
-    // Nothing is frozen, no version pull request is opened, nothing is installed, nobody is told: the next look asks again.
+  if (held && !ctx.only) {
+    // Nothing is frozen, no version pull request is opened, nothing is installed: the next look asks again.
     log(`${held.reason}.`);
+    const bad = planReplacesRead(held.release.plan).unreadable;
+    if (bad !== null) log(`Its plan's "Replaces:" line cannot be read as versions ("${bad}"), so it is ignored.`);
+    // When the release is finished (every ticket done) the owner is told ONCE, through the driver's halt: the same key on every
+    // look is told once, and the halt ends by itself on the first look that no longer holds (the older one decided, or "Replaces:").
+    // An unfinished release is not announced; a read that fails is no halt (the next look reads again).
+    if (await ticketsAllDone(ctx, held.release)) {
+      ctx.lookHalt = makeHalt(ctx, "stage", `waits-behind-${held.candidate}`, `Godspeed ${held.release.version} is finished, but it is not put on your server yet: ${held.candidate} is there and waits for your decision, and the newer version goes on by itself once that is decided`);
+    }
     return { outcome: "waiting", why: "waits for another release" };
   }
   if (ctx.only && chosen) {
     // A person named this release: it goes on, and the log says what it goes past.
-    const reason = holdReason({ release: chosen, releases, publicVersion: pub, withdrawn });
-    if (reason) log(`${reason}, but it was named with --release, so it goes on.`);
+    const hold = holdReason({ release: chosen, releases, publicVersion: pub, withdrawn });
+    if (hold) log(`${hold.words}, but it was named with --release, so it goes on.`);
   }
   if (!chosen) {
     log(`Nothing to stage: ${why}.`);
