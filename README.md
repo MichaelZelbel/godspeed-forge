@@ -134,6 +134,10 @@ when the new one does not start. A release that changes how the server starts th
 it is not installed, and the message to you says so. If the folder belongs to root but another account could swap it
 for a different one, `stage` changes nothing and says why.
 
+A version on your server that waits for your decision stays there: `stage` holds every newer release until you have
+decided about it, and tells you once when a finished one waits behind it. When the newer version may take its place, write
+`Replaces: <the waiting version>` on a line of its own in the newer release's plan.
+
 The Forge starts an AI only for a job: a lap of the factory for an approved item that is ready to build (Cole Medin's
 own five-minute look decides that, and so does "run one lap" in your chat), the hidden tests at most once for each
 frozen release candidate when Cole Medin's manager runs (when you start it, or, scheduled, only when a frozen candidate
