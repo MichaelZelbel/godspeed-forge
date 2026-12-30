@@ -14,12 +14,12 @@
 // <folder> names a folder build-exe.sh wrote by hand instead. WHY (27 October 2026): the release
 // step of 2.0.0-beta.8 failed three times when the setup had to be built by hand on X30.
 //
-// Neither the product at <sha> nor the Windows manifest names the commit of
-// the bootstrap repository (the settings' releases.kit_bootstrap_repo) whose setup-godspeed.sh the Unix engine installs with: the installer
-// reads it from the stage file, and the manifest names only the Windows bootstrap commit. So freeze
-// carries it over from the stage the public has today, the one on beta, which is right for every
-// release that does not change it. --kit-bootstrap <sha> names another one for the release that
-// does. The Windows bootstrap commit is never asked for: the manifest names it.
+// The commit of the bootstrap repository (the settings' releases.kit_bootstrap_repo) whose setup-godspeed.sh
+// the Unix engine installs with is the one the product at <sha> installs its own checkout with
+// (install-godspeed-dev.sh, which every raise of that pin changes). Only a product that names none there gets
+// the one carried over from the stage the public has today, on beta. Until 30 December 2026 it was always
+// carried over, and candidate 2.0.8 named beta's old installer although main had moved on.
+// --kit-bootstrap <sha> names another one. The Windows bootstrap commit is never asked for: the manifest names it.
 //
 // There is one tag, candidate/<version>: the stage commit carries it, the GitHub release is
 // published on it, the stage file names it as the tag the Windows setup is published under, and a
@@ -65,6 +65,7 @@ import { stageServer } from "./stage-server.mjs";
 
 export const THIS_FILE = fileURLToPath(import.meta.url);
 export const SETUP = "GodspeedSetup.exe";
+const DEV_INSTALLER = "install-godspeed-dev.sh"; // names the bootstrap commit main installs with
 export const MANIFEST = "windows-manifest.json";
 export const SUMS = "SHA256SUMS";
 export const SOURCES = "third-party/addons/sources.json";
@@ -225,11 +226,13 @@ export async function freeze({ ownerRepo, version, commit, windows, kitBootstrap
   if (!beta) R.refuse(`There is no ${R.STAGE_FILE} on ${R.PUBLIC_STAGE} of ${ownerRepo} (commit ${betaSha.slice(0, 7)}).`);
   log(`  ${R.PUBLIC_STAGE} holds ${beta.stage.version} on commit ${betaSha.slice(0, 7)}, withdrawn ${JSON.stringify(beta.stage.withdrawn || [])}.`);
 
-  // The Unix engine's kit-bootstrap commit: no file of the product at <sha> names it and the
-  // Windows manifest names only the Windows one, so it is carried over from the stage the public
-  // has today unless --kit-bootstrap names another.
+  // The Unix engine's kit-bootstrap commit: the one the product installs its own checkout with at
+  // <sha>; the public stage's when it names none; another when --kit-bootstrap names it.
+  const devInstaller = await R.readFileAt(api, ownerRepo, DEV_INSTALLER, commit);
+  const ownEngineLine = (devInstaller ? devInstaller.text : "").split("\n").find((l) => l.startsWith("ENGINE=") && l.includes(`/${cfg.kitBootstrapRepo}/`)) || "";
+  const ownKitBootstrap = (ownEngineLine.split(`/${cfg.kitBootstrapRepo}/`)[1] || "").match(/^([0-9a-f]{40})\//)?.[1];
   const carriedKitBootstrap = (beta.stage.kitBootstrap || {}).unixEngineCommit;
-  const unixEngineCommit = kitBootstrap || carriedKitBootstrap;
+  const unixEngineCommit = kitBootstrap || ownKitBootstrap || carriedKitBootstrap;
   if (!unixEngineCommit) {
     R.refuse(
       `The stage file on ${R.PUBLIC_STAGE} of ${ownerRepo} names no kitBootstrap.unixEngineCommit, so the commit of ${cfg.kitBootstrapRepo} this candidate installs with cannot be carried over from it; name it with --kit-bootstrap <sha>. Nothing was written.`,
@@ -243,6 +246,8 @@ export async function freeze({ ownerRepo, version, commit, windows, kitBootstrap
   log(
     kitBootstrap
       ? `  The Unix engine installs with kit-bootstrap ${unixEngineCommit.slice(0, 7)}, as --kit-bootstrap names it${carriedKitBootstrap ? ` (${R.PUBLIC_STAGE} holds ${String(carriedKitBootstrap).slice(0, 7)}, so this release changes it)` : ""}.`
+      : ownKitBootstrap
+      ? `  The Unix engine installs with kit-bootstrap ${unixEngineCommit.slice(0, 7)}, as ${DEV_INSTALLER} names it at ${commit.slice(0, 7)} (${R.PUBLIC_STAGE} holds ${String(carriedKitBootstrap).slice(0, 7)}).`
       : `  The Unix engine installs with kit-bootstrap ${unixEngineCommit.slice(0, 7)}, carried over from the ${R.PUBLIC_STAGE} stage, because no --kit-bootstrap names another.`,
   );
 

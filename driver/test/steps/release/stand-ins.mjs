@@ -701,7 +701,7 @@ export function readBackCalls(w) {
 // A product repository as a freeze finds it: main with the last merged commit, beta on the stage
 // commit of the version the public has today, that version's release marked Latest, the server
 // image CI built for main's commit in the registry, and kit-bootstrap's two commits.
-export function seedProduct(w, { ownerRepo = "Owner/Product", isPrivate = false, schema = STAGE_SCHEMA } = {}) {
+export function seedProduct(w, { ownerRepo = "Owner/Product", isPrivate = false, schema = STAGE_SCHEMA, productNamesEngine = false } = {}) {
   addRepo(w, ownerRepo, { isPrivate });
   addRepo(w, "MichaelZelbel/kit-bootstrap");
 
@@ -752,10 +752,12 @@ export function seedProduct(w, { ownerRepo = "Owner/Product", isPrivate = false,
     message: "The stage of 2.0.0-beta.6",
     files: { ...common, "stage.json": `${JSON.stringify(betaStage, null, 2)}\n`, "third-party/addons/sources.json": `${JSON.stringify([{ name: "godspeed-coach", commit: betaStage.addons["godspeed-coach"], license: "MIT", files: ["README.md"] }], null, 2)}\n` },
   });
+  // productNamesEngine: main installs its own checkout with a newer kit-bootstrap than beta's stage names.
+  const devInstaller = productNamesEngine ? { "install-godspeed-dev.sh": `#!/usr/bin/env bash\nENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/${unixEngineCommit}/setup-godspeed.sh\n` } : {};
   const mainCommit = addCommit(w, ownerRepo, {
     message: "The last ticket of the release",
     parents: [betaCommit],
-    files: { ...common, "stage.json": `${JSON.stringify(betaStage, null, 2)}\n`, "third-party/addons/sources.json": `${JSON.stringify(addonsAtMain, null, 2)}\n` },
+    files: { ...common, ...devInstaller, "stage.json": `${JSON.stringify(betaStage, null, 2)}\n`, "third-party/addons/sources.json": `${JSON.stringify(addonsAtMain, null, 2)}\n` },
   });
   const repo = w.repos[ownerRepo];
   repo.refs["heads/main"] = mainCommit;
