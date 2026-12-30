@@ -231,6 +231,11 @@ export async function freeze({ ownerRepo, version, commit, windows, kitBootstrap
   const devInstaller = await R.readFileAt(api, ownerRepo, DEV_INSTALLER, commit);
   const ownEngineLine = (devInstaller ? devInstaller.text : "").split("\n").find((l) => l.startsWith("ENGINE=") && l.includes(`/${cfg.kitBootstrapRepo}/`)) || "";
   const ownKitBootstrap = (ownEngineLine.split(`/${cfg.kitBootstrapRepo}/`)[1] || "").match(/^([0-9a-f]{40})\//)?.[1];
+  if (devInstaller && !ownKitBootstrap && !kitBootstrap) {
+    R.refuse(
+      `${DEV_INSTALLER} of ${ownerRepo} at ${commit.slice(0, 7)} names no commit of ${cfg.kitBootstrapRepo} on its ENGINE line that can be read, so the installer of this candidate is not known; name it with --kit-bootstrap <sha>. Nothing was written.`,
+    );
+  }
   const carriedKitBootstrap = (beta.stage.kitBootstrap || {}).unixEngineCommit;
   const unixEngineCommit = kitBootstrap || ownKitBootstrap || carriedKitBootstrap;
   if (!unixEngineCommit) {

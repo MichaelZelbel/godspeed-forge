@@ -208,6 +208,12 @@ async function selfTest() {
       ownEngine.r.code === 0 && ownStage.kitBootstrap && ownStage.kitBootstrap.unixEngineCommit === ownEngine.seed.unixEngineCommit && ownEngine.seed.unixEngineCommit !== ownEngine.seed.olderEngine,
       `takes the Unix kit-bootstrap commit the product names in its own installer before beta's (exit ${ownEngine.r.code} ${ownEngine.r.stderr.trim()})`,
     );
+    // The product has that file, but no commit can be read in it: a refusal, never beta's older one without a word.
+    const unreadable = await run({ productNamesEngine: "unreadable" });
+    t.ok(
+      unreadable.r.code === 1 && /install-godspeed-dev\.sh/.test(unreadable.r.stderr) && /--kit-bootstrap/.test(unreadable.r.stderr) && unreadable.writes.length === 0,
+      `refuses, writing nothing, when the product's own installer names no commit that can be read (exit ${unreadable.r.code}: ${unreadable.r.stderr.trim().split("\n")[0]})`,
+    );
     const noEngine = await run({
       before: ({ w, seed }) => {
         const stripped = { ...seed.betaStage, kitBootstrap: { windowsBootstrapCommit: seed.betaStage.kitBootstrap.windowsBootstrapCommit } };

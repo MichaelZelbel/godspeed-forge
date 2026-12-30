@@ -753,7 +753,7 @@ export function seedProduct(w, { ownerRepo = "Owner/Product", isPrivate = false,
     files: { ...common, "stage.json": `${JSON.stringify(betaStage, null, 2)}\n`, "third-party/addons/sources.json": `${JSON.stringify([{ name: "godspeed-coach", commit: betaStage.addons["godspeed-coach"], license: "MIT", files: ["README.md"] }], null, 2)}\n` },
   });
   // productNamesEngine: main installs its own checkout with a newer kit-bootstrap than beta's stage names.
-  const devInstaller = productNamesEngine ? { "install-godspeed-dev.sh": `#!/usr/bin/env bash\nENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/${unixEngineCommit}/setup-godspeed.sh\n` } : {};
+  const devInstaller = productNamesEngine ? { "install-godspeed-dev.sh": `#!/usr/bin/env bash\nENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/${productNamesEngine === "unreadable" ? "$KB" : unixEngineCommit}/setup-godspeed.sh\n` } : {};
   const mainCommit = addCommit(w, ownerRepo, {
     message: "The last ticket of the release",
     parents: [betaCommit],
