@@ -54,9 +54,9 @@ async function selfTest() {
   // fromGitHub: no --windows; the setup is the artifact GitHub built ({} for one on main's commit,
   // {expired: true}, {none: true} for none at all).
   const gh = S.writeGhStandIn(path.join(tmp, "gh"), path.join(tmp, "artifacts"));
-  const run = async ({ schema, manifestVersion, manifestCommit, before, kitBootstrap, args = [], server = null, fromGitHub = null } = {}) => {
+  const run = async ({ schema, productNamesEngine, manifestVersion, manifestCommit, before, kitBootstrap, args = [], server = null, fromGitHub = null } = {}) => {
     const w = S.makeWorld();
-    const seed = S.seedProduct(w, { ...(schema ? { schema } : {}), ...(server ? { ownerRepo: G.PRODUCT_REPO } : {}) });
+    const seed = S.seedProduct(w, { ...(schema ? { schema } : {}), ...(productNamesEngine ? { productNamesEngine } : {}), ...(server ? { ownerRepo: G.PRODUCT_REPO } : {}) });
     const stand = await S.startStandIns(w);
     let serverEnv = {};
     let ssh = null;
@@ -196,6 +196,23 @@ async function selfTest() {
         overriddenStage.kitBootstrap.unixEngineCommit !== overridden.seed.olderEngine &&
         overriddenStage.kitBootstrap.windowsBootstrapCommit === overridden.seed.windowsBootstrapCommit,
       `--kit-bootstrap overrides the carried commit for the release that changes it (${String(overridden.seed.unixEngineCommit).slice(0, 7)}, exit ${overridden.r.code} ${overridden.r.stderr.trim()})`,
+    );
+    // The product at <sha> names a newer one itself: that one, never beta's older one (2.0.8, 30 December 2026).
+    const ownEngine = await run({ productNamesEngine: true });
+    const ownStage = (() => {
+      const at = ownEngine.seed.repo.refs[`tags/${TAG}`];
+      const held = at ? S.filesAt(ownEngine.seed.repo, at) : {};
+      return held[R.STAGE_FILE] ? JSON.parse(held[R.STAGE_FILE].toString("utf8")) : {};
+    })();
+    t.ok(
+      ownEngine.r.code === 0 && ownStage.kitBootstrap && ownStage.kitBootstrap.unixEngineCommit === ownEngine.seed.unixEngineCommit && ownEngine.seed.unixEngineCommit !== ownEngine.seed.olderEngine,
+      `takes the Unix kit-bootstrap commit the product names in its own installer before beta's (exit ${ownEngine.r.code} ${ownEngine.r.stderr.trim()})`,
+    );
+    // The product has that file, but no commit can be read in it: a refusal, never beta's older one without a word.
+    const unreadable = await run({ productNamesEngine: "unreadable" });
+    t.ok(
+      unreadable.r.code === 1 && /install-godspeed-dev\.sh/.test(unreadable.r.stderr) && /--kit-bootstrap/.test(unreadable.r.stderr) && unreadable.writes.length === 0,
+      `refuses, writing nothing, when the product's own installer names no commit that can be read (exit ${unreadable.r.code}: ${unreadable.r.stderr.trim().split("\n")[0]})`,
     );
     const noEngine = await run({
       before: ({ w, seed }) => {
