@@ -1,4 +1,4 @@
-// test cases: 113
+// test cases: 131
 import "./settings-fixture.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -55,6 +55,147 @@ test("an approved release older than the version installed on the owner's server
   assert.equal(A.pickRelease({ releases: [{ ...b27, hasStaging: true }], inProgress: [b27.id], publicVersion: "2.0.0-beta.26", installedVersion: "2.0.0-beta.28" }).pick, null, "even one it started");
   assert.equal(A.installedVersion([{ id: b27.id, staging: null }, { id: b28.id, staging: { status: "installed" } }, { id: "godspeed-2.0.0-beta.26-x", staging: { status: "installed" } }, { id: b29.id, staging: { status: "failed" } }]), "2.0.0-beta.28");
   assert.equal(A.installedVersion([{ id: b27.id, staging: null }]), null);
+});
+
+// ---------- a release that waits for another (30 December 2026) ----------
+
+const heldPlan = (version, extra = "", status = "approved by Michael on 2026-12-29") =>
+  `---\nrelease: godspeed-${version}-x\nrepository: ${REPO}\n---\n\n# Godspeed ${version}: demo\n\nStatus: ${status}\n\n${extra}\n`;
+const rel = (version, { plan, staging = null, status } = {}) => ({ id: `godspeed-${version}-x`, plan: plan ?? heldPlan(version, "", status), hasStaging: !!staging, staging });
+const onServer = { status: "installed" };
+
+test("30 December: 2.0.5 installed and waiting, public 2.0.3, 2.0.8 approved with its tickets done: 2.0.8 is held, nothing is picked", () => {
+  const r205 = rel("2.0.5", { staging: onServer });
+  const r208 = rel("2.0.8");
+  const got = A.pickRelease({ releases: [r205, r208], publicVersion: "2.0.3", installedVersion: A.installedVersion([r205]), repo: REPO });
+  assert.equal(got.pick, null);
+  assert.equal(got.held.release.id, r208.id);
+  assert.equal(got.held.reason, "2.0.8 is ready but waits: 2.0.5 is on your server and waits for your decision");
+  assert.match(got.why, /waits for your decision/);
+});
+
+test("a newer plan that says 'Replaces: <the waiting version>' at the start of a line goes; only the exact version counts", () => {
+  const r205 = rel("2.0.5", { staging: onServer });
+  const pick = (extra) => A.pickRelease({ releases: [r205, rel("2.0.8", { plan: heldPlan("2.0.8", extra) })], publicVersion: "2.0.3", repo: REPO });
+  assert.equal(pick("Replaces: 2.0.5").pick.id, "godspeed-2.0.8-x");
+  assert.equal(pick("Replaces: 2.0.4, 2.0.5").pick.id, "godspeed-2.0.8-x", "a comma separated list");
+  assert.equal(pick("  Replaces:   2.0.5  ").pick.id, "godspeed-2.0.8-x", "blanks around it");
+  assert.equal(pick("Replaces: 2.0.4").pick, null, "another version");
+  assert.equal(pick("Replaces: 2.0.50").pick, null, "not a prefix match");
+  assert.equal(pick("It replaces: 2.0.5 in some way").pick, null, "not at the start of a line");
+  assert.equal(pick("1. `01-x` (full). Replaces: 2.0.5.").pick, null, "not inside a ticket line");
+});
+
+test("versions are compared as numbers: 2.0.10 is newer than 2.0.9", () => {
+  const r209 = rel("2.0.9", { staging: onServer });
+  assert.equal(A.pickRelease({ releases: [r209, rel("2.0.10")], publicVersion: "2.0.3", repo: REPO }).held.reason, "2.0.10 is ready but waits: 2.0.9 is on your server and waits for your decision");
+  // 2.0.10 installed and waiting; 2.0.9 is older (installedVersion supersedes it): not held by it, skipped
+  const r2010 = rel("2.0.10", { staging: onServer });
+  const got = A.pickRelease({ releases: [r2010, rel("2.0.9")], publicVersion: "2.0.3", installedVersion: A.installedVersion([r2010]), repo: REPO });
+  assert.equal(got.pick, null);
+  assert.deepEqual(got.superseded.map((x) => x.version), ["2.0.9"]);
+  assert.equal(got.held, undefined);
+  // public 2.0.10 is newer than the waiting 2.0.9: nothing waits
+  assert.equal(A.pickRelease({ releases: [r209, rel("2.0.11")], publicVersion: "2.0.10", repo: REPO }).pick.version, "2.0.11");
+});
+
+test("'Waits for:' holds until every named version is public or its plan is withdrawn; none and an empty value hold nothing", () => {
+  const one = (waits, { pub = "2.0.3", others = [] } = {}) => A.pickRelease({ releases: [...others, rel("2.0.8", { plan: heldPlan("2.0.8", waits) })], publicVersion: pub, repo: REPO });
+  assert.equal(one("Waits for: 2.0.5, 2.0.6").held.reason, "2.0.8 is ready but waits: its plan says it waits for 2.0.5, 2.0.6 to be public");
+  assert.equal(one("Waits for: 2.0.5, 2.0.6", { pub: "2.0.5" }).held.reason, "2.0.8 is ready but waits: its plan says it waits for 2.0.6 to be public", "one is public");
+  assert.equal(one("Waits for: 2.0.5, 2.0.6", { pub: "2.0.7" }).pick.version, "2.0.8", "both are public (a newer public version counts)");
+  assert.equal(one("Waits for: 2.0.5, 2.0.6", { others: [rel("2.0.5", { status: "withdrawn (2026-12-30): not needed" }), rel("2.0.6", { status: "WITHDRAWN on 2026-12-30" })] }).pick.version, "2.0.8", "both plans withdrawn");
+  assert.equal(one("Waits for: 2.0.5", { others: [rel("2.0.5", { status: "approved by Michael" })] }).held.release.version, "2.0.8", "an approved one is not withdrawn");
+  assert.equal(one("Waits for: none").pick.version, "2.0.8");
+  assert.equal(one("Waits for: none.").pick.version, "2.0.8");
+  assert.equal(one("Waits for:").pick.version, "2.0.8");
+  assert.equal(one("Waits for: 2.0.5 and 2.0.6").held.reason.includes("2.0.5, 2.0.6"), true, "and");
+  assert.equal(one("Waits for: v2.0.5.").held.reason.includes("waits for 2.0.5 to be public"), true, "a v and a full stop");
+  assert.equal(one("Waits for: 2.0.9").held.reason.includes("2.0.9"), true, "a version that is newer than the release itself still holds it");
+  const odd = one("Waits for: the other release");
+  assert.equal(odd.pick, null);
+  assert.equal(odd.held.reason, '2.0.8 is ready but waits: its plan has a "Waits for:" line I cannot read as versions ("the other release")');
+  assert.equal(one("Waits for: 2.0.5, soon").held.reason.includes("cannot read"), true);
+  assert.equal(one("Waits for: none, 2.0.5").held.reason.includes("cannot read"), true, "none beside a version is not readable");
+});
+
+test("'Waits for: none.' in the middle of ticket lines is not the line", () => {
+  const tickets = "1. `01-x` (full). Waits for: none.\n2. `02-y` (light). Waits for: 2.0.5.\n- **F1 Free.** Full. Waits for: not yet\n";
+  assert.deepEqual(A.planWaitsFor(heldPlan("2.0.8", tickets)), { versions: [], unreadable: null });
+  assert.equal(A.pickRelease({ releases: [rel("2.0.8", { plan: heldPlan("2.0.8", tickets) })], publicVersion: "2.0.3", repo: REPO }).pick.version, "2.0.8");
+  assert.deepEqual(A.planWaitsFor(heldPlan("2.0.8", tickets + "Waits for: 2.0.5\n")).versions, ["2.0.5"], "a real line among them is read");
+});
+
+test("a candidate that was decided on does not hold: withdrawn, carried by, released as part of another, taken back; a go.json changes nothing", () => {
+  const held = (candidate) => A.pickRelease({ releases: [candidate, rel("2.0.8")], publicVersion: "2.0.3", repo: REPO, withdrawn: ["2.0.4"] }).pick === null;
+  assert.equal(held(rel("2.0.5", { staging: onServer })), true, "undecided: holds");
+  for (const status of ["withdrawn (2026-12-30). Michael: no", "WITHDRAWN on 2026-10-27, not approved", "carried by 2.0.7 (2026-12-21). Its tickets", "released 2026-12-22 as part of 2.0.3, which carries all of it", "declined by Michael on 2026-12-30"]) {
+    assert.equal(held(rel("2.0.5", { staging: onServer, status })), false, status);
+  }
+  assert.equal(held(rel("2.0.4", { staging: onServer })), false, "its version is in the public stage's withdrawn list (taken back)");
+  assert.equal(held(rel("2.0.5", { staging: { status: "failed" } })), false, "a failed install is not on the server");
+  assert.equal(held(rel("2.0.5", { staging: onServer, status: "approved by Michael on 2026-12-29 (carried by hand, instead of 2.0.4)" })), true, "an approval that only mentions another release still holds");
+  assert.equal(held(rel("2.0.3", { staging: onServer })), false, "already public");
+  // go.json is not read: a recorded go whose version the public has not reached yet is the promotion running, the candidate still waits
+  assert.equal(held(rel("2.0.5", { staging: { status: "installed", go: true } })), true);
+});
+
+test("only the newest installed candidate counts: an older one that a newer install replaced does not hold", () => {
+  const r205 = rel("2.0.5", { staging: onServer }), r208 = rel("2.0.8", { staging: onServer });
+  const got = A.pickRelease({ releases: [r205, r208, rel("2.0.9")], publicVersion: "2.0.3", installedVersion: "2.0.8", repo: REPO });
+  assert.equal(got.held.reason, "2.0.9 is ready but waits: 2.0.8 is on your server and waits for your decision", "2.0.8 is what the server runs");
+  const ok = A.pickRelease({ releases: [r205, rel("2.0.8", { staging: onServer, status: "withdrawn (2026-12-30)" }), rel("2.0.9")], publicVersion: "2.0.3", installedVersion: "2.0.8", repo: REPO });
+  assert.equal(ok.pick.version, "2.0.9", "2.0.8 is on the server and decided against: 2.0.5 was replaced by it and does not count");
+});
+
+test("when the newest approved release is held, an older approved one is not picked instead", () => {
+  const releases = [rel("2.0.5", { staging: onServer }), rel("2.0.6"), rel("2.0.9")];
+  const got = A.pickRelease({ releases, publicVersion: "2.0.3", installedVersion: "2.0.5", repo: REPO });
+  assert.equal(got.pick, null);
+  assert.equal(got.held.release.version, "2.0.9");
+  // the older one, once the newer waits no more, is not what goes first either: the newest open one is looked at
+  assert.equal(A.pickRelease({ releases, publicVersion: "2.0.5", installedVersion: "2.0.5", repo: REPO }).pick.version, "2.0.9");
+});
+
+test("a release this step started goes on as before, held or not", () => {
+  const r205 = rel("2.0.5", { staging: onServer });
+  const started = { ...rel("2.0.8"), hasStaging: true };
+  const got = A.pickRelease({ releases: [r205, started], inProgress: [started.id], publicVersion: "2.0.3", repo: REPO });
+  assert.equal(got.pick.id, started.id);
+  assert.equal(got.held, undefined);
+  const plain = rel("2.0.8", { plan: heldPlan("2.0.8", "Waits for: 2.0.6") });
+  assert.equal(A.pickRelease({ releases: [plain], inProgress: [plain.id], publicVersion: "2.0.3", repo: REPO }).pick.id, plain.id);
+});
+
+test("a look holds a waiting release: one plain sentence, outcome waiting, nothing written, frozen, installed, told or started; --release goes on and says what it passes", async () => {
+  const setup = () => {
+    const x = world({ issues: closedBoth, scenarioSeq: [{ result: "none" }] });
+    const waiting = "godspeed-2.0.0-beta.24.5-waits";
+    x.w.files.set(`releases/${waiting}/plan.md`, planFor().replace(/beta\.25/g, "beta.24.5"));
+    x.w.files.set(`releases/${waiting}/staging.json`, JSON.stringify({ version: "2.0.0-beta.24.5", status: "installed", scenarios: { result: "failed" } }));
+    x.ctx.records = { ...x.ctx.records, releases: () => [x.w.id, waiting] };
+    return x;
+  };
+  const { w, ctx } = setup();
+  const r = await A.autoStage(ctx);
+  assert.equal(r.outcome, "waiting");
+  assert.equal(r.poll, undefined, "no fast polling: the next look comes in its own time");
+  assert.equal(r.halt, undefined);
+  assert.deepEqual([w.written, w.calls, w.notices, w.dispatches], [[], [], [], 0]);
+  assert.deepEqual(w.log.filter((l) => /waits/.test(l)), ["2.0.0-beta.25 is ready but waits: 2.0.0-beta.24.5 is on your server and waits for your decision."]);
+  assert.equal(Object.keys(ctx.state.releases).length, 0, "no state is made for a held release");
+  // the same look with 'Replaces:' goes on to stage (it stops at the first thing it waits for or has frozen)
+  const again = setup();
+  again.w.files.set(`releases/${again.w.id}/plan.md`, planFor("Replaces: 2.0.0-beta.24.5"));
+  await A.autoStage(again.ctx);
+  assert.equal(again.w.calls.includes("freeze.mjs"), true, again.w.log.join("\n"));
+  assert.equal(again.w.log.some((l) => /ready but waits/.test(l)), false);
+  // a person naming the release: it goes on, and the log says what it goes past
+  const named = setup();
+  named.ctx.only = named.w.id;
+  await A.autoStage(named.ctx);
+  assert.equal(named.w.calls.includes("freeze.mjs"), true);
+  assert.equal(named.w.log.some((l) => /waits for your decision, but it was named with --release, so it goes on\./.test(l)), true, named.w.log.join("\n"));
 });
 
 // ---------- the completeness check ----------

@@ -17,6 +17,11 @@
 //      the public has and has no staging.json yet (or one it started itself and has not finished).
 //      An approved release older than the version installed on the owner's server is superseded:
 //      skipped with one log line, as the factory driver skips it (18 November 2026, beta.27).
+//      A release that WAITS is held, not staged (30 December 2026: 2.0.8 was installed over 2.0.5, which still waited for his
+//      verdict, against its own plan): a candidate on the server that nobody has decided on holds every newer release, unless the
+//      newer plan says "Replaces: <that version>" at the start of a line; "Waits for: <versions>" at the start of a line holds
+//      until those are public (see "a release that waits for another" below). A held release logs one sentence, freezes nothing,
+//      opens no version pull request and tells nobody; the outcome is "waiting".
 //   2. Reads the tickets. THE SIGNAL THAT A TICKET IS DONE is its issue: closed as completed and
 //      closed by a merged pull request (GitHub's closedByPullRequestsReferences, which names the
 //      merge commit). Before the release step a ticket file says nothing: `Status: done (merge <sha>)`
@@ -184,6 +189,84 @@ export const planTitle = (plan) => (String(plan || "").match(/^# .*?\d+\.\d+\.\d
 export const planProceeds = (plan) => /^\s*auto-stage:\s*(proceed|go)\b/im.test(String(plan || ""));
 export const planTakenOver = (plan) => /^##\s+Release step\b/im.test(String(plan || ""));
 
+// ---------- pure: a release that waits for another (30 December 2026) ----------
+//
+// WHY. On 30 December 2026 2.0.8 was frozen and installed on the owner's server although 2.0.5 was already there waiting for
+// his decision, and although 2.0.8's own plan said in words that it must not go before 2.0.5, 2.0.6 and 2.0.7: the pick read only
+// "approved", the version and a missing staging.json. Now an approved release is HELD (nothing is frozen, no version pull request
+// is opened, nothing is installed) while either of these holds:
+//   a. a candidate on the server waits for his verdict: the NEWEST release whose staging.json says "installed" (that one is what
+//      the server runs; an older one a newer install replaced no longer counts), whose version is newer than the public one, whose
+//      plan is not decided against and whose version is not in the public stage's withdrawn list. A go.json changes nothing here:
+//      until the public version has caught up the promotion is still running. A later plan can say otherwise with a line at
+//      the start of a line, "Replaces: 2.0.8" (one or more versions, comma separated; only the exact version that waits counts).
+//   b. its plan names what it waits for, with a line at the start of a line, "Waits for: 2.0.5, 2.0.6": held until every named
+//      version is public (that version or a newer one) or its plan is withdrawn. "Waits for: none" or an empty value holds
+//      nothing; a value that cannot be read as versions holds the release, and the log says so. Only a line AT THE START counts:
+//      the tickets list of a plan has "Waits for: none." inside its lines ("1. `01-x` (full). Waits for: none.") and those say
+//      something else.
+// A release this step has started, and a release a person named with --release, go on as before (a person's choice; the
+// log names what they go past).
+
+// The first Status line of a plan, its value without the word "Status:".
+export const planStatusValue = (plan) => ((String(plan || "").match(/^[ \t]*status:[ \t]*(.*)$/im) || [])[1] || "").trim();
+// A plan whose own Status line says the release will not be made public as such: withdrawn, carried by another release, released
+// as part of another, declined, taken back. Read from the START of the value so that an approval that mentions another release
+// in its story is not mistaken for it.
+export const planDecidedAgainst = (plan) => /^[*_`\s]*(?:withdrawn|carried\s+by|declined|rejected|taken\s+back|dropped|abandoned|cancell?ed|superseded|replaced\s+by|never\s+(?:made|going)|released\b[^.;]*?\bas\s+part\s+of)\b/i.test(planStatusValue(plan));
+export const planWithdrawn = (plan) => /^[*_`\s]*withdrawn\b/i.test(planStatusValue(plan));
+
+const lineAtStart = (plan, label) => {
+  const m = String(plan || "").match(new RegExp(`^[ \\t]*${label}[ \\t]*:[ \\t]*(.*?)[ \\t]*$`, "im"));
+  return m ? m[1] : null;
+};
+// "2.0.5, 2.0.6" -> {versions: ["2.0.5", "2.0.6"], unreadable: null}; "" and "none" -> no versions; anything else the step cannot
+// read as versions -> {versions: [], unreadable: <the value>}. A missing line -> null.
+function parseVersionList(value) {
+  if (value === null) return null;
+  const text = String(value).replace(/[*_`]/g, "").replace(/[.\s]+$/, "").trim();
+  if (!text || /^none$/i.test(text)) return { versions: [], unreadable: null };
+  const parts = text.split(/\s*(?:,|;|\band\b)\s*/i).map((x) => x.trim().replace(/^v(?=\d)/i, "")).filter(Boolean);
+  if (!parts.length || !parts.every((x) => R.VERSION_PATTERN.test(x))) return { versions: [], unreadable: text };
+  return { versions: [...new Set(parts)], unreadable: null };
+}
+export const planReplaces = (plan) => (parseVersionList(lineAtStart(plan, "Replaces")) || { versions: [] }).versions;
+export const planWaitsFor = (plan) => parseVersionList(lineAtStart(plan, "Waits for")) || { versions: [], unreadable: null };
+
+// The version a release folder's staging record stands for: the candidate (a re-freeze 2.0.0-beta.26.1 of beta.26), else the folder's.
+const stagedVersion = (r) => (r.staging && R.VERSION_PATTERN.test(String(r.staging.version || "")) ? r.staging.version : releaseVersion(r.id));
+
+// The candidate on the owner's server that waits for his verdict, or null. releases: [{id, plan, staging}]; withdrawn: the public
+// stage's list of versions taken back; except: the id of the release being looked at.
+export function waitingCandidate({ releases, publicVersion = null, withdrawn = [], except = null }) {
+  const installed = releases
+    .filter((r) => r.id !== except && r.staging && r.staging.status === "installed" && stagedVersion(r))
+    .map((r) => ({ id: r.id, plan: r.plan, version: stagedVersion(r) }))
+    .sort((a, b) => G.compareVersions(b.version, a.version));
+  const onServer = installed[0]; // an older install was replaced by this one: it is not what the server runs
+  if (!onServer) return null;
+  if (publicVersion && G.compareVersions(onServer.version, publicVersion) <= 0) return null;
+  if (planDecidedAgainst(onServer.plan) || (withdrawn || []).includes(onServer.version)) return null;
+  return onServer;
+}
+
+// Why an approved release must not go now, in one plain sentence, or null. release: {id, version, plan}.
+export function holdReason({ release, releases, publicVersion = null, withdrawn = [] }) {
+  const version = release.version || releaseVersion(release.id);
+  const waits = planWaitsFor(release.plan);
+  if (waits.unreadable !== null) return `${version} is ready but waits: its plan has a "Waits for:" line I cannot read as versions ("${waits.unreadable}")`;
+  const open = waits.versions.filter((v) => {
+    if (publicVersion && G.compareVersions(publicVersion, v) >= 0) return false;
+    return !releases.some((r) => releaseVersion(r.id) === v && planWithdrawn(r.plan));
+  });
+  if (open.length) return `${version} is ready but waits: its plan says it waits for ${open.join(", ")} to be public`;
+  const candidate = waitingCandidate({ releases, publicVersion, withdrawn, except: release.id });
+  if (candidate && !planReplaces(release.plan).includes(candidate.version)) {
+    return `${version} is ready but waits: ${candidate.version} is on your server and waits for your decision`;
+  }
+  return null;
+}
+
 // The newest version installed on the owner's server: the release folders whose staging.json says
 // "installed", by the release's own version (its folder name, so a re-freeze 2.0.0-beta.26.1 of
 // beta.26 is still beta.26). releases: [{id, staging}]. -> version or null.
@@ -198,7 +281,7 @@ export function installedVersion(releases) {
 // approved after beta.28 was installed, and every look picked it and said needs-judgment, which can
 // keep the next release from staging); it is skipped, as the factory driver skips it. Returns
 // {pick, why, superseded}.
-export function pickRelease({ releases, inProgress = [], publicVersion = null, installedVersion: installed = null, repo = RELEASE.productRepo }) {
+export function pickRelease({ releases, inProgress = [], publicVersion = null, installedVersion: installed = null, repo = RELEASE.productRepo, withdrawn = [] }) {
   const approved = releases
     .map((r) => ({ ...r, version: releaseVersion(r.id) }))
     .filter((r) => r.version && planApproved(r.plan) && String(planRepository(r.plan) || "").toLowerCase() === repo.toLowerCase())
@@ -207,6 +290,13 @@ export function pickRelease({ releases, inProgress = [], publicVersion = null, i
   const superseded = installed ? approved.filter((r) => G.compareVersions(r.version, installed) < 0) : [];
   const usable = approved.filter((r) => !superseded.includes(r));
   const found = pickFrom(usable, inProgress);
+  // One that waits for another release is held (30 December 2026). The newest approved release is the one looked at: when it is
+  // held, an older approved one is NOT picked in its place (that would put an older version on the server after a newer one was
+  // ready, and past the very waiting that holds the newer one). A release this step started is never held.
+  if (found.pick && !inProgress.includes(found.pick.id)) {
+    const reason = holdReason({ release: found.pick, releases, publicVersion, withdrawn });
+    if (reason) return { pick: null, why: reason, held: { release: found.pick, reason }, superseded };
+  }
   return { ...found, superseded };
 }
 function pickFrom(usable, inProgress) {
@@ -756,9 +846,20 @@ async function lookStage(ctx) {
   // a release whose commit is pinned is under way as much as one frozen: a newer approval does not take the step off it
   const unfinished = Object.entries(ctx.state.releases).filter(([, v]) => v && (v.started || v.pin) && !v.finished && !v.halted).map(([k]) => k);
   const installed = installedVersion(releases);
-  const { pick, why, superseded } = pickRelease({ releases, inProgress: ctx.only ? [ctx.only] : unfinished, publicVersion: pub, installedVersion: installed, repo: cfg.repo });
+  const withdrawn = typeof ctx.withdrawnVersions === "function" ? await ctx.withdrawnVersions() : [];
+  const { pick, why, superseded, held } = pickRelease({ releases, inProgress: ctx.only ? [ctx.only] : unfinished, publicVersion: pub, installedVersion: installed, repo: cfg.repo, withdrawn });
   if (!ctx.only) for (const r of superseded) log(`Superseded: ${r.version} is approved but older than ${installed}, which is installed on your server; it is skipped.`);
   const chosen = ctx.only ? (releases.find((r) => r.id === ctx.only) ? { ...releases.find((r) => r.id === ctx.only), version: releaseVersion(ctx.only) } : null) : pick;
+  if (held) {
+    // Nothing is frozen, no version pull request is opened, nothing is installed, nobody is told: the next look asks again.
+    log(`${held.reason}.`);
+    return { outcome: "waiting", why: "waits for another release" };
+  }
+  if (ctx.only && chosen) {
+    // A person named this release: it goes on, and the log says what it goes past.
+    const reason = holdReason({ release: chosen, releases, publicVersion: pub, withdrawn });
+    if (reason) log(`${reason}, but it was named with --release, so it goes on.`);
+  }
   if (!chosen) {
     log(`Nothing to stage: ${why}.`);
     return { outcome: "nothing" };
@@ -1957,9 +2058,14 @@ async function realContext({ cfg, env, dry, only, log, clearHaltCommand, page })
     },
     // read again at most every ten minutes: a look that keeps watching asks it on every read
     publicVersion: async () => {
-      if (!pubCache || Date.now() - pubCache.at > 10 * MINUTE) pubCache = { at: Date.now(), v: (await G.publicState(readEnv, cfg.repo, api, (f) => R.retrying(f, { log }))).publicVersion };
+      if (!pubCache || Date.now() - pubCache.at > 10 * MINUTE) {
+        const st = await G.publicState(readEnv, cfg.repo, api, (f) => R.retrying(f, { log }));
+        pubCache = { at: Date.now(), v: st.publicVersion, withdrawn: st.withdrawn || [] };
+      }
       return pubCache.v;
     },
+    // the versions the public stage lists as taken back: read together with publicVersion (a look asks that first), same cache
+    withdrawnVersions: async () => (pubCache && pubCache.withdrawn) || [],
     tagCommit: async (version) => R.refSha(api, cfg.repo, `tags/candidate/${version}`),
     mainTip: async () => (await J(`/repos/${cfg.repo}/commits?sha=main&per_page=1`))[0].sha,
     // The required check of one commit: passed, running, failed or none.
